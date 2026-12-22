@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' show lerpDouble;
 
 import 'package:material_ui/material_ui.dart';
@@ -32,12 +34,14 @@ class _CampusAppState extends State<CampusApp> {
   ThemeData _buildTheme(bool dark) {
     final p = CampusPalette(dark);
     final scheme = ColorScheme.fromSeed(
-      seedColor: p.accent,
+      seedColor: const Color(0xFF71717A),
       brightness: dark ? Brightness.dark : Brightness.light,
-      primary: p.accent,
-      surface: dark ? const Color(0xFF1E293B) : const Color(0xFFFFFFFF),
+      primary: p.ink,
+      onPrimary: dark ? const Color(0xFF141416) : Colors.white,
+      secondary: p.ink,
+      surface: dark ? const Color(0xFF1C1C1E) : const Color(0xFFFFFFFF),
       surfaceContainerHighest:
-          dark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0),
+          dark ? const Color(0xFF2C2C2E) : const Color(0xFFE5E5EA),
     );
     return ThemeData(
       useMaterial3: true,
@@ -46,6 +50,30 @@ class _CampusAppState extends State<CampusApp> {
       colorScheme: scheme,
       scaffoldBackgroundColor: p.solidPageBg,
       dividerColor: p.line,
+      chipTheme: ChipThemeData(
+        backgroundColor: p.inputFill,
+        selectedColor: p.accentSoft,
+        side: BorderSide(color: p.solidCardBorder),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        labelStyle: TextStyle(fontSize: 14.5, color: p.muted, fontWeight: FontWeight.w500),
+        secondaryLabelStyle: TextStyle(fontSize: 14.5, color: p.ink, fontWeight: FontWeight.w700),
+        checkmarkColor: p.ink,
+      ),
+      sliderTheme: SliderThemeData(
+        activeTrackColor: p.ink,
+        thumbColor: p.ink,
+        inactiveTrackColor: p.line,
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected)
+              ? (dark ? const Color(0xFF141416) : Colors.white)
+              : p.muted,
+        ),
+        trackColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? p.ink : p.inputFill,
+        ),
+      ),
       textTheme: TextTheme(
         bodyMedium: TextStyle(fontSize: 16, color: p.ink),
         bodyLarge: TextStyle(fontSize: 17, color: p.ink),
@@ -155,6 +183,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       navOpen = false,
       navigating = false,
       profileOpen = false,
+      settingsOpen = false,
       onlyFree = false,
       sidebarOpen = true,
       uiHovering = false;
@@ -180,6 +209,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     reverseDuration: const Duration(milliseconds: 220),
   );
   late final AnimationController profileCtrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 280),
+    reverseDuration: const Duration(milliseconds: 200),
+  );
+  late final AnimationController settingsCtrl = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 280),
     reverseDuration: const Duration(milliseconds: 200),
@@ -253,6 +287,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       reveal.isAnimating ||
       navCtrl.isAnimating ||
       heatCtrl.isAnimating ||
+      settingsCtrl.isAnimating ||
       uiHovering;
 
   Widget wrapUiPauseRegion(Widget child) => MouseRegion(
@@ -285,6 +320,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     navCtrl.dispose();
     heatCtrl.dispose();
     profileCtrl.dispose();
+    settingsCtrl.dispose();
     api.client.close();
     super.dispose();
   }
@@ -329,11 +365,52 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
   }
 
+  /// Portrait mode visible main pages (Announcement index 5 is merged into Settings secondary menu!)
+  List<int> get portraitPageIndices =>
+      visiblePageIndices.where((i) => i != 5).toList();
+
+  String shortPageTitle(int i) => switch ((currentRole, i)) {
+    (_, 0) => '建筑',
+    ('teacher', 1) => '授课',
+    (_, 1) => '课表',
+    (_, 2) => '教室',
+    (_, 3) => '预约',
+    ('admin', 4) => '工单',
+    (_, 4) => '报修',
+    (_, 5) => '公告',
+    _ => pageTitle(i),
+  };
+
+  void toggleSettingsPopover() {
+    if (settingsOpen) {
+      closeSettingsPopover();
+    } else {
+      closeNavPopover();
+      closeProfilePopover();
+      setState(() => settingsOpen = true);
+      settingsCtrl.forward(from: 0);
+    }
+  }
+
+  void closeSettingsPopover() {
+    if (!settingsOpen) return;
+    if (settingsCtrl.value > 0) {
+      settingsCtrl.reverse().whenComplete(() {
+        if (mounted && settingsCtrl.status == AnimationStatus.dismissed) {
+          setState(() => settingsOpen = false);
+        }
+      });
+    } else {
+      setState(() => settingsOpen = false);
+    }
+  }
+
   void go(int p, {Offset? from}) {
     if (from != null) revealCenter = from;
     if (p != 0) {
       closeNavPopover();
       closeProfilePopover();
+      closeSettingsPopover();
     }
     if (p == page) return;
     if (p == 0) {
@@ -354,6 +431,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       closeNavPopover();
     } else {
       closeProfilePopover();
+      closeSettingsPopover();
       if (page != 0) go(0);
       setState(() => navOpen = true);
       navCtrl.forward(from: 0);
@@ -386,6 +464,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   void toggleHeat() {
     closeProfilePopover();
+    closeSettingsPopover();
     if (heat) {
       timer?.cancel();
       timer = null;
@@ -566,13 +645,16 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   Widget modelOverlay(bool narrow, Size screenSize) {
     final navW = sidebarOpen ? 256.0 : 66.0;
+    // In portrait mode, if logged-in role has >2 main tabs, split Navigation & Heatmap into a compact top-of-dock layer pill so every button always fits 100% on any screen width!
+    final splitPortraitMapTools = narrow && portraitPageIndices.length > 2;
+    final portraitPopupBottom = splitPortraitMapTools ? 148.0 : 96.0;
     return Stack(
       children: [
-        // 1. Floating Heat Analysis + Timeline Panel (explicit key prevents Stack element slot mismatch)
+        // 1. Floating Heat Analysis + Timeline Panel
         if (heat)
           Positioned(
             key: const ValueKey('overlay-heat-panel'),
-            bottom: narrow ? 98 : 16,
+            bottom: narrow ? portraitPopupBottom : 16,
             left: narrow ? 12 : navW + 28,
             right: narrow ? 12 : 16,
             child: FadeTransition(
@@ -594,7 +676,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
           ),
 
-        // 2. Extended Campus Navigation Frosted Mini-Window (plain Positioned + explicit key prevents sidebar twitch!)
+        // 2. Extended Campus Navigation Frosted Mini-Window
         if (navOpen)
           Positioned(
             key: const ValueKey('overlay-nav-popover'),
@@ -607,7 +689,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     16.0,
                     math.max(16.0, screenSize.height - 370),
                   ),
-            bottom: narrow ? 98 : null,
+            bottom: narrow ? portraitPopupBottom : null,
             child: FadeTransition(
               opacity: CurvedAnimation(
                 parent: navCtrl,
@@ -628,22 +710,46 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
           ),
 
-        // 3. Floating Profile Popover
-        if (profileOpen && (narrow || !sidebarOpen) && signed)
+        // 3a. Portrait Settings Secondary Menu (integrates 登录/个人信息 + 校园公告 + 明暗调整)
+        if (settingsOpen && narrow)
+          Positioned(
+            key: const ValueKey('overlay-portrait-settings'),
+            left: 12,
+            right: 12,
+            bottom: portraitPopupBottom,
+            child: FadeTransition(
+              opacity: CurvedAnimation(
+                parent: settingsCtrl,
+                curve: Curves.easeOutCubic,
+              ),
+              child: ScaleTransition(
+                alignment: Alignment.bottomRight,
+                scale: CurvedAnimation(
+                  parent: settingsCtrl,
+                  curve: Curves.easeOutBack,
+                  reverseCurve: Curves.easeInCubic,
+                ),
+                child: PointerInterceptor(
+                  child: wrapUiPauseRegion(portraitSettingsSheet()),
+                ),
+              ),
+            ),
+          ),
+
+        // 3b. Desktop Collapsed-Sidebar Profile Popover
+        if (profileOpen && !narrow && !sidebarOpen && signed)
           Positioned(
             key: const ValueKey('overlay-profile-popover'),
-            left: narrow ? 12 : navW + 26,
-            right: narrow ? 12 : null,
-            width: narrow ? null : 310,
-            bottom: narrow ? 98 : 16,
+            left: navW + 26,
+            width: 310,
+            bottom: 16,
             child: FadeTransition(
               opacity: CurvedAnimation(
                 parent: profileCtrl,
                 curve: Curves.easeOutCubic,
               ),
               child: ScaleTransition(
-                alignment:
-                    narrow ? Alignment.bottomRight : Alignment.bottomLeft,
+                alignment: Alignment.bottomLeft,
                 scale: CurvedAnimation(
                   parent: profileCtrl,
                   curve: Curves.easeOutBack,
@@ -652,7 +758,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 child: PointerInterceptor(
                   child: wrapUiPauseRegion(
                     Glass(
-                      radius: 22,
+                      radius: 24,
                       padding: const EdgeInsets.all(16),
                       profileDetailsContent(inPopover: true),
                     ),
@@ -671,13 +777,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             child: PointerInterceptor(
               child: wrapUiPauseRegion(
                 Glass(
-                  radius: 18,
+                  radius: 20,
                   padding:
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.navigation_rounded, size: 18, color: pal.accent),
+                      Icon(Icons.navigation_rounded, size: 18, color: pal.ink),
                       const SizedBox(width: 8),
                       GestureDetector(
                         onTap: () => toggleNavPopover(),
@@ -700,17 +806,63 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
           ),
 
-        // 5. Navigation Dock with dedicated stable ValueKey so toggling other popovers NEVER affects it
+        // 5. Navigation Dock (Portrait: Guaranteed 100% Fit Non-Scrolling Liquid Glass Capsule + Settings Secondary Menu)
         if (narrow)
           Align(
             key: const ValueKey('overlay-bottom-dock'),
             alignment: Alignment.bottomCenter,
-            child: PointerInterceptor(
-              child: wrapUiPauseRegion(
-                Glass(
-                  radius: 24,
-                  margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                  bottomNav(),
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    if (splitPortraitMapTools)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: PointerInterceptor(
+                          child: wrapUiPauseRegion(
+                            Glass(
+                              radius: 24,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 4,
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _compactToolPill(
+                                    icon: Icons.alt_route_rounded,
+                                    title: navigating ? '导航中' : '导航',
+                                    active: navOpen || navigating,
+                                    onTap: () => toggleNavPopover(),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  _compactToolPill(
+                                    icon: heat
+                                        ? Icons.thermostat_rounded
+                                        : Icons.layers_outlined,
+                                    title: '热力',
+                                    active: heat,
+                                    onTap: toggleHeat,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    PointerInterceptor(
+                      child: wrapUiPauseRegion(
+                        Glass(
+                          radius: 36,
+                          bottomNav(includeMapTools: !splitPortraitMapTools),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -970,28 +1122,23 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       child: InkWell(
         onTapDown: onTapDown,
         onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(18),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
           decoration: BoxDecoration(
             color: active ? pal.accentSoft : Colors.transparent,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: active
-                  ? pal.accent.withValues(alpha: 0.35)
-                  : Colors.transparent,
-            ),
+            borderRadius: BorderRadius.circular(18),
           ),
           child: Row(
             children: [
-              Icon(icon, size: 21, color: active ? pal.accent : pal.muted),
+              Icon(icon, size: 21, color: active ? pal.ink : pal.muted),
               const SizedBox(width: 12),
               Expanded(
                 child: label(
                   title,
                   size: 15.5,
-                  color: active ? pal.accent : pal.ink,
+                  color: active ? pal.ink : pal.muted,
                   weight: active ? FontWeight.w700 : FontWeight.w500,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -1188,6 +1335,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 editProfile();
               },
             ),
+            GlassButton(
+              compact: true,
+              icon: Icons.lock_outline_rounded,
+              text: '修改密码',
+              onPressed: () {
+                if (inPopover) closeProfilePopover();
+                changePassword();
+              },
+            ),
             if (admin) ...[
               GlassButton(
                 compact: true,
@@ -1222,46 +1378,81 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     );
   }
 
-  Widget bottomNav() => SizedBox(
-    height: 72,
-    child: SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
+  Widget _compactToolPill({
+    required IconData icon,
+    required String title,
+    required bool active,
+    required VoidCallback onTap,
+  }) => InkWell(
+    borderRadius: BorderRadius.circular(18),
+    onTap: onTap,
+    child: AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: active ? pal.accentSoft : Colors.transparent,
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 18, color: active ? pal.ink : pal.muted),
+          const SizedBox(width: 5),
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+              color: active ? pal.ink : pal.muted,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  /// Portrait Bottom Dock: Uses Expanded + FittedBox so 100% of items ALWAYS fit simultaneously on any screen width without horizontal scrolling or clipping.
+  Widget bottomNav({required bool includeMapTools}) => SizedBox(
+    height: 68,
+    child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Row(
         children: [
-          for (final i in visiblePageIndices)
-            _bottomNavItem(
-              icon: icons[i],
-              title: pageTitle(i),
-              active: page == i + 1,
-              onTapDown: (d) => revealCenter = d.globalPosition,
-              onTap: () => go(i + 1),
+          for (final i in portraitPageIndices)
+            Expanded(
+              child: _bottomNavItem(
+                icon: icons[i],
+                title: shortPageTitle(i),
+                active: page == i + 1,
+                onTapDown: (d) => revealCenter = d.globalPosition,
+                onTap: () => go(i + 1),
+              ),
             ),
-          _bottomNavItem(
-            icon: Icons.alt_route_rounded,
-            title: navigating ? '导航中' : '校园导航',
-            active: navOpen || navigating,
-            onTap: () => toggleNavPopover(),
-          ),
-          _bottomNavItem(
-            icon: heat ? Icons.thermostat_rounded : Icons.layers_outlined,
-            title: '人流热力',
-            active: heat,
-            onTap: toggleHeat,
-          ),
-          _bottomNavItem(
-            icon: widget.darkMode
-                ? Icons.light_mode_rounded
-                : Icons.dark_mode_outlined,
-            title: widget.darkMode ? '亮色' : '暗色',
-            active: false,
-            onTap: widget.onToggleTheme,
-          ),
-          _bottomNavItem(
-            icon: signed ? Icons.account_circle_rounded : Icons.login_rounded,
-            title: signed ? userRealOrAccount : '登录',
-            active: profileOpen,
-            onTap: () => toggleProfile(narrow: true),
+          if (includeMapTools) ...[
+            Expanded(
+              child: _bottomNavItem(
+                icon: Icons.alt_route_rounded,
+                title: navigating ? '导航中' : '导航',
+                active: navOpen || navigating,
+                onTap: () => toggleNavPopover(),
+              ),
+            ),
+            Expanded(
+              child: _bottomNavItem(
+                icon: heat ? Icons.thermostat_rounded : Icons.layers_outlined,
+                title: '热力',
+                active: heat,
+                onTap: toggleHeat,
+              ),
+            ),
+          ],
+          Expanded(
+            child: _bottomNavItem(
+              icon: Icons.tune_rounded,
+              title: '设置',
+              active: settingsOpen || page == 6,
+              onTap: toggleSettingsPopover,
+            ),
           ),
         ],
       ),
@@ -1275,34 +1466,259 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     required VoidCallback onTap,
     GestureTapDownCallback? onTapDown,
   }) => InkWell(
-    borderRadius: BorderRadius.circular(14),
+    borderRadius: BorderRadius.circular(28),
     onTapDown: onTapDown,
     onTap: onTap,
     child: AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
-      margin: const EdgeInsets.symmetric(horizontal: 3, vertical: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+      margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
       decoration: BoxDecoration(
         color: active ? pal.accentSoft : Colors.transparent,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(28),
       ),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(icon, size: 21, color: active ? pal.accent : pal.muted),
-          const SizedBox(height: 2),
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-              color: active ? pal.accent : pal.muted,
+      alignment: Alignment.center,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 22, color: active ? pal.ink : pal.muted),
+            const SizedBox(height: 2),
+            Text(
+              title,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                color: active ? pal.ink : pal.muted,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     ),
   );
+
+  /// Portrait Settings Secondary Menu integrating 登录/账户 + 校园公告 + 明暗调整.
+  Widget portraitSettingsSheet() {
+    final annCount = rows('announcements').length;
+    final latestTitle = annCount > 0
+        ? (rows('announcements').first['title'] as String? ?? '查看校园公告')
+        : '暂无公告';
+    return Glass(
+      radius: 26,
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.68,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.tune_rounded, size: 20, color: pal.ink),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: label('设置与服务', size: 18, weight: FontWeight.w700),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: closeSettingsPopover,
+                    icon: Icon(Icons.close_rounded, size: 20, color: pal.muted),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+
+              // 1. Account / Login Section
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: pal.cardFill,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: pal.solidCardBorder),
+                ),
+                child: signed
+                    ? profileDetailsContent(inPopover: false)
+                    : InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () {
+                          closeSettingsPopover();
+                          account();
+                        },
+                        child: Row(
+                          children: [
+                            CircleAvatar(
+                              radius: 18,
+                              backgroundColor: pal.accentSoft,
+                              child: Icon(
+                                Icons.login_rounded,
+                                size: 19,
+                                color: pal.ink,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: label(
+                                '登录 / 注册校园账户',
+                                size: 16,
+                                weight: FontWeight.w700,
+                              ),
+                            ),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              color: pal.muted,
+                            ),
+                          ],
+                        ),
+                      ),
+              ),
+              const SizedBox(height: 10),
+
+              // 2. Announcements Entry
+              Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(18),
+                  onTapDown: (d) => revealCenter = d.globalPosition,
+                  onTap: () {
+                    closeSettingsPopover();
+                    go(6);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 13,
+                    ),
+                    decoration: BoxDecoration(
+                      color: pal.cardFill,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: pal.solidCardBorder),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.campaign_outlined,
+                          size: 22,
+                          color: pal.ink,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              label(
+                                '${pageTitle(5)}（$annCount）',
+                                size: 15.5,
+                                weight: FontWeight.w700,
+                              ),
+                              label(
+                                latestTitle,
+                                size: 14,
+                                color: pal.muted,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(Icons.chevron_right_rounded, color: pal.muted),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              // 3. Appearance Light / Dark Segmented Switch
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: pal.cardFill,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: pal.solidCardBorder),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    label('外观模式', size: 15, weight: FontWeight.w700),
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: pal.inputFill,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Row(
+                        children: [
+                          for (final (isDarkOpt, title, icon) in [
+                            (false, '浅色', Icons.light_mode_rounded),
+                            (true, '深色', Icons.dark_mode_outlined),
+                          ])
+                            Expanded(
+                              child: GestureDetector(
+                                onTap: () {
+                                  if (widget.darkMode != isDarkOpt) {
+                                    widget.onToggleTheme();
+                                  }
+                                },
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 180),
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 9),
+                                  decoration: BoxDecoration(
+                                    color: widget.darkMode == isDarkOpt
+                                        ? pal.solidCardBg
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(13),
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        icon,
+                                        size: 18,
+                                        color: widget.darkMode == isDarkOpt
+                                            ? pal.ink
+                                            : pal.muted,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        title,
+                                        style: TextStyle(
+                                          fontSize: 15,
+                                          fontWeight:
+                                              widget.darkMode == isDarkOpt
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                          color: widget.darkMode == isDarkOpt
+                                              ? pal.ink
+                                              : pal.muted,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   /// Extended frosted-glass mini-window for Campus Navigation.
   Widget navigationMiniWindow() {

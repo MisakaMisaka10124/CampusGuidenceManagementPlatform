@@ -13,6 +13,13 @@ dependencies:
   pointer_interceptor: ^0.10.1+3
 flutter:
   uses-material-design: true
+  assets:
+    - web/scene.html
+    - web/scene.js
+    - web/scene-assets/scene.json
+    - web/scene-assets/campus.bin.gz
+    - web/scene-assets/materials.jpg
+    - web/scene-assets/skybox.jpg
   fonts:
     - family: Campus Sans
       fonts:

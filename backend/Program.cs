@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Security.Claims;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using Microsoft.AspNetCore.Authentication;
@@ -44,7 +46,13 @@ app.Use(async (c,next) => {
     }
     try { await next(); } catch (InvalidDataException e) {c.Response.StatusCode=400; await c.Response.WriteAsJsonAsync(new {error=e.Message});}
 });
+app.MapGet("/api/captcha", () => {
+    var (id, bmpBase64) = CaptchaBank.Issue();
+    return Results.Ok(new { id, image = bmpBase64 });
+});
 app.MapPost("/api/login", async (Credentials f,HttpContext c) => {
+    if(!CaptchaBank.VerifyAndConsume(f.CaptchaId, f.CaptchaCode))
+        return Results.Json(new {error="图形验证码错误或已过期，请点击验证码刷新"},statusCode:400);
     var u=db.Read(s=>s.Users.FirstOrDefault(x=>x.Name==f.Name));
     if(u==null || !u.Verify(f.Password)) return Results.Json(new {error="账号或密码有误"},statusCode:401);
     await c.SignInAsync(
@@ -54,17 +62,36 @@ app.MapPost("/api/login", async (Credentials f,HttpContext c) => {
     );
     return Results.Ok();
 });
-app.MapPost("/api/register",(RegisterInput f)=>db.Change(s=>{
-    Store.Check(f.Name is {Length:>=2 and <=32} && f.Password is {Length:>=8 and <=128},"账号需 2 至 32 字，密码需 8 至 128 位");
-    Store.Check(f.Role is "teacher" or "student","角色无效");
-    Store.Text(f.RealName);
-    Store.Text(f.Code);
-    var phone = (f.Phone ?? "").Trim();
-    Store.Check(phone.Length is >=7 and <=20, "请填写有效的手机号");
-    Store.Check(!s.Users.Any(u=>u.Name==f.Name),"账号已存在");
-    Store.Check(f.Role!="student" || s.Classes.Any(c=>c.Id==f.ClassId),"班级不存在");
-    s.Users.Add(Account.Create(f.Name,f.Password,f.Role,f.RealName.Trim(),f.Code.Trim(),f.Role=="student"?f.ClassId:"",phone));
-}));
+app.MapPost("/api/register", async (RegisterInput f, HttpContext c) => {
+    var res = db.Change(s=>{
+        Store.Check(CaptchaBank.VerifyAndConsume(f.CaptchaId, f.CaptchaCode),"图形验证码错误或已过期，请点击验证码刷新");
+        Store.Check(f.Name is {Length:>=2 and <=32} && f.Password is {Length:>=8 and <=128},"账号需 2 至 32 字，密码需 8 至 128 位");
+        Store.Check(f.Role is "teacher" or "student","角色无效");
+        Store.Text(f.RealName);
+        Store.Text(f.Code);
+        var phone = (f.Phone ?? "").Trim();
+        Store.Check(phone.Length is >=7 and <=20, "请填写有效的手机号");
+        Store.Check(!s.Users.Any(u=>u.Name==f.Name),"账号已存在");
+        Store.Check(f.Role!="student" || s.Classes.Any(cl=>cl.Id==f.ClassId),"班级不存在");
+        s.Users.Add(Account.Create(f.Name,f.Password,f.Role,f.RealName.Trim(),f.Code.Trim(),f.Role=="student"?f.ClassId:"",phone));
+    });
+    await c.SignInAsync(
+        "campus",
+        new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.Name,f.Name),new(ClaimTypes.Role,f.Role)],"campus")),
+        new AuthenticationProperties { IsPersistent = true, AllowRefresh = true, ExpiresUtc = DateTimeOffset.UtcNow.AddDays(30) }
+    );
+    return res;
+});
+app.MapPost("/api/password",(PasswordChange f,HttpContext c)=>db.Change(s=>{
+    var i=s.Users.FindIndex(u=>u.Name==c.User.Identity?.Name);
+    Store.Check(i>=0,"账号不存在");
+    Store.Check(s.Users[i].Verify(f.OldPassword ?? ""),"原密码不正确");
+    Store.Check(f.NewPassword is {Length:>=8 and <=128},"新密码需 8 至 128 位");
+    Store.Check(f.NewPassword!=f.OldPassword,"新密码不能与原密码相同");
+    var cur=s.Users[i];
+    var rehashed=Account.Create(cur.Name,f.NewPassword!,cur.Role,cur.RealName,cur.Code,cur.ClassId,cur.Phone);
+    s.Users[i]=rehashed;
+})).RequireAuthorization();
 app.MapPost("/api/profile",(ProfileInput f,HttpContext c)=>db.Change(s=>{
     var i=s.Users.FindIndex(u=>u.Name==c.User.Identity?.Name);
     Store.Check(i>=0,"账号不存在");
@@ -184,7 +211,7 @@ if(Directory.Exists(web) && File.Exists(Path.Combine(web,"index.html"))){
 app.Run();
 
 record RoleChange(string Name,string Role);
-record Credentials(string Name,string Password);
+record Credentials(string Name,string Password,string? CaptchaId=null,string? CaptchaCode=null);
 record Building(string Id,string Name,string Kind,int Floors,double X,double Z);
 record Room(string Id,string Building,int Floor,string Name,int Capacity,string Kind,string Equipment);
 record SchoolClass(string Id,string Name,string Grade,string Department);
@@ -196,8 +223,9 @@ record Booking(Guid Id,string Room,DateOnly Date,int Start,int End,string Purpos
 record RepairInput(string Building,string Room,string Note);
 record Repair(Guid Id,string Building,string Room,string Note,string Owner,DateTimeOffset Created,string Status);
 record Decision(Guid Id,string Status);
-record RegisterInput(string Name,string Password,string Role,string RealName,string Code,string ClassId,string? Phone);
+record RegisterInput(string Name,string Password,string Role,string RealName,string Code,string ClassId,string? Phone,string? CaptchaId=null,string? CaptchaCode=null);
 record ProfileInput(string? RealName,string? Phone);
+record PasswordChange(string? OldPassword,string? NewPassword);
 record AnnounceInput(string Title,string Body);
 record Account(string Name,string Role,string RealName,string Code,string ClassId,string Phone,string Salt,string Hash){
  public static Account Create(string n,string p,string r,string rn,string code,string cid,string phone=""){var salt=RandomNumberGenerator.GetBytes(16);return new(n,r,rn,code,cid,phone,Convert.ToBase64String(salt),Convert.ToBase64String(Derive(p,salt)));}
@@ -274,5 +302,133 @@ sealed class CampusKeyRepository : IXmlRepository {
   var path=Path.Combine(dir,friendlyName);var tmp=path+".tmp";
   using(var s=File.Create(tmp)) element.Save(s);
   File.Move(tmp,path,true);
+ }
+}
+
+static class CaptchaBank {
+ const string Alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+ static readonly ConcurrentDictionary<string,(byte[] Hash,DateTimeOffset Exp)> items = new();
+
+ static readonly Dictionary<char,string[]> Glyphs = new() {
+  ['A']=["01110","10001","10001","11111","10001","10001","10001"],
+  ['B']=["11110","10001","10001","11110","10001","10001","11110"],
+  ['C']=["01111","10000","10000","10000","10000","10000","01111"],
+  ['D']=["11110","10001","10001","10001","10001","10001","11110"],
+  ['E']=["11111","10000","10000","11110","10000","10000","11111"],
+  ['F']=["11111","10000","10000","11110","10000","10000","10000"],
+  ['G']=["01111","10000","10000","10011","10001","10001","01111"],
+  ['H']=["10001","10001","10001","11111","10001","10001","10001"],
+  ['J']=["00111","00010","00010","00010","10010","10010","01100"],
+  ['K']=["10001","10010","10100","11000","10100","10010","10001"],
+  ['L']=["10000","10000","10000","10000","10000","10000","11111"],
+  ['M']=["10001","11011","10101","10101","10001","10001","10001"],
+  ['N']=["10001","11001","10101","10011","10001","10001","10001"],
+  ['P']=["11110","10001","10001","11110","10000","10000","10000"],
+  ['Q']=["01110","10001","10001","10001","10101","10010","01101"],
+  ['R']=["11110","10001","10001","11110","10100","10010","10001"],
+  ['S']=["01111","10000","10000","01110","00001","00001","11110"],
+  ['T']=["11111","00100","00100","00100","00100","00100","00100"],
+  ['U']=["10001","10001","10001","10001","10001","10001","01110"],
+  ['V']=["10001","10001","10001","10001","10001","01010","00100"],
+  ['W']=["10001","10001","10001","10101","10101","11011","10001"],
+  ['X']=["10001","10001","01010","00100","01010","10001","10001"],
+  ['Y']=["10001","10001","01010","00100","00100","00100","00100"],
+  ['Z']=["11111","00001","00010","00100","01000","10000","11111"],
+  ['2']=["01110","10001","00001","00110","01000","10000","11111"],
+  ['3']=["11110","00001","00001","01110","00001","00001","11110"],
+  ['4']=["00010","00110","01010","10010","11111","00010","00010"],
+  ['5']=["11111","10000","11110","00001","00001","10001","01110"],
+  ['6']=["01110","10000","11110","10001","10001","10001","01110"],
+  ['7']=["11111","00001","00010","00100","01000","01000","01000"],
+  ['8']=["01110","10001","10001","01110","10001","10001","01110"],
+  ['9']=["01110","10001","10001","01111","00001","00001","01110"],
+ };
+
+ static byte[] HashCode(string s) => SHA256.HashData(Encoding.UTF8.GetBytes(s));
+
+ public static (string Id, string BmpBase64) Issue() {
+  var now = DateTimeOffset.UtcNow;
+  foreach(var kv in items) if(kv.Value.Exp < now) items.TryRemove(kv.Key, out _);
+  var chars = new char[4];
+  for(int i=0;i<4;i++) chars[i] = Alphabet[RandomNumberGenerator.GetInt32(Alphabet.Length)];
+  var code = new string(chars);
+  var id = Guid.NewGuid().ToString("N");
+  items[id] = (HashCode(code), now.AddMinutes(5));
+  return (id, RenderBmp(code));
+ }
+
+ public static bool VerifyAndConsume(string? id, string? input) {
+  if(string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(input)) return false;
+  if(!items.TryRemove(id, out var entry)) return false;
+  if(entry.Exp < DateTimeOffset.UtcNow) return false;
+  var normalized = input.Trim().ToUpperInvariant();
+  return CryptographicOperations.FixedTimeEquals(HashCode(normalized), entry.Hash);
+ }
+
+ static string RenderBmp(string code) {
+  const int W = 136, H = 46;
+  int rowStride = (W * 3 + 3) & ~3;
+  int imgSize = rowStride * H;
+  var buf = new byte[54 + imgSize];
+  buf[0]=(byte)'B'; buf[1]=(byte)'M';
+  BitConverter.GetBytes(buf.Length).CopyTo(buf, 2);
+  BitConverter.GetBytes(54).CopyTo(buf, 10);
+  BitConverter.GetBytes(40).CopyTo(buf, 14);
+  BitConverter.GetBytes(W).CopyTo(buf, 18);
+  BitConverter.GetBytes(H).CopyTo(buf, 22);
+  BitConverter.GetBytes((short)1).CopyTo(buf, 26);
+  BitConverter.GetBytes((short)24).CopyTo(buf, 28);
+  BitConverter.GetBytes(imgSize).CopyTo(buf, 34);
+
+  void SetPx(int x, int y, byte r, byte g, byte b) {
+   if((uint)x >= W || (uint)y >= H) return;
+   int invY = H - 1 - y;
+   int o = 54 + invY * rowStride + x * 3;
+   buf[o] = b; buf[o+1] = g; buf[o+2] = r;
+  }
+
+  // Soft neutral silver-white background
+  for(int y=0;y<H;y++) for(int x=0;x<W;x++) {
+   byte v = (byte)(243 - (y * 6 / H));
+   SetPx(x, y, v, v, (byte)(v + 2));
+  }
+
+  // Subtle noise dots
+  for(int n=0;n<95;n++) {
+   int nx = RandomNumberGenerator.GetInt32(W), ny = RandomNumberGenerator.GetInt32(H);
+   byte c = (byte)RandomNumberGenerator.GetInt32(150, 205);
+   SetPx(nx, ny, c, c, c);
+  }
+
+  // 3 smooth sine interference curves
+  for(int l=0;l<3;l++) {
+   double phase = RandomNumberGenerator.GetInt32(0, 628) / 100.0;
+   double amp = RandomNumberGenerator.GetInt32(5, 11);
+   int baseY = RandomNumberGenerator.GetInt32(12, H - 12);
+   byte col = (byte)RandomNumberGenerator.GetInt32(110, 165);
+   for(int x=0;x<W;x++) {
+    int y = baseY + (int)Math.Round(Math.Sin(x * 0.08 + phase) * amp);
+    SetPx(x, y, col, col, col);
+    SetPx(x, y+1, col, col, col);
+   }
+  }
+
+  // Draw 4 bold jittered characters
+  for(int i=0;i<code.Length;i++) {
+   var rows = Glyphs[code[i]];
+   int baseX = 14 + i * 29 + RandomNumberGenerator.GetInt32(-2, 3);
+   int baseY = 9 + RandomNumberGenerator.GetInt32(-3, 4);
+   double tilt = RandomNumberGenerator.GetInt32(-18, 19) / 100.0;
+   byte ink = (byte)RandomNumberGenerator.GetInt32(20, 52);
+   for(int gy=0;gy<7;gy++) for(int gx=0;gx<5;gx++) {
+    if(rows[gy][gx] != '1') continue;
+    for(int sy=0;sy<4;sy++) for(int sx=0;sx<4;sx++) {
+     int py = baseY + gy * 4 + sy;
+     int px = baseX + gx * 4 + sx + (int)Math.Round((py - 23) * tilt);
+     SetPx(px, py, ink, ink, (byte)(ink + 4));
+    }
+   }
+  }
+  return Convert.ToBase64String(buf);
  }
 }

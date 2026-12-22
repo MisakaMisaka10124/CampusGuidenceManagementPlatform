@@ -1,6 +1,11 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+
+/// On iOS, activates Apple's official OS-level UIGlassEffect (Liquid Glass) platform view.
+/// On Android, uses our custom multi-layer Flutter refractive Liquid Glass widget.
+bool get useAppleNativeLiquidGlass => Platform.isIOS;
 
 File get _themeFile =>
     File('${Directory.systemTemp.path}/campus_atlas_dark_mode.flag');
@@ -20,10 +25,25 @@ void saveDarkMode(bool dark) {
   } catch (_) {}
 }
 
-class SceneBlurLayer extends StatelessWidget {
+class AppleNativeGlassLayer extends StatelessWidget {
   final double radius;
-  final double sigma;
-  const SceneBlurLayer({super.key, required this.radius, this.sigma = 22});
+  final bool dark;
+  const AppleNativeGlassLayer({
+    super.key,
+    required this.radius,
+    required this.dark,
+  });
+
   @override
-  Widget build(BuildContext context) => const SizedBox.shrink();
+  Widget build(BuildContext context) {
+    if (!Platform.isIOS) return const SizedBox.shrink();
+    return IgnorePointer(
+      child: UiKitView(
+        key: ValueKey('ios-glass-$dark-${radius.round()}'),
+        viewType: 'cn.campusatlas/liquid_glass',
+        creationParams: <String, dynamic>{'radius': radius, 'dark': dark},
+        creationParamsCodec: const StandardMessageCodec(),
+      ),
+    );
+  }
 }

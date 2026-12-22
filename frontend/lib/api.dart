@@ -23,6 +23,12 @@ class CampusApi {
     return jsonDecode(utf8.decode(r.bodyBytes)) as RowData;
   }
 
+  Future<RowData> captcha() async {
+    final r = await client.get(endpoint('captcha'));
+    if (r.statusCode != 200) throw Exception('无法加载验证码');
+    return jsonDecode(utf8.decode(r.bodyBytes)) as RowData;
+  }
+
   Future<void> send(String path, RowData body) async {
     final r = await client.post(
       endpoint(path),
