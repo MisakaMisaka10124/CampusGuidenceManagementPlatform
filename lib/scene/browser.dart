@@ -25,7 +25,7 @@ class _Scene extends State<CampusScene> {
   void initState() {
     super.initState();
     frame = web.HTMLIFrameElement()
-      ..src = 'scene.html?v=7'
+      ..src = 'scene.html?v=8'
       ..title = '三维校园'
       ..allowFullscreen = true;
     frame.style.cssText = 'border:0;width:100%;height:100%;display:block';

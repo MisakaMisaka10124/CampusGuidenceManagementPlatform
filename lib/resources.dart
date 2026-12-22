@@ -95,68 +95,25 @@ extension Resources on _Campus {
       updateView(() => profileOpen = true);
       return true;
     }
+    return await showGlassModal<bool>(
+          builder: (c) => _AuthCaptchaDialog(campus: this),
+        ) ??
+        false;
+  }
+
+  Future<void> changePassword() async {
+    if (!signed) return;
     final f = await form(
-      '校园账户登录 / 注册',
+      '修改登录密码',
       const [
-        _Field(
-          'mode',
-          '操作',
-          initial: 'login',
-          options: {'login': '登录现有账户', 'register': '注册新账户'},
-        ),
-        _Field('name', '登录账号'),
-        _Field('password', '密码（至少 8 位）', hidden: true),
+        _Field('oldPassword', '当前密码', hidden: true),
+        _Field('newPassword', '新密码（至少 8 位）', hidden: true),
       ],
-      action: '继续',
+      action: '更新密码',
     );
-    if (f == null) return false;
-    if (f['mode'] == 'login') {
-      final ok = await submit('login', {
-        'name': f['name'],
-        'password': f['password'],
-      });
-      if (ok) message('登录成功（已自动记住登录状态）');
-      return ok;
+    if (f != null && await submit('password', f)) {
+      message('密码已使用哈希安全更新');
     }
-    final defaultClass = classes.isNotEmpty ? classes.first['id'] as String : '';
-    final r = await form(
-      '完善身份资料',
-      [
-        const _Field(
-          'role',
-          '身份',
-          initial: 'student',
-          options: {'student': '学生', 'teacher': '教师'},
-        ),
-        const _Field('realName', '姓名'),
-        const _Field('code', '学号 / 工号'),
-        const _Field('phone', '手机号'),
-        _Field(
-          'classId',
-          '所属班级（学生必选）',
-          initial: defaultClass,
-          options: {
-            '': '无（教师免选）',
-            for (final c in classes) c['id'] as String: c['name'] as String,
-          },
-        ),
-      ],
-      action: '完成注册并登录',
-    );
-    if (r == null) return false;
-    if (!await submit('register', {
-      'name': f['name'],
-      'password': f['password'],
-      ...r,
-    })) {
-      return false;
-    }
-    final ok = await submit('login', {
-      'name': f['name'],
-      'password': f['password'],
-    });
-    if (ok) message('注册并登录成功');
-    return ok;
   }
 
   Future<void> editProfile() async {
@@ -1014,4 +971,335 @@ extension Resources on _Campus {
           )
         : null,
   );
+}
+
+class _AuthCaptchaDialog extends StatefulWidget {
+  final _Campus campus;
+  const _AuthCaptchaDialog({required this.campus});
+  @override
+  State<_AuthCaptchaDialog> createState() => _AuthCaptchaDialogState();
+}
+
+class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _captchaCtrl = TextEditingController();
+  bool isRegister = false;
+  bool loadingCaptcha = true;
+  bool submitting = false;
+  String captchaId = '';
+  Uint8List? captchaBytes;
+  String errorText = '';
+
+  String name = '';
+  String password = '';
+  String role = 'student';
+  String realName = '';
+  String code = '';
+  String phone = '';
+  late String classId = widget.campus.classes.isNotEmpty
+      ? widget.campus.classes.first['id'] as String
+      : '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCaptcha();
+  }
+
+  @override
+  void dispose() {
+    _captchaCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadCaptcha() async {
+    setState(() => loadingCaptcha = true);
+    try {
+      final res = await widget.campus.api.captcha();
+      if (!mounted) return;
+      setState(() {
+        captchaId = (res['id'] as String?) ?? '';
+        final b64 = (res['image'] as String?) ?? '';
+        captchaBytes = b64.isNotEmpty ? base64Decode(b64) : null;
+        loadingCaptcha = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        loadingCaptcha = false;
+        errorText = '验证码获取失败，请点击刷新';
+      });
+    }
+  }
+
+  Future<void> _handleSubmit() async {
+    if (!_formKey.currentState!.validate() || submitting) return;
+    setState(() {
+      submitting = true;
+      errorText = '';
+    });
+    try {
+      if (!isRegister) {
+        await widget.campus.api.send('login', {
+          'name': name,
+          'password': password,
+          'captchaId': captchaId,
+          'captchaCode': _captchaCtrl.text.trim(),
+        });
+      } else {
+        await widget.campus.api.send('register', {
+          'name': name,
+          'password': password,
+          'role': role,
+          'realName': realName,
+          'code': code,
+          'phone': phone,
+          'classId': role == 'student' ? classId : '',
+          'captchaId': captchaId,
+          'captchaCode': _captchaCtrl.text.trim(),
+        });
+      }
+      await widget.campus.refresh();
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+      widget.campus.message(isRegister ? '注册并登录成功' : '登录成功');
+    } catch (e) {
+      if (!mounted) return;
+      _captchaCtrl.clear();
+      setState(() {
+        submitting = false;
+        errorText = e.toString().replaceFirst('Exception: ', '');
+      });
+      _loadCaptcha();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = CampusPalette.of(context);
+    return GlassDialog(
+      title: isRegister ? '注册校园账户' : '校园账户登录',
+      maxWidth: 440,
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Apple Monochrome Segmented Pill (登录 / 注册)
+            Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: p.inputFill,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: p.solidCardBorder),
+              ),
+              child: Row(
+                children: [
+                  for (final (regMode, title) in [
+                    (false, '登录'),
+                    (true, '注册'),
+                  ])
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () {
+                          if (isRegister != regMode) {
+                            setState(() {
+                              isRegister = regMode;
+                              errorText = '';
+                            });
+                          }
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          padding: const EdgeInsets.symmetric(vertical: 9),
+                          decoration: BoxDecoration(
+                            color: isRegister == regMode
+                                ? p.solidCardBg
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(16),
+                            boxShadow: isRegister == regMode
+                                ? const [
+                                    BoxShadow(
+                                      color: Color(0x18000000),
+                                      blurRadius: 6,
+                                      offset: Offset(0, 2),
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            title,
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: isRegister == regMode
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: isRegister == regMode ? p.ink : p.muted,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              decoration: const InputDecoration(
+                labelText: '登录账号',
+                prefixIcon: Icon(Icons.person_outline_rounded),
+              ),
+              onChanged: (v) => name = v.trim(),
+              validator: (v) =>
+                  (v == null || v.trim().length < 2) ? '请输入 2 至 32 位账号' : null,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: '密码（至少 8 位）',
+                prefixIcon: Icon(Icons.lock_outline_rounded),
+              ),
+              onChanged: (v) => password = v.trim(),
+              validator: (v) =>
+                  (v == null || v.trim().isEmpty) ? '请输入密码' : null,
+            ),
+            if (isRegister) ...[
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: role,
+                decoration: const InputDecoration(labelText: '注册身份'),
+                items: const [
+                  DropdownMenuItem(value: 'student', child: Text('学生')),
+                  DropdownMenuItem(value: 'teacher', child: Text('教师')),
+                ],
+                onChanged: (v) => setState(() => role = v ?? 'student'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                decoration: const InputDecoration(labelText: '真实姓名'),
+                onChanged: (v) => realName = v.trim(),
+                validator: (v) =>
+                    (v == null || v.trim().isEmpty) ? '请填写真实姓名' : null,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                decoration: InputDecoration(
+                  labelText: role == 'student' ? '学号' : '教师工号',
+                ),
+                onChanged: (v) => code = v.trim(),
+                validator: (v) =>
+                    (v == null || v.trim().isEmpty) ? '请填写编号' : null,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                decoration: const InputDecoration(labelText: '手机号'),
+                onChanged: (v) => phone = v.trim(),
+                validator: (v) =>
+                    (v == null || v.trim().length < 7) ? '请填写有效手机号' : null,
+              ),
+              if (role == 'student' && widget.campus.classes.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: classId,
+                  decoration: const InputDecoration(labelText: '所属班级'),
+                  items: [
+                    for (final c in widget.campus.classes)
+                      DropdownMenuItem(
+                        value: c['id'] as String,
+                        child: Text(c['name'] as String),
+                      ),
+                  ],
+                  onChanged: (v) => classId = v ?? classId,
+                ),
+              ],
+            ],
+            const SizedBox(height: 12),
+            // Graphical Verification Captcha Row
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    controller: _captchaCtrl,
+                    maxLength: 4,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(
+                      labelText: '图形验证码',
+                      counterText: '',
+                      prefixIcon: Icon(Icons.verified_user_outlined),
+                    ),
+                    validator: (v) =>
+                        (v == null || v.trim().length != 4) ? '请输入 4 位验证码' : null,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Tooltip(
+                  message: '点击更换图形验证码',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: _loadCaptcha,
+                    child: Container(
+                      width: 138,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: p.inputFill,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: p.solidCardBorder),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      alignment: Alignment.center,
+                      child: loadingCaptcha
+                          ? SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: p.ink,
+                              ),
+                            )
+                          : captchaBytes != null
+                          ? Image.memory(
+                              captchaBytes!,
+                              width: 136,
+                              height: 46,
+                              fit: BoxFit.cover,
+                              gaplessPlayback: true,
+                            )
+                          : Icon(Icons.refresh_rounded, color: p.muted),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (errorText.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                errorText,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: p.busyColor,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        GlassButton(
+          text: '取消',
+          onPressed: () => Navigator.of(context).pop(false),
+        ),
+        GlassButton(
+          primary: true,
+          icon: submitting ? null : Icons.arrow_forward_rounded,
+          text: submitting ? '验证中…' : (isRegister ? '完成注册并登录' : '登录'),
+          onPressed: submitting ? null : _handleSubmit,
+        ),
+      ],
+    );
+  }
 }
