@@ -2,15 +2,21 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'build_config.dart';
 import 'session_web.dart' if (dart.library.io) 'session_native.dart';
 
 typedef RowData = Map<String, dynamic>;
 
 class CampusApi {
   final http.Client client = sessionClient();
-  final base = const String.fromEnvironment('CAMPUS_API');
+
+  String get resolvedOrigin => BuildConfig.apiOrigin.isNotEmpty
+      ? BuildConfig.apiOrigin
+      : defaultPlatformApiOrigin(BuildConfig.env);
+
   Uri endpoint(String path) =>
-      Uri.parse(base.isEmpty ? Uri.base.origin : base).resolve('/api/$path');
+      Uri.parse(resolvedOrigin).resolve('/api/$path');
+
   Future<RowData> state() async {
     final r = await client.get(endpoint('state'));
     if (r.statusCode != 200) throw Exception('无法读取校园数据');

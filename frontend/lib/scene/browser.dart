@@ -18,23 +18,29 @@ class _Scene extends State<CampusScene> {
   late final String id = 'campus-scene-${sequence++}';
   late final web.HTMLIFrameElement frame;
   late final JSFunction listener;
+  String _lastSentPayload = '';
+  bool _sceneReady = false;
+
   @override
   void initState() {
     super.initState();
     frame = web.HTMLIFrameElement()
-      ..src = 'scene.html'
+      ..src = 'scene.html?v=7'
       ..title = '三维校园'
       ..allowFullscreen = true;
     frame.style.cssText = 'border:0;width:100%;height:100%;display:block';
     ui.platformViewRegistry.registerViewFactory(id, (_) => frame);
     listener = ((web.MessageEvent e) {
       if (e.origin != web.window.location.origin ||
-          e.source != frame.contentWindow)
+          e.source != frame.contentWindow) {
         return;
+      }
       final data = e.data.dartify();
       if (data is! String) return;
       final event = jsonDecode(data) as Map<String, dynamic>;
       if (event['kind'] == 'ready') {
+        _sceneReady = true;
+        _lastSentPayload = '';
         send();
       } else {
         widget.onEvent(event);
@@ -43,10 +49,17 @@ class _Scene extends State<CampusScene> {
     web.window.addEventListener('message', listener);
   }
 
-  void send() => frame.contentWindow?.postMessage(
-    jsonEncode(widget.config).toJS,
-    web.window.location.origin.toJS,
-  );
+  void send() {
+    if (!_sceneReady) return;
+    final payload = jsonEncode(widget.config);
+    if (payload == _lastSentPayload) return;
+    _lastSentPayload = payload;
+    frame.contentWindow?.postMessage(
+      payload.toJS,
+      web.window.location.origin.toJS,
+    );
+  }
+
   @override
   void didUpdateWidget(CampusScene old) {
     super.didUpdateWidget(old);

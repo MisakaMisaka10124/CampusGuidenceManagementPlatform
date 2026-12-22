@@ -3,7 +3,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 
 // Use the SQLite runtime shipped with macOS, Windows and most Linux distributions.
-sealed class SqliteDatabase : IDisposable {
+sealed class SqliteDatabase : ICampusDatabase {
     const int Row = 100, Done = 101;
     readonly IntPtr connection;
     static SqliteDatabase() {
@@ -19,6 +19,33 @@ sealed class SqliteDatabase : IDisposable {
     void Check(int code) {
         if(code!=0) throw new IOException(Marshal.PtrToStringUTF8(Native.sqlite3_errmsg(connection)));
     }
+    public void EnsureSchema() {
+        Execute("PRAGMA foreign_keys=ON");
+        Execute("PRAGMA journal_mode=WAL");
+        Transaction(true, () => {
+            Execute("CREATE TABLE IF NOT EXISTS Users (Name TEXT PRIMARY KEY, Role TEXT NOT NULL, RealName TEXT NOT NULL, Code TEXT NOT NULL, ClassId TEXT NOT NULL, Phone TEXT NOT NULL DEFAULT '', Salt TEXT NOT NULL, Hash TEXT NOT NULL)");
+            bool hasPhone = false;
+            Statement("PRAGMA table_info(Users)", [], stmt => {
+                if (Marshal.PtrToStringUTF8(Native.sqlite3_column_text(stmt, 1)) == "Phone") hasPhone = true;
+            });
+            if (!hasPhone) {
+                Execute("ALTER TABLE Users ADD COLUMN Phone TEXT NOT NULL DEFAULT ''");
+                Execute("UPDATE Users SET Phone='13800138001' WHERE Name='teacher01' AND Phone=''");
+                Execute("UPDATE Users SET Phone='13900139001' WHERE Name='student01' AND Phone=''");
+            }
+            Execute("CREATE TABLE IF NOT EXISTS Buildings (Id TEXT PRIMARY KEY,Name TEXT NOT NULL,Kind TEXT NOT NULL,Floors INTEGER NOT NULL,X REAL NOT NULL,Z REAL NOT NULL)");
+            Execute("CREATE TABLE IF NOT EXISTS Rooms (Id TEXT PRIMARY KEY,Building TEXT NOT NULL REFERENCES Buildings(Id),Floor INTEGER NOT NULL,Name TEXT NOT NULL,Capacity INTEGER NOT NULL,Kind TEXT NOT NULL,Equipment TEXT NOT NULL,UNIQUE(Building,Name))");
+            Execute("CREATE TABLE IF NOT EXISTS Classes (Id TEXT PRIMARY KEY, Name TEXT NOT NULL, Grade TEXT NOT NULL, Department TEXT NOT NULL)");
+            Execute("CREATE TABLE IF NOT EXISTS Courses (Id TEXT PRIMARY KEY,Room TEXT NOT NULL REFERENCES Rooms(Id),Day INTEGER NOT NULL,Start INTEGER NOT NULL,End INTEGER NOT NULL,Name TEXT NOT NULL,ClassId TEXT NOT NULL,Teacher TEXT NOT NULL)");
+            Execute("CREATE TABLE IF NOT EXISTS Bookings (Id TEXT PRIMARY KEY,Room TEXT NOT NULL REFERENCES Rooms(Id),Date TEXT NOT NULL,Start INTEGER NOT NULL,End INTEGER NOT NULL,Purpose TEXT NOT NULL,Owner TEXT NOT NULL REFERENCES Users(Name),Status TEXT NOT NULL)");
+            Execute("CREATE TABLE IF NOT EXISTS Repairs (Id TEXT PRIMARY KEY,Building TEXT NOT NULL REFERENCES Buildings(Id),Room TEXT NOT NULL,Note TEXT NOT NULL,Owner TEXT NOT NULL REFERENCES Users(Name),Created TEXT NOT NULL,Status TEXT NOT NULL)");
+            Execute("CREATE TABLE IF NOT EXISTS Announcements (Id TEXT PRIMARY KEY, Title TEXT NOT NULL, Body TEXT NOT NULL, Author TEXT NOT NULL, Created TEXT NOT NULL)");
+            Execute("CREATE INDEX IF NOT EXISTS BookingSlots ON Bookings(Room,Date,Start,End)");
+            Execute("CREATE INDEX IF NOT EXISTS CourseSlots ON Courses(Room,Day,Start,End)");
+            return true;
+        });
+    }
+
     public T Transaction<T>(bool write,Func<T> operation) {
         Execute(write?"BEGIN IMMEDIATE":"BEGIN");
         try {var result=operation(); Execute("COMMIT");return result;}

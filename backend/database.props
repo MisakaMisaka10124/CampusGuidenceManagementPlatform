@@ -1,0 +1,9 @@
+<Project>
+  <!-- 编译期数据库后端配置文件：
+       Sqlite = 测试/本地环境（默认，零外部依赖）
+       MySql  = 正式上线环境（编译期切换为 MySqlConnector 后端）
+       命令行也可临时覆盖：dotnet build backend/Campus.csproj -p:DatabaseProvider=MySql -->
+  <PropertyGroup>
+    <DatabaseProvider Condition="'$(DatabaseProvider)' == ''">Sqlite</DatabaseProvider>
+  </PropertyGroup>
+</Project>

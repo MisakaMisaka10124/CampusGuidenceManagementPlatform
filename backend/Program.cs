@@ -13,9 +13,13 @@ var builder = WebApplication.CreateBuilder(args);
 var directory = Path.GetFullPath(Environment.GetEnvironmentVariable("CAMPUS_DATA") ?? "data");
 Directory.CreateDirectory(directory);
 builder.Services.AddDataProtection().AddKeyManagementOptions(o=>o.XmlRepository=new CampusKeyRepository(Path.Combine(directory,"keys")));
-var db = new Store(directory);
+var db = new Store(directory, builder.Configuration);
 builder.Services.AddAuthentication("campus").AddCookie("campus", o => {
-    o.Cookie.Name = "campus.session"; o.Cookie.SameSite=SameSiteMode.Strict; o.Cookie.HttpOnly=true;
+    o.Cookie.Name = "campus.session";
+    o.Cookie.SameSite = SameSiteMode.Lax;
+    o.Cookie.HttpOnly = true;
+    o.ExpireTimeSpan = TimeSpan.FromDays(30);
+    o.SlidingExpiration = true;
     o.Events.OnValidatePrincipal=c=>{
         var name=c.Principal?.Identity?.Name;
         var role=db.Read(s=>s.Users.FirstOrDefault(u=>u.Name==name)?.Role);
@@ -43,24 +47,39 @@ app.Use(async (c,next) => {
 app.MapPost("/api/login", async (Credentials f,HttpContext c) => {
     var u=db.Read(s=>s.Users.FirstOrDefault(x=>x.Name==f.Name));
     if(u==null || !u.Verify(f.Password)) return Results.Json(new {error="账号或密码有误"},statusCode:401);
-    await c.SignInAsync("campus",new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.Name,u.Name),new(ClaimTypes.Role,u.Role)],"campus")));
+    await c.SignInAsync(
+        "campus",
+        new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.Name,u.Name),new(ClaimTypes.Role,u.Role)],"campus")),
+        new AuthenticationProperties { IsPersistent = true, AllowRefresh = true, ExpiresUtc = DateTimeOffset.UtcNow.AddDays(30) }
+    );
     return Results.Ok();
 });
 app.MapPost("/api/register",(RegisterInput f)=>db.Change(s=>{
     Store.Check(f.Name is {Length:>=2 and <=32} && f.Password is {Length:>=8 and <=128},"账号需 2 至 32 字，密码需 8 至 128 位");
     Store.Check(f.Role is "teacher" or "student","角色无效");
     Store.Text(f.RealName);
+    Store.Text(f.Code);
+    var phone = (f.Phone ?? "").Trim();
+    Store.Check(phone.Length is >=7 and <=20, "请填写有效的手机号");
     Store.Check(!s.Users.Any(u=>u.Name==f.Name),"账号已存在");
     Store.Check(f.Role!="student" || s.Classes.Any(c=>c.Id==f.ClassId),"班级不存在");
-    s.Users.Add(Account.Create(f.Name,f.Password,f.Role,f.RealName,f.Code,f.Role=="student"?f.ClassId:""));
+    s.Users.Add(Account.Create(f.Name,f.Password,f.Role,f.RealName.Trim(),f.Code.Trim(),f.Role=="student"?f.ClassId:"",phone));
 }));
+app.MapPost("/api/profile",(ProfileInput f,HttpContext c)=>db.Change(s=>{
+    var i=s.Users.FindIndex(u=>u.Name==c.User.Identity?.Name);
+    Store.Check(i>=0,"账号不存在");
+    var phone=(f.Phone??"").Trim();
+    Store.Check(phone.Length==0 || phone.Length is >=7 and <=20,"手机号格式无效");
+    var real=string.IsNullOrWhiteSpace(f.RealName)?s.Users[i].RealName:f.RealName.Trim();
+    s.Users[i]=s.Users[i] with {RealName=real, Phone=phone};
+})).RequireAuthorization();
 app.MapPost("/api/logout",async(HttpContext c)=>{await c.SignOutAsync("campus"); return Results.Ok();});
 app.MapGet("/api/state",(HttpContext c)=> db.Read(s=>{
     var u=s.Users.FirstOrDefault(x=>x.Name==c.User.Identity?.Name);
     return new {
-        accounts=c.User.IsInRole("admin")?s.Users.Select(x=>new {x.Name,x.Role}).ToArray():[],
+        accounts=c.User.IsInRole("admin")?s.Users.Select(x=>new {x.Name,x.Role,x.RealName,x.Code,x.Phone}).ToArray():[],
         user=c.User.Identity?.Name,admin=c.User.IsInRole("admin"),teacher=c.User.IsInRole("teacher"),
-        role=u?.Role??"",realName=u?.RealName??"",code=u?.Code??"",classId=u?.ClassId??"",
+        role=u?.Role??"",realName=u?.RealName??"",code=u?.Code??"",classId=u?.ClassId??"",phone=u?.Phone??"",
         s.Buildings,s.Rooms,s.Courses,classes=s.Classes,
         announcements=s.Announcements.OrderByDescending(a=>a.Created).ToArray(),
         bookings=s.Bookings.Where(b=>c.User.IsInRole("admin")||b.Owner==c.User.Identity?.Name).ToArray(),
@@ -114,10 +133,18 @@ management.MapPost("/room",(Room r)=>db.Change(s=>{
     if(r.Id=="") s.Rooms.Add(r with {Id=Guid.NewGuid().ToString()});else {var i=s.Rooms.FindIndex(x=>x.Id==r.Id);Store.Check(i>=0,"教室不存在");s.Rooms[i]=r;}
 }));
 management.MapPost("/course",(Course f)=>db.Change(s=>{
-    Store.Text(f.Name);Store.Slot(f.Start,f.End);Store.Check(s.Rooms.Any(r=>r.Id==f.Room)&&f.Day is >=1 and <=7,"课程信息无效");
-    Store.Check(!s.Courses.Any(x=>x.Id!=f.Id && x.Room==f.Room && x.Day==f.Day && x.Start<f.End && x.End>f.Start)
+    var id=f.Id??"";
+    Store.Check(!string.IsNullOrWhiteSpace(f.Name)&&f.Name.Length<=300,"缺少或无效字段：课程名称 (name)");
+    Store.Check(!string.IsNullOrWhiteSpace(f.Room)&&s.Rooms.Any(r=>r.Id==f.Room),"缺少或无效字段：教室 (room)");
+    Store.Check(f.Day is >=1 and <=7,"缺少或无效字段：星期 (day 需为 1 至 7)");
+    Store.Slot(f.Start,f.End);
+    Store.Check(!string.IsNullOrWhiteSpace(f.ClassId),"缺少必填字段：班级 (classId)");
+    Store.Check(s.Classes.Any(c=>c.Id==f.ClassId),$"班级不存在：{f.ClassId} (classId)");
+    Store.Check(!string.IsNullOrWhiteSpace(f.Teacher)&&f.Teacher.Length<=300,"缺少必填字段：任课教师 (teacher)");
+    Store.Check(!s.Courses.Any(x=>x.Id!=id && x.Room==f.Room && x.Day==f.Day && x.Start<f.End && x.End>f.Start)
      && !s.Bookings.Any(x=>x.Room==f.Room && State.Day(x.Date)==f.Day && x.Date>=DateOnly.FromDateTime(DateTime.Now) && x.Start<f.End && x.End>f.Start && x.Status is "待审核" or "已通过"),"课程时段冲突");
-    if(f.Id=="")s.Courses.Add(f with {Id=Guid.NewGuid().ToString()});else {var i=s.Courses.FindIndex(x=>x.Id==f.Id);Store.Check(i>=0,"课程不存在");s.Courses[i]=f;}
+    var normalized=f with {Id=id==""?Guid.NewGuid().ToString():id, Name=f.Name.Trim(), ClassId=f.ClassId.Trim(), Teacher=f.Teacher.Trim()};
+    if(id=="")s.Courses.Add(normalized);else {var i=s.Courses.FindIndex(x=>x.Id==id);Store.Check(i>=0,"课程不存在");s.Courses[i]=normalized;}
 }));
 management.MapPost("/import",(ImportInput f)=>db.Change(s=>{
  foreach(var r in f.Rooms??[]){
@@ -139,14 +166,20 @@ management.MapPost("/import",(ImportInput f)=>db.Change(s=>{
  }
 }));
 var web = Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath,"../frontend/build/web"));
-if(Directory.Exists(web)){
+if(Directory.Exists(web) && File.Exists(Path.Combine(web,"index.html"))){
  var provider=new PhysicalFileProvider(web);
  app.UseDefaultFiles(new DefaultFilesOptions{FileProvider=provider});
  var types=new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider();
  types.Mappings[".frag"]="application/octet-stream";types.Mappings[".wasm"]="application/wasm";types.Mappings[".gz"]="application/gzip";
  app.UseStaticFiles(new StaticFileOptions{FileProvider=provider,ContentTypeProvider=types,OnPrepareResponse=c=>{
-  if(c.Context.Request.Path.StartsWithSegments("/scene-assets"))c.Context.Response.Headers.CacheControl="public,max-age=86400";
+  c.Context.Response.Headers.CacheControl="no-cache";
  }});
+}else{
+ Console.WriteLine($"[警告] 未找到前端构建产物：{web}");
+ Console.WriteLine("请先在项目根目录执行：cd frontend && flutter pub get && flutter build web --no-web-resources-cdn");
+ app.MapGet("/", () => Results.Content(
+  "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>前端尚未构建</title><body style=\"font-family:sans-serif;max-width:640px;margin:48px auto;line-height:1.7\"><h2>前端构建产物不存在</h2><p>仓库不包含 <code>frontend/build/web</code> 构建产物，请先按 README 构建前端后再重启后端：</p><pre style=\"background:#f4f4f4;padding:12px;border-radius:8px\">cd frontend\nflutter pub get\nflutter build web --no-web-resources-cdn\ncd ..\ndotnet run --project backend/Campus.csproj --urls http://localhost:5180</pre></body></html>",
+  "text/html; charset=utf-8", statusCode: 503));
 }
 app.Run();
 
@@ -163,10 +196,11 @@ record Booking(Guid Id,string Room,DateOnly Date,int Start,int End,string Purpos
 record RepairInput(string Building,string Room,string Note);
 record Repair(Guid Id,string Building,string Room,string Note,string Owner,DateTimeOffset Created,string Status);
 record Decision(Guid Id,string Status);
-record RegisterInput(string Name,string Password,string Role,string RealName,string Code,string ClassId);
+record RegisterInput(string Name,string Password,string Role,string RealName,string Code,string ClassId,string? Phone);
+record ProfileInput(string? RealName,string? Phone);
 record AnnounceInput(string Title,string Body);
-record Account(string Name,string Role,string RealName,string Code,string ClassId,string Salt,string Hash){
- public static Account Create(string n,string p,string r,string rn,string code,string cid){var salt=RandomNumberGenerator.GetBytes(16);return new(n,r,rn,code,cid,Convert.ToBase64String(salt),Convert.ToBase64String(Derive(p,salt)));}
+record Account(string Name,string Role,string RealName,string Code,string ClassId,string Phone,string Salt,string Hash){
+ public static Account Create(string n,string p,string r,string rn,string code,string cid,string phone=""){var salt=RandomNumberGenerator.GetBytes(16);return new(n,r,rn,code,cid,phone,Convert.ToBase64String(salt),Convert.ToBase64String(Derive(p,salt)));}
  static byte[] Derive(string p,byte[] salt)=>Rfc2898DeriveBytes.Pbkdf2(p,salt,120000,HashAlgorithmName.SHA256,32);
  public bool Verify(string p)=>p is {Length:<=128} && CryptographicOperations.FixedTimeEquals(Derive(p,Convert.FromBase64String(Salt)),Convert.FromBase64String(Hash));
 }
@@ -177,29 +211,26 @@ class State {
 }
 class Store : IDisposable {
  public void Dispose()=>db.Dispose();
- readonly object gate=new(); readonly SqliteDatabase db;
- public Store(string dir){
-  db=new SqliteDatabase(Path.Combine(dir,"campus.db"));
-  db.Execute("PRAGMA foreign_keys=ON");db.Execute("PRAGMA journal_mode=WAL");
+ readonly object gate=new(); readonly ICampusDatabase db;
+ public Store(string dir, IConfiguration config){
+#if DB_MYSQL
+  var connStr = Environment.GetEnvironmentVariable("CAMPUS_MYSQL_CONNECTION") ?? config.GetConnectionString("MySql") ?? "";
+  Console.WriteLine("[数据库] 编译期后端：MySQL");
+  db = new MySqlDatabase(connStr);
+#else
+  Console.WriteLine($"[数据库] 编译期后端：SQLite ({Path.Combine(dir, "campus.db")})");
+  db = new SqliteDatabase(Path.Combine(dir,"campus.db"));
+#endif
+  db.EnsureSchema();
   db.Transaction(true,()=>{
-   db.Execute("CREATE TABLE IF NOT EXISTS Users (Name TEXT PRIMARY KEY, Role TEXT NOT NULL, RealName TEXT NOT NULL, Code TEXT NOT NULL, ClassId TEXT NOT NULL, Salt TEXT NOT NULL, Hash TEXT NOT NULL)");
-   db.Execute("CREATE TABLE IF NOT EXISTS Buildings (Id TEXT PRIMARY KEY,Name TEXT NOT NULL,Kind TEXT NOT NULL,Floors INTEGER NOT NULL,X REAL NOT NULL,Z REAL NOT NULL)");
-   db.Execute("CREATE TABLE IF NOT EXISTS Rooms (Id TEXT PRIMARY KEY,Building TEXT NOT NULL REFERENCES Buildings(Id),Floor INTEGER NOT NULL,Name TEXT NOT NULL,Capacity INTEGER NOT NULL,Kind TEXT NOT NULL,Equipment TEXT NOT NULL,UNIQUE(Building,Name))");
-   db.Execute("CREATE TABLE IF NOT EXISTS Classes (Id TEXT PRIMARY KEY, Name TEXT NOT NULL, Grade TEXT NOT NULL, Department TEXT NOT NULL)");
-   db.Execute("CREATE TABLE IF NOT EXISTS Courses (Id TEXT PRIMARY KEY,Room TEXT NOT NULL REFERENCES Rooms(Id),Day INTEGER NOT NULL,Start INTEGER NOT NULL,End INTEGER NOT NULL,Name TEXT NOT NULL,ClassId TEXT NOT NULL,Teacher TEXT NOT NULL)");
-   db.Execute("CREATE TABLE IF NOT EXISTS Bookings (Id TEXT PRIMARY KEY,Room TEXT NOT NULL REFERENCES Rooms(Id),Date TEXT NOT NULL,Start INTEGER NOT NULL,End INTEGER NOT NULL,Purpose TEXT NOT NULL,Owner TEXT NOT NULL REFERENCES Users(Name),Status TEXT NOT NULL)");
-   db.Execute("CREATE TABLE IF NOT EXISTS Repairs (Id TEXT PRIMARY KEY,Building TEXT NOT NULL REFERENCES Buildings(Id),Room TEXT NOT NULL,Note TEXT NOT NULL,Owner TEXT NOT NULL REFERENCES Users(Name),Created TEXT NOT NULL,Status TEXT NOT NULL)");
-   db.Execute("CREATE TABLE IF NOT EXISTS Announcements (Id TEXT PRIMARY KEY, Title TEXT NOT NULL, Body TEXT NOT NULL, Author TEXT NOT NULL, Created TEXT NOT NULL)");
-   db.Execute("CREATE INDEX IF NOT EXISTS BookingSlots ON Bookings(Room,Date,Start,End)");
-   db.Execute("CREATE INDEX IF NOT EXISTS CourseSlots ON Courses(Room,Day,Start,End)");
    if(db.Rows<Account>("Users").Count==0){var state=new State();Seed(state);Save(new State(),state);}
    return true;});
  }
  static void Seed(State state){ string password=Environment.GetEnvironmentVariable("CAMPUS_ADMIN_PASSWORD")??Convert.ToHexString(RandomNumberGenerator.GetBytes(9));
  if(Environment.GetEnvironmentVariable("CAMPUS_ADMIN_PASSWORD")==null)Console.WriteLine($"首次管理员 admin 密码 {password}");
- state.Users.Add(Account.Create("admin",password,"admin","","",""));
- state.Users.Add(Account.Create("teacher01","Pass12345","teacher","王老师","T001",""));
- state.Users.Add(Account.Create("student01","Pass12345","student","张三","2023001","cs2301"));
+ state.Users.Add(Account.Create("admin",password,"admin","系统管理员","A001","","13700137000"));
+ state.Users.Add(Account.Create("teacher01","Pass12345","teacher","王老师","T001","","13800138001"));
+ state.Users.Add(Account.Create("student01","Pass12345","student","张三","2023001","cs2301","13900139001"));
  state.Classes=[new("cs2301","计算机2301班","2023","计算机学院"),new("cs2302","计算机2302班","2023","计算机学院"),new("se2301","软件2301班","2023","软件学院")];
  state.Announcements.Add(new(Guid.NewGuid(),"欢迎使用校园图景","多端数据互通已开启，课表、预约与报修会在网页与移动端同步。","admin",DateTimeOffset.Now));
  state.Buildings=[new("main","中央主楼","教学",8,-23,-155),new("east","东翼教学楼","教学",5,80,-115),new("west","西翼教学楼","教学",5,-120,-190),new("arts","艺体中心","文体",3,109,318),new("dining","学生食堂","餐饮",2,201,275),new("home","学生公寓","生活",6,-88,192),new("track","田径场","运动",1,-330,-316),new("courts","篮球场","运动",1,232,484),new("cafe","小食堂","餐饮",2,-165,319),new("home3","第三公寓","生活",6,-71,357),new("home5","第五公寓","生活",6,6,469),new("bridge","白桥","交通",1,-231,0)];

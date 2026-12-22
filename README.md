@@ -4,23 +4,36 @@ Flutter Web、ASP.NET Core 10 与 SQLite 实现的校园数字孪生课设。Web
 
 ## 启动
 
-安装 .NET 10 SDK。在项目根目录运行：
+前置环境：安装 **Flutter SDK**（支持 Web 构建）与 **.NET 10 SDK**。
+
+仓库不包含 `frontend/build/web` 构建产物（已被 `.gitignore` 忽略），首次克隆后需先构建前端，再启动后端：
 
 ```sh
-dotnet run --project backend/Campus.csproj --urls http://localhost:5180
-```
-
-浏览器打开 http://localhost:5180 。本工作目录已包含构建好的 Web 页面。首次启动会创建 `backend/data/campus.db`，管理员账号为 `admin`，初始密码显示在终端。也可以在首次启动前设置 `CAMPUS_ADMIN_PASSWORD`。普通用户可以在登录窗口选择注册。
-
-从源码重新构建：
-
-```sh
+# 1. 构建 Flutter Web 前端
 cd frontend
 flutter pub get
 flutter build web --no-web-resources-cdn
+
+# 2. 返回项目根目录并启动后端（同源托管前端页面）
+cd ..
+dotnet run --project backend/Campus.csproj --urls http://localhost:5180
 ```
 
-随后重启后端。开发与验证使用 Flutter 3.50 和 .NET 10。SQLite 运行库使用 macOS 的 libsqlite3、Windows 的 winsqlite3 或 Linux 的 libsqlite3.so.0。设置 `CAMPUS_DATA` 可更改数据库及会话密钥目录。
+浏览器打开 http://localhost:5180 。首次启动会创建 `backend/data/campus.db`，管理员账号为 `admin`，初始密码会打印在终端。也可以在首次启动前设置 `CAMPUS_ADMIN_PASSWORD` 指定管理员密码。普通用户可以在登录窗口选择注册。
+
+开发与验证使用 Flutter 3.x 和 .NET 10。设置 `CAMPUS_DATA` 可更改 SQLite 数据库及会话密钥目录。
+
+### 编译期切换 SQLite / MySQL 后端
+
+后端通过 `backend/database.props` 在编译期选择数据库实现（测试环境默认 `Sqlite`，正式上线可切 `MySql`）：
+
+```sh
+# 测试环境（默认编译 SQLite 后端，无需额外参数）
+dotnet build backend/Campus.csproj
+
+# 正式上线（编译期切换为 MySQL 后端，连接串配置在 backend/appsettings.json 或环境变量 CAMPUS_MYSQL_CONNECTION）
+dotnet build backend/Campus.csproj -p:DatabaseProvider=MySql
+```
 
 ## 数据与业务
 
