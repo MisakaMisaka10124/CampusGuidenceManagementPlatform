@@ -14,7 +14,7 @@ function drawLabels(){const pins=$('pins'),overlay=$('overlay');pins.replaceChil
  const path=(points,color)=>overlay.append(svg('polyline',{points:points.map(p=>project(p[0],4,p[1]).join(',')).join(' '),stroke:color,'stroke-width':5,'stroke-linecap':'round','stroke-linejoin':'round',fill:'none'}));
  if(route.length)path(route,'#267ed4');
  if(heat){const from=buildings.find(b=>b.id==='home'),to=buildings.find(b=>b.id===(hour>=11&&hour<=13?'dining':'main'));if(from&&to){const [a,b]=hour>17?[to,from]:[from,to];const p=project(a.x,10,a.z),q=project(b.x,10,b.z);overlay.append(svg('line',{x1:p[0],y1:p[1],x2:q[0],y2:q[1],stroke:'#267a65','stroke-width':4,'stroke-dasharray':'7 6'}));const theta=Math.atan2(q[1]-p[1],q[0]-p[0]);overlay.append(svg('path',{d:'M 0 0 L -16 -7 L -16 7 Z',fill:'#267a65',transform:'translate('+q.join(' ')+') rotate('+theta*180/Math.PI+')'}));}}
- $('compass').style.transform='rotate('+(-angle)+'rad)';}
+}
 function people(b){return b.people;}
 function pick(b){selected=b.id;notify('select',{id:b.id});update()}
 function update(){if(!scheduled){scheduled=true;requestAnimationFrame(()=>{scheduled=false;render();drawLabels()})}}
@@ -24,10 +24,11 @@ uniform vec4 camera;uniform vec4 viewport;uniform int pass;out vec3 world;out ve
 void main(){world=(model*vec4(p,1.)).xyz;vec3 w=world;if(pass==1){w.x+=w.y*.40;w.z+=w.y*.27;w.y=.025;}float x=w.x-camera.z,z=w.z-camera.w;float c=cos(camera.x),s=sin(camera.x),t=camera.y;float d=-x*s+z*c;
 gl_Position=vec4((x*c+z*s)*viewport.x,(w.y*cos(t)-d*sin(t))*viewport.y-.08,-(d*cos(t)+w.y*sin(t))*.00042,1);tex=uv;material=int(mat+.5);}`;
 const frag=`#version 300 es
-precision highp float;precision highp int;in vec3 world;in vec2 tex;flat in int material;uniform sampler2D atlas;uniform int pass;out vec4 color;
-void main(){if(world.x< -425.||world.x>345.||world.z< -430.||world.z>565.)discard;
+precision highp float;precision highp int;in vec3 world;in vec2 tex;flat in int material;uniform sampler2D atlas;uniform sampler2D skybox;uniform int pass;out vec4 color;
+void main(){
 if(pass==1){if(world.y<2.)discard;color=vec4(.39,.48,.37,1);return;}
 if(material==120){color=vec4(.70,.78,.60,1);return;}if(material==121){color=vec4(.53,.62,.50,1);return;}
+if(material==10){color=vec4(texture(skybox,tex).rgb,1);return;}
 vec2 cell=vec2(material%8,material/8);vec3 albedo=texture(atlas,(cell+.005+.99*fract(tex))/vec2(8.,14.)).rgb;
 if(material>=20&&material<=24)albedo=material==20?vec3(.43,.38,.30):vec3(.35,.53,.32);
 if(material==79||material==85)albedo=vec3(.42,.68,.68);
@@ -50,9 +51,8 @@ async function init(){if(!gl)throw Error('此设备未启用 WebGL 2');prog=gl.c
  const ids=[0,1,2,0,2,3];for(let i=0;i<4;i++){let j=(i+1)%4;ids.push(4+i,4+j,8+i,4+j,8+j,8+i)}
  base=mesh(buffer(gl.ARRAY_BUFFER,verts),0,buffer(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(ids)),0,ids.length,[[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]]);
  gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);ready=true;$('err').hidden=true;update();}
-function setHeat(v){heat=v;$('normal').classList.toggle('active',!v);$('density').classList.toggle('active',v);update()}
-$('normal').onclick=()=>{setHeat(false);notify('layer',{heat:false})};$('density').onclick=()=>{setHeat(true);notify('layer',{heat:true})};
-const changeZoom=f=>{zoom=Math.max(.65,Math.min(8,zoom*f));update()};$('plus').onclick=()=>changeZoom(1.25);$('minus').onclick=()=>changeZoom(.8);$('compass').onclick=()=>{angle=1.02;tilt=.73;zoom=1;panX=panZ=0;update()};$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
+function setHeat(v){heat=v;update()}
+const changeZoom=f=>{zoom=Math.max(1,Math.min(8,zoom*f));update()};
 const pan=(dx,dy)=>{const c=Math.cos(angle),s=Math.sin(angle);dx/=scale();dy/=scale()*Math.sin(tilt);panX-=dx*c-dy*s;panZ-=dx*s+dy*c};
 let drag;canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,e.clientX,e.clientY,e.shiftKey||e.button===2]};canvas.oncontextmenu=e=>e.preventDefault();canvas.onpointermove=e=>{if(!drag)return;let dx=e.clientX-drag[0],dy=e.clientY-drag[1];if(drag[4]||!ready)pan(dx,dy);else{angle+=dx*.005;tilt=Math.max(.25,Math.min(1.45,tilt+dy*.004))}drag[0]=e.clientX;drag[1]=e.clientY;update()};canvas.onpointerup=e=>{if(drag&&Math.hypot(e.clientX-drag[2],e.clientY-drag[3])<6){const pt=buildings.map(b=>{const [x,y]=project(b.x,8,b.z);return [Math.hypot(x-e.clientX,y-e.clientY),b]}).sort((a,b)=>a[0]-b[0])[0];if(pt&&pt[0]<Math.max(26,45*scale()))pick(pt[1])}drag=null};canvas.onwheel=e=>{e.preventDefault();changeZoom(Math.exp(-e.deltaY*.0015))};canvas.onkeydown=e=>{const delta={ArrowDown:[0,-30],ArrowUp:[0,30],ArrowLeft:[30,0],ArrowRight:[-30,0]}[e.key];if(delta){e.preventDefault();pan(...delta)}else if(ready&&e.key==='[')angle-=.12;else if(ready&&e.key===']')angle+=.12;update()};
 onmessage=e=>{if(e.origin!==location.origin||e.source!==parent)return;const d=JSON.parse(e.data);if(!Array.isArray(d.buildings))return;buildings=d.buildings;selected=d.selected;hour=d.hour;route=d.route||[];setHeat(d.heat);if(d.focus&&d.focus!==window.lastFocus){window.lastFocus=d.focus;const b=buildings.find(v=>v.id===selected);if(b){panX=b.x+40;panZ=b.z-65;zoom=2.1;update()}}};

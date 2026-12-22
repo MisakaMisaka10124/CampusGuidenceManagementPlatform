@@ -317,13 +317,27 @@ class _Campus extends State<Campus> with SingleTickerProviderStateMixin {
           child: IgnorePointer(child: metricChips()),
         ),
         Positioned(top: 16, right: 16, child: accountChip()),
-        if (heat)
-          Positioned(
-            bottom: narrow ? 86 : 16,
-            left: narrow ? 16 : navW + 32,
-            right: narrow ? 16 : 88,
-            child: Glass(timeline()),
+        Positioned(
+          bottom: narrow ? 86 : 16,
+          left: narrow ? 16 : navW + 32,
+          right: narrow ? 16 : 88,
+          child: Row(
+            children: [
+              Glass(
+                TextButton.icon(
+                  onPressed: () => setState(() => heat = !heat),
+                  icon: Icon(heat ? Icons.thermostat : Icons.layers_outlined),
+                  label: Text(heat ? '关闭热力' : '人流热力'),
+                ),
+                radius: 16,
+              ),
+              if (heat) ...[
+                const SizedBox(width: 8),
+                Expanded(child: Glass(timeline(), radius: 16)),
+              ],
+            ],
           ),
+        ),
         Positioned(
           bottom: narrow ? 88 : 18,
           right: 16,

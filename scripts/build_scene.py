@@ -16,14 +16,16 @@ for i,m in enumerate(g['materials']):
     p=m['pbrMetallicRoughness']; tex=p.get('baseColorTexture')
     im=Image.new('RGB',(256,256),'white')
     if tex:
-        im=Image.open(io.BytesIO(view(g['images'][g['textures'][tex['index']]['source']]['bufferView']))).convert('RGB').resize((256,256),Image.Resampling.LANCZOS)
+        raw=Image.open(io.BytesIO(view(g['images'][g['textures'][tex['index']]['source']]['bufferView']))).convert('RGB')
+        if m.get('name')=='M_horizon': raw.resize((2048,128),Image.Resampling.LANCZOS).save(out/'skybox.jpg',quality=88)
+        im=raw.resize((256,256),Image.Resampling.LANCZOS)
     atlas.paste(im,((i%8)*256,(i//8)*256)); colors.append(ImageStat.Stat(im).mean)
 atlas.save(out/'materials.jpg',quality=85)
 rng=random.Random(24); meshdata=bytearray(); manifest=[]; instances={}
 for ix,n in enumerate(g['nodes']):
     if 'mesh' not in n or ix>=5936: continue
     mi=n['mesh']; mat=n['matrix']; name=g['meshes'][mi]['name']
-    if mi in (2,3) or any(k in name for k in ['车辆','栏片','校灯','落水管','停车场 | 车辆']): continue
+    if mi == 2 or any(k in name for k in ['车辆','栏片','校灯','落水管','停车场 | 车辆']): continue
     tree=any(k in name for k in ['分枝叶簇','灌木','树列','混交林','混交树群','叶簇'])
     if tree and rng.random()>.58: continue
     instances.setdefault(-1 if tree else mi,[]).append(mat)
