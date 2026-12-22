@@ -1,16 +1,12 @@
 .DS_Store
 ._*
-frontend/.dart_tool/
-frontend/.flutter-plugins-dependencies
-frontend/build/
-frontend/android/.gradle/
-frontend/android/local.properties
-backend/bin/
-backend/obj/
-backend/data/
-*.db-shm
-*.db-wal
-
-# Source 3D models & raw exports (too large for git; regenerate with scripts/build_scene.py)
-model/
-exports/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+android/.gradle/
+android/app/debug/
+android/app/profile/
+android/app/release/
+android/local.properties
+*.iml

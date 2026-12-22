@@ -1,58 +1,37 @@
-# 校园图景
+# 校园图景 · Android 客户端（`androidbranch`）
 
-Flutter Web、ASP.NET Core 10 与 SQLite 实现的校园数字孪生课设。Web 前端由后端同源托管。
+本分支仅包含 **Flutter 前端与 Android 原生工程**，与后端服务通过 HTTP/HTTPS 会话接口通信。
 
-## 启动
+## 多版本编译配置（Flavors + Dart Defines）
 
-前置环境：安装 **Flutter SDK**（支持 Web 构建）与 **.NET 10 SDK**。
+工程内置三种版本环境，可同机共存安装：
 
-仓库不包含 `frontend/build/web` 构建产物（已被 `.gitignore` 忽略），首次克隆后需先构建前端，再启动后端：
+| 版本 (`--flavor`) | 包名 (`applicationId`) | 应用名 | 默认接口 (`config/*.json`) | 明文 HTTP | Release 混淆/分包 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `dev` | `cn.campusatlas.campus_atlas.dev` | 校园图景 Dev | `http://10.0.2.2:5180` | 允许（本地联调） | 关闭 |
+| `staging` | `cn.campusatlas.campus_atlas.staging` | 校园图景 Beta | `https://staging-campus.example.edu.cn` | 禁止（仅 HTTPS） | R8 资源压缩 |
+| `prod` | `cn.campusatlas.campus_atlas` | 校园图景 | `https://campus.example.edu.cn` | 禁止（仅 HTTPS） | R8 + ABI 分包 + Dart 符号混淆 |
 
-```sh
-# 1. 构建 Flutter Web 前端
-cd frontend
-flutter pub get
-flutter build web --no-web-resources-cdn
+## 编译命令
 
-# 2. 返回项目根目录并启动后端（同源托管前端页面）
-cd ..
-dotnet run --project backend/Campus.csproj --urls http://localhost:5180
-```
-
-浏览器打开 http://localhost:5180 。首次启动会创建 `backend/data/campus.db`，管理员账号为 `admin`，初始密码会打印在终端。也可以在首次启动前设置 `CAMPUS_ADMIN_PASSWORD` 指定管理员密码。普通用户可以在登录窗口选择注册。
-
-开发与验证使用 Flutter 3.x 和 .NET 10。设置 `CAMPUS_DATA` 可更改 SQLite 数据库及会话密钥目录。
-
-### 编译期切换 SQLite / MySQL 后端
-
-后端通过 `backend/database.props` 在编译期选择数据库实现（测试环境默认 `Sqlite`，正式上线可切 `MySql`）：
+使用一键构建脚本：
 
 ```sh
-# 测试环境（默认编译 SQLite 后端，无需额外参数）
-dotnet build backend/Campus.csproj
+# 1. 开发联调版 Debug APK（连接宿主机 5180 端口）
+./build_android.sh dev debug
 
-# 正式上线（编译期切换为 MySQL 后端，连接串配置在 backend/appsettings.json 或环境变量 CAMPUS_MYSQL_CONNECTION）
-dotnet build backend/Campus.csproj -p:DatabaseProvider=MySql
+# 2. 预发布测试版 Release APK
+./build_android.sh staging release
+
+# 3. 正式上线版 Release APK（自动按 ABI 分包并开启 Dart 代码混淆）
+./build_android.sh prod release
+
+# 4. 正式上线版 Google Play AppBundle (.aab)
+./build_android.sh prod appbundle
 ```
 
-## 数据与业务
+也可直接调用 `flutter` CLI 并覆盖自定义后端域名：
 
-- 模型中的 12 处建筑与设施按坐标关联。173 间教室覆盖全部建筑的每一层，630 条每周课程时段是演示数据。
-- 查询按指定日期、时间、楼层、容量及设备筛选。待审核预约保留时段，相邻时段可分别预约。审核通过前再次检查冲突。
-- 管理员在建筑详情维护名称、用途与楼层，在教室详情编辑设备、容量、教室和每周课程。批量导入接口 `POST /api/admin/import` 接收 `{rooms:[...],courses:[...]}`，按单条校验规则逐条校验后写入。
-- 开始处理报修时，对应教室或整栋建筑进入维护状态，工单完成后恢复。维护状态以当前未完成工单为准。
-- 人流按区域用途与一天中的时间生成；人数、时间轴和趋势图使用同一组模拟值。路线使用手工录入的步行节点与两座桥，距离为模型平面估算。
-- SQLite 使用外键、WAL、参数化语句和写事务。静态场景资源使用浏览器缓存。业务接口按请求读取数据库，界面每 30 秒同步一次。
-
-## 场景与平台
-
-原始 GLB、FBX 和 Blender 工程位于 `model/`。Web 端使用从 GLB 提取的几何、实例矩阵和纹理图集。旋转可拖动场景，滚轮缩放，Shift 拖动或方向键平移。浏览器未提供 WebGL 2 时切换到模型渲染的平面图。
-
-`scripts/build_scene.py` 需要 Python 3 与 Pillow，可重建几何、纹理和实例文件。平面预览图随仓库提供。
-
-- `frontend/lib/api.dart` 封装共享 API。浏览器使用同源会话，移动端通过独立 HTTP 客户端携带会话。
-- `frontend/lib/scene/` 通过条件导出隔离 WebGL 视图。iOS、Android 工程已预置，原生端目前以可选择的建筑列表承接场景操作。
-- 后续 iosbranch 与 androidbranch 可在各自工程接入原生渲染或 WebView。原生构建需使用 `--dart-define=CAMPUS_API=https://你的服务域名` 指向 HTTPS 后端。
-- 界面以整幅三维校园为背景，侧栏、顶栏、内容面板与时间轴均为悬浮的磨砂半透明玻璃材质，侧栏可收起为图标条。内容区使用半透明表面。资料参见 [Apple 材质指南](https://developer.apple.com/design/human-interface-guidelines/materials) 与 [排版指南](https://developer.apple.com/design/human-interface-guidelines/typography)。
-
-管理员可在账户菜单内调整用户角色。系统会保留至少一名管理员。
+```sh
+flutter run --flavor dev --dart-define-from-file=config/dev.json --dart-define=CAMPUS_API=http://192.168.1.100:5180
+```
