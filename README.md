@@ -1,0 +1,45 @@
+# 校园图景
+
+Flutter Web、ASP.NET Core 10 与 SQLite 实现的校园数字孪生课设。Web 前端由后端同源托管。
+
+## 启动
+
+安装 .NET 10 SDK。在项目根目录运行：
+
+```sh
+dotnet run --project backend/Campus.csproj --urls http://localhost:5180
+```
+
+浏览器打开 http://localhost:5180 。本工作目录已包含构建好的 Web 页面。首次启动会创建 `backend/data/campus.db`，管理员账号为 `admin`，初始密码显示在终端。也可以在首次启动前设置 `CAMPUS_ADMIN_PASSWORD`。普通用户可以在登录窗口选择注册。
+
+从源码重新构建：
+
+```sh
+cd frontend
+flutter pub get
+flutter build web --no-web-resources-cdn
+```
+
+随后重启后端。开发与验证使用 Flutter 3.50 和 .NET 10。SQLite 运行库使用 macOS 的 libsqlite3、Windows 的 winsqlite3 或 Linux 的 libsqlite3.so.0。设置 `CAMPUS_DATA` 可更改数据库及会话密钥目录。
+
+## 数据与业务
+
+- 模型中的 12 处建筑与设施按坐标关联。173 间教室覆盖全部建筑的每一层，630 条每周课程时段是演示数据。
+- 查询按指定日期、时间、楼层、容量及设备筛选。待审核预约保留时段，相邻时段可分别预约。审核通过前再次检查冲突。
+- 管理员在建筑详情维护名称、用途与楼层，在教室详情编辑设备、容量、教室和每周课程。批量导入接口 `POST /api/admin/import` 接收 `{rooms:[...],courses:[...]}`，按单条校验规则逐条校验后写入。
+- 开始处理报修时，对应教室或整栋建筑进入维护状态，工单完成后恢复。维护状态以当前未完成工单为准。
+- 人流按区域用途与一天中的时间生成；人数、时间轴和趋势图使用同一组模拟值。路线使用手工录入的步行节点与两座桥，距离为模型平面估算。
+- SQLite 使用外键、WAL、参数化语句和写事务。静态场景资源使用浏览器缓存。业务接口按请求读取数据库，界面每 30 秒同步一次。
+
+## 场景与平台
+
+原始 GLB、FBX 和 Blender 工程位于 `model/`。Web 端使用从 GLB 提取的几何、实例矩阵和纹理图集。旋转可拖动场景，滚轮缩放，Shift 拖动或方向键平移。浏览器未提供 WebGL 2 时切换到模型渲染的平面图。
+
+`scripts/build_scene.py` 需要 Python 3 与 Pillow，可重建几何、纹理和实例文件。平面预览图随仓库提供。
+
+- `frontend/lib/api.dart` 封装共享 API。浏览器使用同源会话，移动端通过独立 HTTP 客户端携带会话。
+- `frontend/lib/scene/` 通过条件导出隔离 WebGL 视图。iOS、Android 工程已预置，原生端目前以可选择的建筑列表承接场景操作。
+- 后续 iosbranch 与 androidbranch 可在各自工程接入原生渲染或 WebView。原生构建需使用 `--dart-define=CAMPUS_API=https://你的服务域名` 指向 HTTPS 后端。
+- 界面以整幅三维校园为背景，侧栏、顶栏、内容面板与时间轴均为悬浮的磨砂半透明玻璃材质，侧栏可收起为图标条。内容区使用半透明表面。资料参见 [Apple 材质指南](https://developer.apple.com/design/human-interface-guidelines/materials) 与 [排版指南](https://developer.apple.com/design/human-interface-guidelines/typography)。
+
+管理员可在账户菜单内调整用户角色。系统会保留至少一名管理员。

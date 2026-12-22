@@ -1,0 +1,12 @@
+.DS_Store
+._*
+frontend/.dart_tool/
+frontend/build/
+backend/bin/
+backend/obj/
+backend/data/
+*.db-shm
+*.db-wal
+
+# Source 3D models (too large for git; regenerate with scripts/build_scene.py)
+model/
