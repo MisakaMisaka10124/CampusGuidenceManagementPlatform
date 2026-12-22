@@ -1,0 +1,6 @@
+{
+  "CAMPUS_ENV": "dev",
+  "CAMPUS_API": "http://127.0.0.1:5180",
+  "CAMPUS_APP_NAME": "校园图景 Dev",
+  "CAMPUS_ENABLE_LOG": true
+}
