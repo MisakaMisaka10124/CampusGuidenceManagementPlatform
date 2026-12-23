@@ -1,6 +1,6 @@
 // Local iOS signing override template (F-47)
 // Copy this file to `LocalSigning.xcconfig` (which is gitignored) and fill in your Apple Team ID.
-// Note: `Runner.xcodeproj/project.pbxproj` uses `objectVersion = 60`, which requires Xcode 16+.
+// Note: the project file uses `objectVersion = 54`; building requires Xcode 26+ (iOS 26 SDK for UIGlassEffect).
 //
 // DEVELOPMENT_TEAM = YOUR_APPLE_TEAM_ID
 // CAMPUS_BUNDLE_ID = cn.campusatlas.campusAtlas

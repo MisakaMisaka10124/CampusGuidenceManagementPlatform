@@ -3,6 +3,7 @@
 # 环境变量：
 #   CAMPUS_API=https://真实域名   覆盖 config/<env>.json 中的后端地址（staging/prod 的占位域名必须覆盖）
 #   CAMPUS_DEV_HOST=192.168.x.x   dev 真机联调时开发机的局域网地址（模拟器默认 127.0.0.1）
+# 环境要求：Xcode 26 及以上（玻璃材质用到 iOS 26 SDK 的 UIGlassEffect）。
 # 说明：debug/release 模式使用 --no-codesign，只产出未签名的 Runner.app，不能直接装到真机；
 #       真机调试请在 Xcode 中配置 LocalSigning.xcconfig 后运行，发版请用 ipa 模式。
 set -euo pipefail
@@ -20,6 +21,11 @@ esac
 case "${MODE}" in simulator|debug|release|ipa|config-only) ;; *)
   echo "未知构建模式: ${MODE}（可选: simulator | debug | release | ipa | config-only）" >&2; exit 1 ;;
 esac
+
+if [[ "${MODE}" == "ipa" ]] && ! grep -Eq '^[[:space:]]*DEVELOPMENT_TEAM[[:space:]]*=[[:space:]]*[A-Z0-9]{10}' ios/Flutter/LocalSigning.xcconfig 2>/dev/null; then
+  echo "拒绝构建 ipa：未在 ios/Flutter/LocalSigning.xcconfig 配置 DEVELOPMENT_TEAM（参考 LocalSigning.xcconfig.example），无法签名导出" >&2
+  exit 1
+fi
 
 CONFIG="config/${ENV_NAME}.json"
 mkdir -p build
@@ -45,8 +51,20 @@ fi
 # The active environment only lives for this build; leaving it behind would make the next
 # Xcode/flutter build silently use the wrong Bundle ID and display name.
 ACTIVE_ENV="ios/Flutter/ActiveEnv.xcconfig"
+LOCK_DIR="build/.ios-build.lock"
+if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
+  OTHER_PID="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
+  if [[ -n "${OTHER_PID}" ]] && kill -0 "${OTHER_PID}" 2>/dev/null; then
+    echo "另一个 build_ios.sh（pid ${OTHER_PID}）正在构建，两个构建会互相覆盖 ActiveEnv.xcconfig，请等它结束" >&2
+    exit 1
+  fi
+  echo "清理上次被强制中断的构建残留（锁与 ActiveEnv.xcconfig）" >&2
+  rm -rf "${LOCK_DIR}"
+  mkdir "${LOCK_DIR}"
+fi
+echo $$ > "${LOCK_DIR}/pid"
 echo "#include \"${XCCONFIG}\"" > "${ACTIVE_ENV}"
-trap 'rm -f "${ACTIVE_ENV}"' EXIT
+trap 'rm -f "${ACTIVE_ENV}"; rm -rf "${LOCK_DIR}"' EXIT
 
 ARGS=("--dart-define-from-file=${EFFECTIVE}")
 if [[ "${ENV_NAME}" == "dev" && -n "${CAMPUS_DEV_HOST:-}" ]]; then
