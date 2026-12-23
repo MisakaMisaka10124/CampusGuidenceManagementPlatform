@@ -27,6 +27,12 @@ class MainActivity : FlutterActivity() {
             "cn.campusatlas/scene_webview",
             AndroidSceneWebViewFactory(flutterEngine.dartExecutor.binaryMessenger)
         )
+        // Dart 端启动时核对 --flavor 与 dart-define 的 CAMPUS_ENV 一致，防止 prod 包混入 dev 配置。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cn.campusatlas/build")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "buildEnv") result.success(getString(R.string.campus_env))
+                else result.notImplemented()
+            }
     }
 }
 
@@ -49,6 +55,15 @@ class AndroidSceneWebView(
     private val channel = MethodChannel(messenger, "cn.campusatlas/scene_webview_$viewId")
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    // The loopback asset server picks a random port once; every later page must stay on it.
+    private var pinnedPort: Int = -1
+
+    private fun loopbackPort(rawUrl: String?): Int = try {
+        java.net.URI(rawUrl).port
+    } catch (_: Exception) {
+        -1
+    }
+
     private fun isAllowedLoopbackUrl(rawUrl: String?): Boolean {
         if (rawUrl.isNullOrBlank()) return false
         if (rawUrl.contains('\\')) return false
@@ -65,10 +80,20 @@ class AndroidSceneWebView(
                 port in 1..65535 &&
                 androidUri.port == port &&
                 javaUri.rawAuthority == "127.0.0.1:$port" &&
-                androidUri.encodedAuthority == "127.0.0.1:$port"
+                androidUri.encodedAuthority == "127.0.0.1:$port" &&
+                (pinnedPort == -1 || port == pinnedPort)
         } catch (_: Exception) {
             false
         }
+    }
+
+    /// Only the scene page itself may talk to Flutter, not other documents on the same server.
+    private fun isScenePage(rawUrl: String?): Boolean =
+        isAllowedLoopbackUrl(rawUrl) && android.net.Uri.parse(rawUrl).path == "/scene.html"
+
+    private fun loadPinned(url: String) {
+        if (pinnedPort == -1) pinnedPort = loopbackPort(url)
+        webView.loadUrl(url)
     }
 
     init {
@@ -78,8 +103,8 @@ class AndroidSceneWebView(
         webView.overScrollMode = View.OVER_SCROLL_NEVER
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val target = request?.url?.toString()
-                return !isAllowedLoopbackUrl(target)
+                if (request?.isForMainFrame != true) return true
+                return !isScenePage(request.url?.toString())
             }
         }
         webView.settings.apply {
@@ -94,7 +119,7 @@ class AndroidSceneWebView(
             @JavascriptInterface
             fun postMessage(msg: String) {
                 mainHandler.post {
-                    if (isAllowedLoopbackUrl(webView.url)) {
+                    if (isScenePage(webView.url)) {
                         channel.invokeMethod("onEvent", msg)
                     }
                 }
@@ -105,8 +130,8 @@ class AndroidSceneWebView(
             when (call.method) {
                 "loadUrl" -> {
                     val url = call.arguments as? String
-                    if (isAllowedLoopbackUrl(url)) {
-                        webView.loadUrl(url!!)
+                    if (isScenePage(url)) {
+                        loadPinned(url!!)
                         result.success(null)
                     } else {
                         result.error("rejected", "only the loopback scene page may be loaded", null)
@@ -114,7 +139,7 @@ class AndroidSceneWebView(
                 }
                 "sendConfig" -> {
                     val jsonStr = call.arguments as? String
-                    if (!jsonStr.isNullOrEmpty() && isAllowedLoopbackUrl(webView.url)) {
+                    if (!jsonStr.isNullOrEmpty() && isScenePage(webView.url)) {
                         val wrapped = JSONArray().put(jsonStr).toString()
                         webView.evaluateJavascript(
                             "if(window.receiveCampusConfig){window.receiveCampusConfig(($wrapped)[0]);}",
@@ -131,8 +156,8 @@ class AndroidSceneWebView(
 
         val params = args as? Map<*, *>
         val initialUrl = params?.get("url") as? String
-        if (isAllowedLoopbackUrl(initialUrl)) {
-            webView.loadUrl(initialUrl!!)
+        if (isScenePage(initialUrl)) {
+            loadPinned(initialUrl!!)
         }
     }
 

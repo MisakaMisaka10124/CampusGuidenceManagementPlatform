@@ -2,6 +2,7 @@
 # 用法：./build_android.sh [dev|staging|prod] [debug|profile|release|appbundle]
 # 环境变量：
 #   CAMPUS_API=https://真实域名   覆盖 config/<env>.json 中的后端地址（staging/prod 的占位域名必须覆盖）
+#   CAMPUS_ALLOW_DEBUG_SIGNING=1  仅 staging：没有正式签名时允许 debug 签名做本地验证（prod 不受影响，始终要求正式签名）
 #   CAMPUS_DEV_HOST=127.0.0.1     dev 真机联调：先执行 `adb reverse tcp:5180 tcp:5180`，再用本机回环访问开发机后端
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -37,9 +38,11 @@ if [[ "${FLAVOR}" != "dev" ]]; then
     echo "拒绝构建 ${FLAVOR}：后端地址「${API:-未配置}」是占位或非 https，请用 CAMPUS_API=https://真实域名 ./build_android.sh ${FLAVOR} ${MODE}" >&2
     exit 1
   fi
-  if [[ "${FLAVOR}" == "prod" && "${MODE}" != "debug" && ! -f android/key.properties ]]; then
-    echo "拒绝构建 prod ${MODE}：缺少 android/key.properties 正式签名配置，debug 签名的包不能上架或覆盖升级" >&2
-    exit 1
+  if [[ ( "${MODE}" == "release" || "${MODE}" == "appbundle" ) && ! -f android/key.properties ]]; then
+    if [[ "${FLAVOR}" == "prod" || "${CAMPUS_ALLOW_DEBUG_SIGNING:-}" != "1" ]]; then
+      echo "拒绝构建 ${FLAVOR} ${MODE}：缺少 android/key.properties 正式签名配置，debug 签名的包不能上架或覆盖升级（staging 本地验证可设 CAMPUS_ALLOW_DEBUG_SIGNING=1）" >&2
+      exit 1
+    fi
   fi
 fi
 
