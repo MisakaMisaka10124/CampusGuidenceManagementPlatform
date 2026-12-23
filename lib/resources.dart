@@ -1644,7 +1644,7 @@ extension Resources on _Campus {
                     const SizedBox(width: 8),
                     Expanded(
                       child: label(
-                        '第 ${item['week'] ?? ''} 周（${safeStr(item['date'])}）：${item['ok'] == true ? '已提交待审核' : safeStr(item['error'])}',
+                        '第 ${item['weekIndex'] ?? ''} 周（${safeStr(item['date'])}）：${safeStr(item['message']).isNotEmpty ? safeStr(item['message']) : (item['ok'] == true ? '已提交待审核' : '提交失败')}',
                         size: 13.5,
                         color: item['ok'] == true ? pal.ink : pal.busyColor,
                         tabularFigures: true,

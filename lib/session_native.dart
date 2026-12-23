@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -7,6 +8,9 @@ import 'package:path_provider/path_provider.dart';
 import 'api_config.dart';
 
 const String _sessionStorageKey = 'campus_atlas_session_cookie_v2';
+
+/// Only the auth cookie and the captcha client id are worth keeping across restarts.
+const Set<String> _persistedCookieNames = {'campus.session', 'campus.cid'};
 
 const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
   aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -73,15 +77,25 @@ Future<bool> hasStoredSessionCookie() async {
     final saved = (await _secureStorage.read(key: _sessionStorageKey))?.trim();
     return saved != null && saved.contains('campus.session=');
   } catch (_) {
+    await _deleteStoredSessionQuietly();
     return false;
   }
 }
 
-Future<void> clearStoredSession() async {
-  _activeMobileSession?.clearMemory();
+Future<void> _deleteStoredSessionQuietly() async {
   try {
     await _secureStorage.delete(key: _sessionStorageKey);
   } catch (_) {}
+}
+
+Future<void> clearStoredSession() async {
+  final active = _activeMobileSession;
+  if (active != null) {
+    active.clearMemory();
+    await active._queueDelete();
+    return;
+  }
+  await _deleteStoredSessionQuietly();
 }
 
 /// Native sessions are cleared from secure storage directly, so no server replay is needed.
@@ -93,12 +107,14 @@ void clearPendingServerLogout() {}
 
 /// True when the last attempt to write the session into secure storage failed, meaning the
 /// login only lives in memory and will be lost when the app restarts.
-bool sessionPersistenceFailed() => _activeMobileSession?._persistFailed ?? false;
+bool sessionPersistenceFailed() =>
+    _activeMobileSession?._persistFailed ?? false;
 
 class MobileSession extends http.BaseClient {
   final http.Client inner = http.Client();
   final bool Function(Uri target)? isTrustedOrigin;
   String? _session;
+  String? _sessionOrigin;
   Future<void>? _loadFuture;
   Future<void> _writeChain = Future<void>.value();
   int _generation = 0;
@@ -115,8 +131,17 @@ class MobileSession extends http.BaseClient {
   void clearMemory() {
     _generation++;
     _session = null;
+    _sessionOrigin = null;
     _persistFailed = false;
   }
+
+  /// Queued behind in-flight writes so a slower earlier write can never land after the delete.
+  Future<void> _queueDelete() {
+    _writeChain = _writeChain.then((_) => _deleteStoredSessionQuietly());
+    return _writeChain;
+  }
+
+  static String _originOf(Uri u) => '${u.scheme}://${u.host}:${u.port}';
 
   Future<void> ensureLoaded() {
     return _loadFuture ??= _loadFromSecureStorage();
@@ -125,34 +150,58 @@ class MobileSession extends http.BaseClient {
   Future<void> _loadFromSecureStorage() async {
     final generation = _generation;
     try {
-      final saved = (await _secureStorage.read(key: _sessionStorageKey))?.trim();
-      if (generation == _generation &&
-          saved != null &&
-          saved.isNotEmpty &&
-          !saved.endsWith('=')) {
-        _session = saved;
+      final saved = (await _secureStorage.read(key: _sessionStorageKey))
+          ?.trim();
+      if (generation == _generation && saved != null && saved.isNotEmpty) {
+        if (saved.startsWith('{')) {
+          final map = jsonDecode(saved) as Map<String, dynamic>;
+          final cookie = '${map['cookie'] ?? ''}';
+          final origin = '${map['origin'] ?? ''}';
+          if (cookie.isNotEmpty && origin.isNotEmpty) {
+            _session = cookie;
+            _sessionOrigin = origin;
+          }
+        } else if (!saved.endsWith('=')) {
+          // Legacy value without an origin: kept until the next response rebinds it.
+          _session = saved;
+        }
       }
     } catch (_) {
+      // Unreadable entry (e.g. keystore reset after OS restore): drop it so later writes can succeed.
       _session = null;
+      _sessionOrigin = null;
+      await _deleteStoredSessionQuietly();
     }
     // Remove any legacy plaintext cookie file once secure storage is active
     await _purgeLegacyPlaintextCookies();
   }
 
-  Future<void> _persist(String? value) {
+  Future<void> _persist(String? value, String origin) {
     _session = value;
+    _sessionOrigin = value == null || value.isEmpty ? null : origin;
     final generation = _generation;
+    final stored = value == null || value.isEmpty
+        ? null
+        : jsonEncode({'origin': origin, 'cookie': value});
     _writeChain = _writeChain.then((_) async {
       if (generation != _generation) return;
+      if (stored == null) {
+        await _deleteStoredSessionQuietly();
+        _persistFailed = false;
+        return;
+      }
       try {
-        if (value == null || value.isEmpty) {
-          await _secureStorage.delete(key: _sessionStorageKey);
-        } else {
-          await _secureStorage.write(key: _sessionStorageKey, value: value);
-        }
+        await _secureStorage.write(key: _sessionStorageKey, value: stored);
         _persistFailed = false;
       } catch (_) {
-        _persistFailed = value != null && value.isNotEmpty;
+        // A corrupted keystore entry makes every write throw; clear it once and retry.
+        try {
+          await _secureStorage.delete(key: _sessionStorageKey);
+          await _secureStorage.write(key: _sessionStorageKey, value: stored);
+          _persistFailed = false;
+        } catch (_) {
+          _persistFailed = true;
+        }
       }
     });
     return _writeChain;
@@ -170,8 +219,10 @@ class MobileSession extends http.BaseClient {
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     await ensureLoaded();
     final trusted = isTrustedOrigin?.call(request.url) ?? false;
+    final origin = _originOf(request.url);
     final generation = _generation;
-    if (trusted && _session != null && _session!.isNotEmpty) {
+    final sameIssuer = _sessionOrigin == null || _sessionOrigin == origin;
+    if (trusted && sameIssuer && _session != null && _session!.isNotEmpty) {
       request.headers['Cookie'] = _session!;
     }
     final response = await inner.send(request);
@@ -182,7 +233,7 @@ class MobileSession extends http.BaseClient {
         rawSetCookie.isNotEmpty) {
       // Preserve campus.session and campus.cid cookies across native HTTP requests
       final cookies = <String, String>{};
-      if (_session != null && _session!.isNotEmpty) {
+      if (sameIssuer && _session != null && _session!.isNotEmpty) {
         for (final part in _session!.split(';')) {
           final kv = part.trim();
           final eq = kv.indexOf('=');
@@ -199,17 +250,20 @@ class MobileSession extends http.BaseClient {
         if (eqIdx <= 0) continue;
         final k = pair.substring(0, eqIdx).trim();
         final v = pair.substring(eqIdx + 1).trim();
+        if (!_persistedCookieNames.contains(k)) continue;
         if (_isExpiredSetCookie(headerSegment, v)) {
           cookies.remove(k);
         } else {
           cookies[k] = v;
         }
       }
+      cookies.removeWhere((k, _) => !_persistedCookieNames.contains(k));
       if (cookies.isEmpty) {
-        await _persist(null);
+        await _persist(null, origin);
       } else {
         await _persist(
           cookies.entries.map((e) => '${e.key}=${e.value}').join('; '),
+          origin,
         );
       }
     }
