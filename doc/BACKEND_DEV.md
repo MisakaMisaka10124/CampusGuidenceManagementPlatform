@@ -52,7 +52,7 @@ backend/
 | `Repairs` | `Id` | 设施报修工单（支持 `ExpectedEnd` 预计恢复时间、`Category` 故障分类、`Urgency` 紧急程度、`PhotoData` 压缩照片、`Rating`/`Feedback` 完工满意度评价） |
 | `Announcements` | `Id` | 校园公告（支持 `Pinned` 置顶、`TargetScope`/`TargetValue` 全校/年级/班级定向投放、`PublishAt`/`ExpiresAt` 定时发布与过期自动下架） |
 | `EvacuationPlans` | `Id` | 应急疏散演练预案（事发建筑、场景类型、安全集结点、警戒封控半径、备注与创建人） |
-| `CalendarEvents` | `Id` | 校历节假日与考试周（`kind='holiday'` 自动触发当日全校停课、释放教室并通知受影响的预约人） |
+| `CalendarEvents` | `Id` | 校历节假日与考试周（`kind='holiday'` 自动触发当日全校停课、释放教室并通知受影响的预约人；考试日 = `kind='exam'` 事件 ∪ 学期 `examStartWeek` 至末周，前后端同一口径） |
 | `Notifications` | `Id` | 持久化站内通知中心（按收件人保留最近 100 条，支持单条/一键已读） |
 | `AuditLogs` | `Id` | 关键写操作与智能问答审计日志（记录操作人、角色、动作、目标、摘要、变更前后 JSON 快照与 NTP 时间，保留最近 2000 条） |
 | `SemesterArchives` | `Id` | 学期只读归档记录（归档学期名、开学日、总周数、课表/预约/报修计数、JSON 汇总与前序保护快照名） |

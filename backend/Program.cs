@@ -512,7 +512,7 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
     var rawWeek = s.WeekOfDate(today);
     var activeWeek = Math.Clamp(rawWeek, 1, s.TotalWeeks);
 
-    var classSizes = (isAdmin || canReadAnalytics)
+    var classSizes = (isAdmin || canReadAnalytics || canRunEvac)
         ? s.Users
             .Where(x => x.Role == "student" && !string.IsNullOrEmpty(x.ClassId))
             .GroupBy(x => x.ClassId, StringComparer.OrdinalIgnoreCase)
@@ -1422,22 +1422,23 @@ management.MapPost(ApiRoutes.AdminImportUsers, (BatchUsersInput f, HttpContext c
             ? Store.GenerateStrongPassword()
             : r.Password!;
 
+        var rowNo = r.Row is > 0 ? r.Row.Value : idx + 1;
         if (uName.Length is < 2 or > 32) {
-            prepared[idx] = (idx + 1, r, "", null, "账号长度须为 2 至 32 位");
+            prepared[idx] = (rowNo, r, "", null, "账号长度须为 2 至 32 位");
         } else if (role == "admin") {
-            prepared[idx] = (idx + 1, r, "", null, "安全限制：禁止通过批量注册创建管理员（admin）账号，请使用单账号管理入口逐个审批创建");
+            prepared[idx] = (rowNo, r, "", null, "安全限制：禁止通过批量注册创建管理员（admin）账号，请使用单账号管理入口逐个审批创建");
         } else if (role is not ("student" or "teacher")) {
-            prepared[idx] = (idx + 1, r, "", null, $"无效角色：{r.Role}（批量注册仅支持 student/teacher）");
+            prepared[idx] = (rowNo, r, "", null, $"无效角色：{r.Role}（批量注册仅支持 student/teacher）");
         } else if (string.IsNullOrWhiteSpace(real) || real.Length > 64) {
-            prepared[idx] = (idx + 1, r, "", null, "真实姓名需为 1 至 64 字");
+            prepared[idx] = (rowNo, r, "", null, "真实姓名需为 1 至 64 字");
         } else if (code.Length is < 2 or > 64) {
-            prepared[idx] = (idx + 1, r, "", null, "学号或工号需为 2 至 64 位");
+            prepared[idx] = (rowNo, r, "", null, "学号或工号需为 2 至 64 位");
         } else if (pwd.Length is < 8 or > 128) {
-            prepared[idx] = (idx + 1, r, "", null, "初始密码长度需为 8 至 128 位");
+            prepared[idx] = (rowNo, r, "", null, "初始密码长度需为 8 至 128 位");
         } else if (phone.Length > 0 && phone.Length is < 7 or > 20) {
-            prepared[idx] = (idx + 1, r, "", null, "手机号长度需为 7 至 20 位");
+            prepared[idx] = (rowNo, r, "", null, "手机号长度需为 7 至 20 位");
         } else {
-            validTasks.Add((idx, idx + 1, r, uName, role, real, code, (r.ClassId ?? "").Trim(), phone, pwd));
+            validTasks.Add((idx, rowNo, r, uName, role, real, code, (r.ClassId ?? "").Trim(), phone, pwd));
         }
     }
 
@@ -1849,10 +1850,10 @@ management.MapPost(ApiRoutes.AdminImport, (ImportInput f, HttpContext c) => {
                     mutatedTeachers.Add(saved.TeacherId);
                     if (schedChanged) anyCourseScheduleChanged = true;
                 }
-                results.Add(new("course", idx + 1, saved.Id, true, wasIdempotentSkip ? "幂等跳过（已存在相同排课）" : $"已排入第{saved.StartWeek}-{saved.EndWeek}周（{State.WeekTypeText(saved.WeekType)}）并分发至 {s.ClassLabel(saved.ClassId)}"));
+                results.Add(new("course", cItem.Row is > 0 ? cItem.Row.Value : idx + 1, saved.Id, true, wasIdempotentSkip ? "幂等跳过（已存在相同排课）" : $"已排入第{saved.StartWeek}-{saved.EndWeek}周（{State.WeekTypeText(saved.WeekType)}）并分发至 {s.ClassLabel(saved.ClassId)}"));
             } catch (Exception ex) when (ex is InvalidDataException or ConflictDataException) {
                 failed++;
-                results.Add(new("course", idx + 1, string.IsNullOrEmpty(cItem.Id) ? $"{cItem.Room}-{cItem.Day}-{cItem.Start}" : cItem.Id, false, ex.Message));
+                results.Add(new("course", cItem.Row is > 0 ? cItem.Row.Value : idx + 1, string.IsNullOrEmpty(cItem.Id) ? $"{cItem.Room}-{cItem.Day}-{cItem.Start}" : cItem.Id, false, ex.Message));
             }
         }
 
@@ -2228,9 +2229,13 @@ management.MapPost(ApiRoutes.AdminBackup, (BackupCreateInput f, HttpContext c) =
     });
 });
 
-management.MapGet(ApiRoutes.AdminBackupDownload, (string name) => {
+management.MapGet(ApiRoutes.AdminBackupDownload, (string name, HttpContext c) => {
     var path = db.ResolveSnapshotPath(name);
     var bytes = File.ReadAllBytes(path);
+    db.Change(s => {
+        s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "backup.download", "snapshot", Path.GetFileName(path),
+            $"下载数据库快照「{Path.GetFileName(path)}」（{bytes.Length / 1024} KB）");
+    }, bumpVersion: false);
     return Results.File(bytes, "application/octet-stream", Path.GetFileName(path));
 });
 
@@ -2550,7 +2555,7 @@ record KeyInput(string Id);
 record RoleChange(string Name, string Role, string? ClassId = null);
 record AdminResetPasswordInput(string Name, string? NewPassword = null);
 record AdminCreateUserInput(string Name, string Password, string Role, string RealName, string Code, string? ClassId, string? Phone);
-record BatchUserRow(string? Name, string? RealName, string? Role, string? Code, string? ClassId, string? Phone, string? Password = null);
+record BatchUserRow(string? Name, string? RealName, string? Role, string? Code, string? ClassId, string? Phone, string? Password = null, int? Row = null);
 record BatchUsersInput(BatchUserRow[]? Users);
 record BatchUserResult(int Row, string Name, string RealName, string Role, string InitialPassword, bool Ok, string Error);
 record Credentials(string Name, string Password, string? CaptchaId = null, string? CaptchaCode = null);
@@ -2560,7 +2565,7 @@ record Room(string Id, string Building, int Floor, string Name, int Capacity, st
 record SchoolClass(string Id, string Name, string Grade, string Department);
 record ClassInput(string Id, string Name, string Grade, string Department, bool? IsEdit = null);
 record Course(string Id, string Room, int Day, int Start, int End, string Name, string ClassId, string TeacherId, string Teacher, int StartWeek, int EndWeek, int WeekType);
-record CourseInput(string? Id, string Room, int Day, int Start, int End, string Name, string ClassId, string? TeacherId = null, string? Teacher = null, int? StartWeek = null, int? EndWeek = null, int? WeekType = null, string? WeekParity = null);
+record CourseInput(string? Id, string Room, int Day, int Start, int End, string Name, string ClassId, string? TeacherId = null, string? Teacher = null, int? StartWeek = null, int? EndWeek = null, int? WeekType = null, string? WeekParity = null, int? Row = null);
 record Announcement(Guid Id, string Title, string Body, string Author, DateTimeOffset Created, int Pinned, string AuthorId, string TargetScope = "all", string TargetValue = "", string PublishAt = "", string ExpiresAt = "");
 record CalendarEvent(Guid Id, string Title, DateOnly StartDate, DateOnly EndDate, string Kind);
 record CalendarEventInput(Guid? Id, string Title, DateOnly StartDate, DateOnly EndDate, string? Kind = "holiday");
@@ -3341,8 +3346,16 @@ class State {
     public CalendarEvent? HolidayOn(DateOnly d) =>
         CalendarEvents.FirstOrDefault(e => e.Kind == "holiday" && d >= e.StartDate && d <= e.EndDate);
 
-    public CalendarEvent? ExamOn(DateOnly d) =>
-        CalendarEvents.FirstOrDefault(e => e.Kind == "exam" && d >= e.StartDate && d <= e.EndDate);
+    /// Exam days come from calendar "exam" events plus the semester's exam-week range, which is what
+    /// the frontend shows as 考试周; both must block bookings the same way (F-10).
+    public CalendarEvent? ExamOn(DateOnly d) {
+        var ev = CalendarEvents.FirstOrDefault(e => e.Kind == "exam" && d >= e.StartDate && d <= e.EndDate);
+        if (ev != null) return ev;
+        int w = WeekOfDate(d);
+        if (w < ExamStartWeek || w > TotalWeeks) return null;
+        var start = SemesterStartMonday.AddDays((ExamStartWeek - 1) * 7);
+        return new CalendarEvent(Guid.Empty, "期末考试周", start, SemesterStartMonday.AddDays(TotalWeeks * 7 - 1), "exam");
+    }
 
     public List<CalendarEvent> EventsOn(DateOnly d) =>
         CalendarEvents.Where(e => d >= e.StartDate && d <= e.EndDate).ToList();
@@ -4281,15 +4294,18 @@ class Store : IDisposable {
 
         // Only backfill standard demo classes/teachers once before seed.initialized is recorded;
         // once initialized, admin-deleted classes/teachers will never resurrect on restart.
+        // A legacy database that already has classes/teachers keeps the admin's edits: only fill empty sets (F-52).
         if (state.GetMeta("seed.initialized") != "1") {
-            foreach (var sc in StandardClasses) {
+            bool fillClasses = state.Classes.Count == 0;
+            bool fillTeachers = !state.Users.Any(u => u.Role == "teacher");
+            foreach (var sc in fillClasses ? StandardClasses : []) {
                 if (!state.Classes.Any(c => string.Equals(c.Id, sc.Id, StringComparison.OrdinalIgnoreCase))) {
                     state.Classes.Add(new(sc.Id, sc.Name, sc.Grade, sc.Dept));
                     changed = true;
                 }
             }
 
-            foreach (var st in StandardTeachers) {
+            foreach (var st in fillTeachers ? StandardTeachers : []) {
                 if (state.FindUser(st.Account) == null) {
                     var code = state.Users.Any(u => string.Equals(u.Code, st.Code, StringComparison.OrdinalIgnoreCase))
                         ? $"{st.Code}_{st.Account}"

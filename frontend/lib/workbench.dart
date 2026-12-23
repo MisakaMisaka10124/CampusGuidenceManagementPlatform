@@ -47,7 +47,7 @@ extension WorkbenchAndTimetable on _Campus {
         final curWeek = currentAcademicWeek;
         final rawWeek = rawAcademicWeek;
         final parity = curWeek.isOdd ? '单周' : '双周';
-        final inExam = curWeek >= examStartWeek && curWeek <= totalSemesterWeeks;
+        final inExam = isExamWeek(curWeek);
         final hh = now.hour.toString().padLeft(2, '0');
         final mm = now.minute.toString().padLeft(2, '0');
         final ss = now.second.toString().padLeft(2, '0');
@@ -492,12 +492,12 @@ extension WorkbenchAndTimetable on _Campus {
     final weekSunday = weekMonday.add(const Duration(days: 6));
     final isCurrentW = activeW == currentAcademicWeek;
     final parityLabel = activeW.isOdd ? '单周' : '双周';
-    final isExamW = activeW >= examStartWeek && activeW <= totalSemesterWeeks;
+    final isExamW = isExamWeek(activeW);
 
     final weekOptions = {
       for (int w = 1; w <= totalSemesterWeeks; w++)
         '$w':
-            '第 $w 周（${w.isOdd ? '单周' : '双周'}${w == currentAcademicWeek ? ' · 本周' : ''}${w >= examStartWeek ? ' · 考试周' : ''}）',
+            '第 $w 周（${w.isOdd ? '单周' : '双周'}${w == currentAcademicWeek ? ' · 本周' : ''}${isExamWeek(w) ? ' · 考试周' : ''}）',
     };
 
     // Filter courses active in `activeW` (checking StartWeek..EndWeek & Odd/Even WeekType!)
@@ -2004,6 +2004,12 @@ extension WorkbenchAndTimetable on _Campus {
 
   // --- Batch CSV/JSON User Registration Modal ---
 
+  // Same rule as the backend's CsvSafeCell: cells starting with = + - @ tab or CR run as spreadsheet formulas.
+  static String _csvCell(String v) {
+    final safe = v.isNotEmpty && '=+-@\t\r'.contains(v[0]) ? "'$v" : v;
+    return '"${safe.replaceAll('"', '""')}"';
+  }
+
   String _formatUserImportReportCsv(List<RowData> rows) {
     final buf = StringBuffer('行号,账号,姓名,角色,状态,初始密码状态,说明\n');
     for (final r in rows) {
@@ -2016,7 +2022,7 @@ extension WorkbenchAndTimetable on _Campus {
         ok ? '成功' : '失败',
         ok ? safeStr(r['initialPassword']) : '',
         ok ? '' : safeStr(r['error']),
-      ].map((v) => '"${v.replaceAll('"', '""')}"').join(',');
+      ].map(_csvCell).join(',');
       buf.writeln(fields);
     }
     return buf.toString();
@@ -2059,7 +2065,7 @@ extension WorkbenchAndTimetable on _Campus {
         safeStr(r['key']),
         ok ? '成功' : '失败',
         safeStr(r['message']),
-      ].map((v) => '"${v.replaceAll('"', '""')}"').join(',');
+      ].map(_csvCell).join(',');
       buf.writeln(fields);
     }
     return buf.toString();
@@ -2591,8 +2597,12 @@ extension WorkbenchAndTimetable on _Campus {
   }
 
   /// RFC 4180 CSV parser supporting double-quoted fields, embedded commas, and escaped quotes (`""`).
-  List<List<String>> _parseCsvRows(String raw) {
+  /// [lineNumbers] receives the physical (1-based) line each returned row starts on, so error
+  /// reports match what the user sees in the file even with comments, a header or blank lines.
+  List<List<String>> _parseCsvRows(String raw, [List<int>? lineNumbers]) {
     final rowsOut = <List<String>>[];
+    int line = 1;
+    int rowStartLine = 1;
     final row = <String>[];
     final field = StringBuffer();
     bool inQuotes = false;
@@ -2613,6 +2623,7 @@ extension WorkbenchAndTimetable on _Campus {
       final allEmpty = row.every((c) => c.isEmpty);
       if (!allEmpty && !row.first.startsWith('#')) {
         rowsOut.add(List<String>.from(row));
+        lineNumbers?.add(rowStartLine);
       }
       row.clear();
     }
@@ -2628,6 +2639,7 @@ extension WorkbenchAndTimetable on _Campus {
             inQuotes = false;
           }
         } else {
+          if (ch == '\n') line++;
           field.write(ch);
         }
       } else {
@@ -2641,6 +2653,8 @@ extension WorkbenchAndTimetable on _Campus {
           if (ch == '\r' && i + 1 < raw.length && raw[i + 1] == '\n') i++;
           pushField();
           pushRow();
+          line++;
+          rowStartLine = line;
         } else {
           if (atFieldStart && (ch == ' ' || ch == '\t')) continue;
           atFieldStart = false;
@@ -2660,10 +2674,14 @@ extension WorkbenchAndTimetable on _Campus {
 
   List<RowData> _parseUsersCsv(String raw) {
     final out = <RowData>[];
-    for (final cols in _parseCsvRows(raw)) {
+    final lines = <int>[];
+    final parsed = _parseCsvRows(raw, lines);
+    for (int i = 0; i < parsed.length; i++) {
+      final cols = parsed[i];
       if (cols.isEmpty) continue;
       if (cols.first == '账号' || cols.first.toLowerCase() == 'name') continue;
       out.add({
+        'row': lines[i],
         'name': cols[0],
         'realName': cols.length > 1 ? cols[1] : '',
         'role': cols.length > 2 && cols[2].isNotEmpty ? cols[2] : 'student',
@@ -2912,15 +2930,16 @@ extension WorkbenchAndTimetable on _Campus {
                               );
                             } else {
                               final parsedCourses = <RowData>[];
-                              final csvRows = _parseCsvRows(text);
-                              int rowIdx = 0;
-                              for (final cols in csvRows) {
+                              final csvLines = <int>[];
+                              final csvRows = _parseCsvRows(text, csvLines);
+                              for (int ci = 0; ci < csvRows.length; ci++) {
+                                final cols = csvRows[ci];
                                 if (cols.isEmpty) continue;
                                 if (cols.first == '课程名称' ||
                                     cols.first.toLowerCase() == 'name') {
                                   continue;
                                 }
-                                rowIdx++;
+                                final rowIdx = csvLines[ci];
                                 if (cols.length < 7) {
                                   throw FormatException(
                                     '第 $rowIdx 行列数不足（需至少 7 列）',
@@ -2953,6 +2972,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   );
                                 }
                                 parsedCourses.add({
+                                  'row': rowIdx,
                                   'id': '',
                                   'name': cols[0],
                                   'room': cols[1],

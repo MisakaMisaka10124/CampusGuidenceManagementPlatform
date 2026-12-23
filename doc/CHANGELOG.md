@@ -4,6 +4,36 @@
 
 ---
 
+## [Stage 6 / 问题清单 2 修复] 2026-12-24 (`F-81 ~ F-92`，「部分修」残余)
+
+### 功能取舍
+- **取消夜间窗灯**：按用户决定删除三维场景夜间窗户发光（预设、着色器与 uniform 一并移除），场景资源版本升至 `v=15`。
+- **管理员初始化提示**：设置 `CAMPUS_ADMIN_PASSWORD` 首次建库时也打印 admin 提示（只说明使用环境变量密码，不回显明文）；修复 DataProtection 密钥文件缺 `.xml` 后缀导致每次重启都换密钥、登录全部失效。
+
+### 构建与分支
+- **F-81**：`BuildConfig.env` 优先取 `--dart-define CAMPUS_ENV`，否则取 `--flavor`（`appFlavor`）；启动时与原生壳上报的环境（Android flavor 资源 / iOS Info.plist `CampusEnv`）核对，不一致直接报错。
+- **F-83**：同步脚本按 `git ls-files` 生成原生清单，`lib/web/fonts` 全部带 `--delete` 镜像，写入前校验 worktree 分支，缺文件即失败。
+- **F-85 / F-86 / F-88（Android）**：网络安全配置按 flavor 拆分（dev 放开局域网，staging/prod 仅 127.0.0.1）；场景桥钉死首个回环端口与 `/scene.html` 并拒绝子框架导航；prod release 无正式签名拒绝构建，staging 需显式 `CAMPUS_ALLOW_DEBUG_SIGNING=1`。
+- **F-86 / F-88 / F-90 / F-92（iOS）**：场景桥钉端口与路径、WebContent 进程被杀后自动重载；`scene.html` 增加 CSP；`ipa` 模式预检 `DEVELOPMENT_TEAM`；隐私清单补 Required Reason API（SystemBootTime 35F9.1、FileTimestamp C617.1）与「其他用户内容」，Info.plist 补 `NSLocalNetworkUsageDescription`；`build_ios.sh` 加并发锁并清理强杀残留；注明需 Xcode 26。
+- **F-89 核实**：`path_provider_foundation` 2.6 起为纯 Dart FFI 实现（不产生 Pod），`pod install` 重新生成的 `Podfile.lock` 与仓库一致，不需要改动。
+
+### 后端
+- **F-84**：天气外呼逐个尝试全部公网地址，单个地址不可达不再直接失败。
+- **F-10**：考试周判定统一为「学期考试周范围 + 校历考试事件」，后端 `ExamOn` 与前端 `isExamWeek` 口径一致。
+- **F-52**：旧库缺少种子标记时，只在班级/教师为空时补种子，不再复活管理员删掉的数据。
+- **F-55**：可发起疏散演练的用户也下发班级人数，疏散估算不再退回教室容量。
+- **F-60**：下载数据库快照写审计日志。
+- **F-68**：智能问答中不带上午/下午的「3点」按下午理解；班级名同时匹配多个时反问而不是取第一个。
+- **F-36**：批量导入错误报告使用 CSV 物理行号（含注释、表头、空行）；前端生成的报告 CSV 与后端同样做公式注入防护。
+
+### 前端
+- **F-82**：周期预约逐周结果显示后端返回的原因。
+- **F-87 / F-91**：会话 Cookie 绑定签发 origin，只持久化 `campus.session` / `campus.cid`；登出删除排入写队列，不会被在途写入复活；存储损坏时自愈。
+- **F-64 / F-1**：授时失败不再记录「上次校准时间」；后端处于离线回退时钟时不覆盖前端直连 NTP 的结果。
+- **F-63**：预约模板按账号分别保存，同一设备多账号互不可见。
+
+---
+
 ## [Stage 5 / 全量问题清单修复] 2026-12-24 (`F-49 ~ F-80, X-11, X-12`；`F-6` 历史口令轮换由仓库所有者自行处理)
 
 ### 工程与配置

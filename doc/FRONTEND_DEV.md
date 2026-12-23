@@ -109,7 +109,11 @@ flutter analyze
 flutter build web --no-web-resources-cdn
 
 # 4. 可选：构建原生移动包（需配置对应平台 SDK）
-# iOS 需要 Xcode 16+（objectVersion = 60），并复制 ios/Flutter/LocalSigning.xcconfig.example 为 LocalSigning.xcconfig 配置个人 Team ID
+# iOS 需要 Xcode 26+（UIGlassEffect 依赖 iOS 26 SDK；工程 objectVersion = 54），并复制 ios/Flutter/LocalSigning.xcconfig.example 为 LocalSigning.xcconfig 配置个人 Team ID
+# 环境核对：App 启动时比对 dart-define 的 CAMPUS_ENV / --flavor 与原生壳环境（Android flavor 资源 campus_env、iOS Info.plist CampusEnv），不一致直接报错
+# Android 明文：dev flavor 允许局域网 HTTP 联调；staging/prod 只允许本机 127.0.0.1 场景资源服务，后端必须 HTTPS
+# Android 签名：prod release 必须有 android/key.properties；staging 本地验证可设 CAMPUS_ALLOW_DEBUG_SIGNING=1 用 debug 签名
+# 场景页 scene.html 带 CSP（只允许同源脚本与资源），新增外部资源前需同步放行
 # flutter build apk --dart-define=CAMPUS_API=https://your-domain
 # flutter build ios --no-codesign --dart-define=CAMPUS_API=https://your-domain
 # macOS 桌面端说明：仓库当前未生成 frontend/macos/ 平台工程，桌面模式默认运行二维交互式校园平面沙盘；

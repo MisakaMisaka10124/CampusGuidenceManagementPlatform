@@ -420,15 +420,30 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         routeB = safeStr(other['id']);
       }
     }
+    final owner = safeStr(fresh['user']).toLowerCase();
+    if (owner != _templatesOwner) {
+      _templatesOwner = owner;
+      _loadPersistedBookingTemplates();
+    }
     _syncBookingTemplatesWithRooms();
     dataRevision.value++;
   }
 
-  void _loadPersistedBookingTemplates() {
-    final raw = loadSavedBookingTemplates().trim();
-    if (raw.isEmpty) return;
+  // Templates are stored per account in one JSON object so accounts sharing a device never see each other's.
+  String _templatesOwner = '';
+
+  Map<String, dynamic> _templatesByOwner() {
     try {
-      final decoded = jsonDecode(raw);
+      final decoded = jsonDecode(loadSavedBookingTemplates().trim());
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    } catch (_) {}
+    return <String, dynamic>{};
+  }
+
+  void _loadPersistedBookingTemplates() {
+    bookingTemplates = const [];
+    try {
+      final decoded = _templatesByOwner()[_templatesOwner];
       if (decoded is List) {
         final loaded = <_BookingTemplate>[];
         for (final item in decoded) {
@@ -485,17 +500,18 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   void persistBookingTemplates(List<_BookingTemplate> next) {
     bookingTemplates = next.take(6).toList();
-    final encoded = jsonEncode([
-      for (final t in bookingTemplates)
-        {
-          'title': t.title,
-          'roomId': t.roomId,
-          'start': t.start,
-          'end': t.end,
-          'purpose': t.purpose,
-        },
-    ]);
-    saveBookingTemplates(encoded);
+    final all = _templatesByOwner()
+      ..[_templatesOwner] = [
+        for (final t in bookingTemplates)
+          {
+            'title': t.title,
+            'roomId': t.roomId,
+            'start': t.start,
+            'end': t.end,
+            'purpose': t.purpose,
+          },
+      ];
+    saveBookingTemplates(jsonEncode(all));
   }
 
   void resetRoomFilters({
@@ -579,6 +595,23 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       }
     }
     return null;
+  }
+
+  /// Same rule as the backend's ExamOn: the semester exam-week range plus any calendar exam event.
+  bool isExamWeek(int week) {
+    if (week >= examStartWeek && week <= totalSemesterWeeks) return true;
+    final monday = semesterStartMonday.add(Duration(days: (week - 1) * 7));
+    final from = day(monday);
+    final to = day(monday.add(const Duration(days: 6)));
+    for (final ev in rows('calendarEvents')) {
+      if (safeStr(ev['kind']) != 'exam') continue;
+      final s = safeStr(ev['startDate']);
+      final e = safeStr(ev['endDate']);
+      if (s.isNotEmpty && e.isNotEmpty && s.compareTo(to) <= 0 && e.compareTo(from) >= 0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   bool courseMatchesWeek(RowData c, int week) {

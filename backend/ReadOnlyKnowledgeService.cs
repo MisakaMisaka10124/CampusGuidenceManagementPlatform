@@ -147,8 +147,14 @@ static class ReadOnlyKnowledgeService {
     static RoCalendarEvent? HolidayOn(CampusReadOnlySnapshot snap, DateOnly d) =>
         snap.CalendarEvents.FirstOrDefault(e => e.Kind == "holiday" && d >= e.StartDate && d <= e.EndDate);
 
-    static RoCalendarEvent? ExamOn(CampusReadOnlySnapshot snap, DateOnly d) =>
-        snap.CalendarEvents.FirstOrDefault(e => e.Kind == "exam" && d >= e.StartDate && d <= e.EndDate);
+    static RoCalendarEvent? ExamOn(CampusReadOnlySnapshot snap, DateOnly d) {
+        var ev = snap.CalendarEvents.FirstOrDefault(e => e.Kind == "exam" && d >= e.StartDate && d <= e.EndDate);
+        if (ev != null) return ev;
+        int w = WeekOfDate(snap, d);
+        if (w < snap.ExamStartWeek || w > snap.TotalWeeks) return null;
+        return new RoCalendarEvent(Guid.Empty, "期末考试周", snap.SemesterStart.AddDays((snap.ExamStartWeek - 1) * 7),
+            snap.SemesterStart.AddDays(snap.TotalWeeks * 7 - 1), "exam");
+    }
 
     /// Concrete future dates on which a weekly course pattern would take place.
     static IEnumerable<DateOnly> UpcomingCourseDates(CampusReadOnlySnapshot snap, int day, int sw, int ew, int wt) {
@@ -367,6 +373,8 @@ static class ReadOnlyKnowledgeService {
         if (hhmmMatch.Success && int.TryParse(hhmmMatch.Groups[1].Value, out int h)) {
             int m = hhmmMatch.Groups[2].Value == "半" ? 30 : (int.TryParse(hhmmMatch.Groups[2].Value, out int mv) ? mv : 0);
             if ((q.Contains("下午") || q.Contains("晚上") || q.Contains("晚间")) && h < 12) h += 12;
+            // A bare "3点" during campus hours means the afternoon, not 03:00 clamped to 08:00.
+            else if (h >= 1 && h <= 7 && !q.Contains("上午") && !q.Contains("早上") && !q.Contains("凌晨")) h += 12;
             if (h < 8 || h > 21) {
                 parseNotes.Add($"{h} 点不在教学楼开放时段（08:00-22:00）内，已就近调整");
             }
@@ -467,9 +475,26 @@ static class ReadOnlyKnowledgeService {
         }
 
         // 5. Intent B: Class timetable query
-        var matchedClass = snap.Classes.FirstOrDefault(cl =>
-            q.Contains(cl.Name, StringComparison.OrdinalIgnoreCase) || q.Contains(cl.Id, StringComparison.OrdinalIgnoreCase));
-        if (matchedClass != null && (q.Contains("课") || q.Contains("安排") || q.Contains("在哪"))) {
+        var classCandidates = snap.Classes.Where(cl =>
+            q.Contains(cl.Name, StringComparison.OrdinalIgnoreCase) || q.Contains(cl.Id, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (classCandidates.Count > 1) {
+            int longest = classCandidates.Max(cl => Math.Max(
+                q.Contains(cl.Name, StringComparison.OrdinalIgnoreCase) ? cl.Name.Length : 0,
+                q.Contains(cl.Id, StringComparison.OrdinalIgnoreCase) ? cl.Id.Length : 0));
+            classCandidates = classCandidates.Where(cl =>
+                (q.Contains(cl.Name, StringComparison.OrdinalIgnoreCase) && cl.Name.Length == longest) ||
+                (q.Contains(cl.Id, StringComparison.OrdinalIgnoreCase) && cl.Id.Length == longest)).ToList();
+        }
+        bool classIntent = q.Contains("课") || q.Contains("安排") || q.Contains("在哪");
+        if (classCandidates.Count > 1 && classIntent) {
+            var items = classCandidates.Take(8).Select(cl => new AiStructuredItem(
+                "class", cl.Id, cl.Name, $"班级编号 {cl.Id}", "", "", 0.5, ["请使用完整班级名或编号重新提问"])).ToArray();
+            return ("class-ambiguous",
+                $"匹配到 {classCandidates.Count} 个班级（{string.Join("、", classCandidates.Take(8).Select(cl => cl.Name))}），请补充完整班级名或编号后再问。",
+                items, ["数据来源：班级名录只读投影"]);
+        }
+        var matchedClass = classCandidates.Count == 1 ? classCandidates[0] : null;
+        if (matchedClass != null && classIntent) {
             var cList = snap.Courses.Where(c => string.Equals(c.ClassId, matchedClass.Id, StringComparison.OrdinalIgnoreCase)).ToList();
             if (explicitWeekday.HasValue) cList = cList.Where(c => CourseActiveOn(snap, c, targetDate)).ToList();
             else if (q.Contains("这周") || q.Contains("本周")) cList = cList.Where(c => WeeksOverlap(curWeek, curWeek, 0, c.StartWeek, c.EndWeek, c.WeekType)
