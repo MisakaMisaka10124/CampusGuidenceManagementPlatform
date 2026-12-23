@@ -2,32 +2,6 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
-//
-//                       _oo0oo_
-//                      o8888888o
-//                      88" . "88
-//                      (| -_- |)
-//                      0\  =  /0
-//                    ___/`---'\___
-//                  .' \\|     |// '.
-//                 / \\|||  :  |||// \
-//                / _||||| -:- |||||- \
-//               |   | \\\  -  /// |   |
-//               | \_|  ''\---/''  |_/ |
-//               \  .-\__  '-'  ___/-. /
-//             ___'. .'  /--.--\  `. .'___
-//          ."" '<  `.___\_<|>_/___.' >' "".
-//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
-//         \  \ `-.   \_ __\ /__ _/   .-` /  /
-//     =====`-.____`.___ \_____/___.-`____.-'=====
-//                       `=---='
-//
-//
-//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-//
-//               佛祖保佑         永无BUG
-//
-
 String defaultPlatformApiOrigin(String env) {
   if (env == 'prod' || env == 'staging') {
     throw StateError(
@@ -100,13 +74,10 @@ class MobileSession extends http.BaseClient {
         for (final part in session!.split(';')) {
           final kv = part.trim();
           final eq = kv.indexOf('=');
-          if (eq > 0)
-            cookies[kv.substring(0, eq).trim()] = kv.substring(eq + 1).trim();
+          if (eq > 0) cookies[kv.substring(0, eq).trim()] = kv.substring(eq + 1).trim();
         }
       }
-      for (final headerSegment in rawSetCookie.split(
-        RegExp(r',(?=\s*[A-Za-z0-9_.-]+=)'),
-      )) {
+      for (final headerSegment in rawSetCookie.split(RegExp(r',(?=\s*[A-Za-z0-9_.-]+=)'))) {
         final pair = headerSegment.split(';').first.trim();
         final eqIdx = pair.indexOf('=');
         if (eqIdx <= 0) continue;

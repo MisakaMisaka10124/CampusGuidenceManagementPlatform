@@ -1,31 +1,5 @@
 part of 'main.dart';
 
-//
-//                       _oo0oo_
-//                      o8888888o
-//                      88" . "88
-//                      (| -_- |)
-//                      0\  =  /0
-//                    ___/`---'\___
-//                  .' \\|     |// '.
-//                 / \\|||  :  |||// \
-//                / _||||| -:- |||||- \
-//               |   | \\\  -  /// |   |
-//               | \_|  ''\---/''  |_/ |
-//               \  .-\__  '-'  ___/-. /
-//             ___'. .'  /--.--\  `. .'___
-//          ."" '<  `.___\_<|>_/___.' >' "".
-//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
-//         \  \ `-.   \_ __\ /__ _/   .-` /  /
-//     =====`-.____`.___ \_____/___.-`____.-'=====
-//                       `=---='
-//
-//
-//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-//
-//               佛祖保佑         永无BUG
-//
-
 class _Field {
   final String key, label, initial;
   final Map<String, String>? options;
@@ -63,8 +37,7 @@ extension Resources on _Campus {
   }) async {
     final values = {
       for (final f in fields)
-        f.key:
-            f.options != null &&
+        f.key: f.options != null &&
                 !f.options!.containsKey(f.initial) &&
                 f.options!.isNotEmpty &&
                 f.initial.isEmpty
@@ -107,9 +80,8 @@ extension Resources on _Campus {
                             validator: (v) {
                               if (f.readOnly) return null;
                               final raw = v ?? '';
-                              final check = f.preserveWhitespace
-                                  ? raw
-                                  : raw.trim();
+                              final check =
+                                  f.preserveWhitespace ? raw : raw.trim();
                               if (!f.optional && check.isEmpty) {
                                 return '请填写${f.label}';
                               }
@@ -202,7 +174,12 @@ extension Resources on _Campus {
     final f = await form(
       forced ? '首次登录请修改初始密码' : '修改登录密码',
       const [
-        _Field('oldPassword', '当前密码', hidden: true, preserveWhitespace: true),
+        _Field(
+          'oldPassword',
+          '当前密码',
+          hidden: true,
+          preserveWhitespace: true,
+        ),
         _Field(
           'newPassword',
           '新密码（8 至 128 位）',
@@ -251,33 +228,37 @@ extension Resources on _Campus {
       '': '不分配（教师/管理员）',
       for (final c in classes) safeStr(c['id']): safeStr(c['name']),
     };
-    final f = await form('创建校园账号（教师/学生/管理员）', [
-      const _Field('name', '登录账号（2-32位）', minLength: 2, maxLength: 32),
-      const _Field(
-        'password',
-        '初始密码（至少8位，首次登录强制改密）',
-        hidden: true,
-        preserveWhitespace: true,
-        minLength: 8,
-        maxLength: 128,
-      ),
-      const _Field(
-        'role',
-        '账号角色',
-        initial: 'teacher',
-        options: {'teacher': '教师', 'student': '学生', 'admin': '管理员'},
-      ),
-      const _Field('realName', '真实姓名', maxLength: 64),
-      const _Field('code', '工号 / 学号（唯一）', minLength: 2, maxLength: 64),
-      _Field(
-        'classId',
-        '学生所属班级',
-        initial: classes.isNotEmpty ? safeStr(classes.first['id']) : '',
-        options: classOpts,
-        optional: true,
-      ),
-      const _Field('phone', '手机号', optional: true, maxLength: 20),
-    ], action: '创建账号');
+    final f = await form(
+      '创建校园账号（教师/学生/管理员）',
+      [
+        const _Field('name', '登录账号（2-32位）', minLength: 2, maxLength: 32),
+        const _Field(
+          'password',
+          '初始密码（至少8位，首次登录强制改密）',
+          hidden: true,
+          preserveWhitespace: true,
+          minLength: 8,
+          maxLength: 128,
+        ),
+        const _Field(
+          'role',
+          '账号角色',
+          initial: 'teacher',
+          options: {'teacher': '教师', 'student': '学生', 'admin': '管理员'},
+        ),
+        const _Field('realName', '真实姓名', maxLength: 64),
+        const _Field('code', '工号 / 学号（唯一）', minLength: 2, maxLength: 64),
+        _Field(
+          'classId',
+          '学生所属班级',
+          initial: classes.isNotEmpty ? safeStr(classes.first['id']) : '',
+          options: classOpts,
+          optional: true,
+        ),
+        const _Field('phone', '手机号', optional: true, maxLength: 20),
+      ],
+      action: '创建账号',
+    );
     if (f != null && await submit('admin/user', f)) {
       message('账号已创建（首次登录将要求修改初始密码）');
     }
@@ -337,8 +318,7 @@ extension Resources on _Campus {
     );
     if (chosen == null) return;
     final targetName = safeStr(chosen['name']);
-    final isSelf =
-        targetName.toLowerCase() == safeStr(data?['user']).toLowerCase();
+    final isSelf = targetName.toLowerCase() == safeStr(data?['user']).toLowerCase();
     final f = await form('管理用户 · $targetName', [
       _Field(
         'action',
@@ -365,8 +345,7 @@ extension Resources on _Campus {
     if (f['action'] == 'delete') {
       final ok = await confirmAction(
         title: '确认永久删除用户',
-        body:
-            '确定要删除账号「$targetName（${safeStr(chosen['realName'])}）」吗？若其名下仍关联授课或未完成预约，系统将自动拦截保护。',
+        body: '确定要删除账号「$targetName（${safeStr(chosen['realName'])}）」吗？若其名下仍关联授课或未完成预约，系统将自动拦截保护。',
         confirmText: '确认删除',
       );
       if (ok && await submit('admin/user/delete', {'id': targetName})) {
@@ -445,7 +424,10 @@ extension Resources on _Campus {
         'op',
         '操作类型',
         initial: 'save',
-        options: {'save': '保存班级修改', 'delete': '删除此班级（仅当无归属学生与排课时允许）'},
+        options: {
+          'save': '保存班级修改',
+          'delete': '删除此班级（仅当无归属学生与排课时允许）',
+        },
       ),
     ]);
     if (f == null) return;
@@ -852,7 +834,12 @@ extension Resources on _Campus {
 
   Future<void> editAnnouncement(RowData a) async {
     final f = await form('编辑公告', [
-      _Field('title', '公告标题', initial: safeStr(a['title']), maxLength: 300),
+      _Field(
+        'title',
+        '公告标题',
+        initial: safeStr(a['title']),
+        maxLength: 300,
+      ),
       _Field(
         'body',
         '公告正文',
@@ -928,7 +915,9 @@ extension Resources on _Campus {
       _Field(
         'kind',
         '教室类型',
-        initial: safeStr(r?['kind']).isNotEmpty ? safeStr(r?['kind']) : '多媒体教室',
+        initial: safeStr(r?['kind']).isNotEmpty
+            ? safeStr(r?['kind'])
+            : '多媒体教室',
         maxLength: 64,
       ),
       _Field(
@@ -964,9 +953,8 @@ extension Resources on _Campus {
     }
     final teacherOptions = {
       for (final t in rows('teachers'))
-        safeStr(
-          t['id'],
-        ): '${safeStr(t['name'])}（${safeStr(t['id'])}${safeStr(t['code']).isNotEmpty ? ' · ${safeStr(t['code'])}' : ''}）',
+        safeStr(t['id']):
+            '${safeStr(t['name'])}（${safeStr(t['id'])}${safeStr(t['code']).isNotEmpty ? ' · ${safeStr(t['code'])}' : ''}）',
     };
     if (teacherOptions.isEmpty) {
       message('请先在用户管理中创建至少一名教师账号');
@@ -984,7 +972,12 @@ extension Resources on _Campus {
 
     final f = await form(course == null ? '新增课程安排' : '编辑课程安排', [
       _Field('name', '课程名称', initial: safeStr(course?['name'])),
-      _Field('classId', '上课班级', initial: initialClassId, options: classOptions),
+      _Field(
+        'classId',
+        '上课班级',
+        initial: initialClassId,
+        options: classOptions,
+      ),
       _Field(
         'teacherId',
         '任课教师（按账号关联）',
@@ -1018,8 +1011,7 @@ extension Resources on _Campus {
       _Field(
         'startWeek',
         '起始教学周',
-        initial:
-            '${safeInt(course?['startWeek'], 1).clamp(1, totalSemesterWeeks)}',
+        initial: '${safeInt(course?['startWeek'], 1).clamp(1, totalSemesterWeeks)}',
         options: {
           for (int w = 1; w <= totalSemesterWeeks; w++) '$w': '第 $w 周起',
         },
@@ -1099,7 +1091,10 @@ extension Resources on _Campus {
           'saveTemplate',
           '快捷模板',
           initial: '0',
-          options: {'0': '仅提交本次申请', '1': '提交并保存为我的常用预约模板'},
+          options: {
+            '0': '仅提交本次申请',
+            '1': '提交并保存为我的常用预约模板',
+          },
         ),
       ],
       action: '提交申请',
@@ -1146,7 +1141,13 @@ extension Resources on _Campus {
     }
     final f = await form(
       '加入候补 · ${roomName(safeStr(r['id']))}（${day(date)} ${clock(start)}-${clock(end)}）',
-      const [_Field('purpose', '候补借用用途（原预约取消或释放时将自动为您递补）', maxLength: 300)],
+      const [
+        _Field(
+          'purpose',
+          '候补借用用途（原预约取消或释放时将自动为您递补）',
+          maxLength: 300,
+        ),
+      ],
       action: '加入候补队列',
     );
     if (f != null &&
@@ -1240,7 +1241,8 @@ extension Resources on _Campus {
                   ),
                   for (final x in rows('courses').where(
                     (x) =>
-                        x['room'] == r['id'] && safeInt(x['day']) == d.weekday,
+                        x['room'] == r['id'] &&
+                        safeInt(x['day']) == d.weekday,
                   ))
                     Builder(
                       builder: (_) {
@@ -1294,9 +1296,9 @@ extension Resources on _Campus {
                         );
                       },
                     ),
-                  for (final x in rows(
-                    'busy',
-                  ).where((x) => x['room'] == r['id'] && x['date'] == day(d)))
+                  for (final x in rows('busy').where(
+                    (x) => x['room'] == r['id'] && x['date'] == day(d),
+                  ))
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4),
                       child: label(
@@ -1475,10 +1477,15 @@ extension Resources on _Campus {
                           }),
                         ),
                         label('至', color: pal.muted),
-                        drop('结束时间', '$end', {
-                          for (final e in slots.entries)
-                            if (int.parse(e.key) > start) e.key: e.value,
-                        }, (s) => updateView(() => end = int.parse(s))),
+                        drop(
+                          '结束时间',
+                          '$end',
+                          {
+                            for (final e in slots.entries)
+                              if (int.parse(e.key) > start) e.key: e.value,
+                          },
+                          (s) => updateView(() => end = int.parse(s)),
+                        ),
                         FilterChip(
                           label: const Text('仅看空闲教室'),
                           selected: onlyFree,
@@ -1550,27 +1557,32 @@ extension Resources on _Campus {
                                 floor = 0;
                               }),
                             ),
-                            drop('楼层', '$floor', {
-                              '0': '全部楼层',
-                              for (
-                                int i = 1;
-                                i <=
-                                    (roomBuilding == ''
-                                        ? rooms.fold<int>(
-                                            1,
-                                            (m, r) => math.max(
-                                              m,
-                                              safeInt(r['floor']),
-                                            ),
-                                          )
-                                        : safeInt(
-                                            building(roomBuilding)['floors'],
-                                            1,
-                                          ));
-                                i++
-                              )
-                                '$i': '$i 层',
-                            }, (s) => updateView(() => floor = int.parse(s))),
+                            drop(
+                              '楼层',
+                              '$floor',
+                              {
+                                '0': '全部楼层',
+                                for (
+                                  int i = 1;
+                                  i <=
+                                      (roomBuilding == ''
+                                          ? rooms.fold<int>(
+                                              1,
+                                              (m, r) => math.max(
+                                                m,
+                                                safeInt(r['floor']),
+                                              ),
+                                            )
+                                          : safeInt(
+                                              building(roomBuilding)['floors'],
+                                              1,
+                                            ));
+                                  i++
+                                )
+                                  '$i': '$i 层',
+                              },
+                              (s) => updateView(() => floor = int.parse(s)),
+                            ),
                             drop(
                               '容量',
                               '$capacity',
@@ -1582,11 +1594,16 @@ extension Resources on _Campus {
                               },
                               (s) => updateView(() => capacity = int.parse(s)),
                             ),
-                            drop('设备', roomDevice, const {
-                              '': '全部设备',
-                              '投影仪': '投影仪',
-                              '白板': '白板',
-                            }, (s) => updateView(() => roomDevice = s)),
+                            drop(
+                              '设备',
+                              roomDevice,
+                              const {
+                                '': '全部设备',
+                                '投影仪': '投影仪',
+                                '白板': '白板',
+                              },
+                              (s) => updateView(() => roomDevice = s),
+                            ),
                             SizedBox(
                               width: 170,
                               child: TextField(
@@ -1834,9 +1851,7 @@ extension Resources on _Campus {
                               return;
                             }
                             final today = campusToday;
-                            var targetDate = date.isBefore(today)
-                                ? today
-                                : date;
+                            var targetDate = date.isBefore(today) ? today : date;
                             if (DateTime(
                                   targetDate.year,
                                   targetDate.month,
@@ -1899,8 +1914,9 @@ extension Resources on _Campus {
                         ? GlassButton(
                             compact: true,
                             text: '取消候补',
-                            onPressed: () =>
-                                submit('waitlist/cancel', {'id': w['id']}),
+                            onPressed: () => submit('waitlist/cancel', {
+                              'id': w['id'],
+                            }),
                           )
                         : null,
                   ),
@@ -1997,18 +2013,20 @@ extension Resources on _Campus {
                                         compact: true,
                                         primary: true,
                                         text: '通过',
-                                        onPressed: () => submit(
-                                          'admin/booking',
-                                          {'id': b['id'], 'status': '已通过'},
-                                        ),
+                                        onPressed: () =>
+                                            submit('admin/booking', {
+                                              'id': b['id'],
+                                              'status': '已通过',
+                                            }),
                                       ),
                                       GlassButton(
                                         compact: true,
                                         text: '拒绝',
-                                        onPressed: () => submit(
-                                          'admin/booking',
-                                          {'id': b['id'], 'status': '已拒绝'},
-                                        ),
+                                        onPressed: () =>
+                                            submit('admin/booking', {
+                                              'id': b['id'],
+                                              'status': '已拒绝',
+                                            }),
                                       ),
                                     ],
                                     if (canCancel)
@@ -2072,8 +2090,9 @@ extension Resources on _Campus {
                                         compact: true,
                                         text: '存为模板',
                                         onPressed: () {
-                                          final pText = safeStr(b['purpose'])
-                                              .trim();
+                                          final pText = safeStr(
+                                            b['purpose'],
+                                          ).trim();
                                           updateView(() {
                                             bookingTemplates = [
                                               _BookingTemplate(
@@ -2083,7 +2102,10 @@ extension Resources on _Campus {
                                                           ? '常用预约'
                                                           : pText),
                                                 roomId: safeStr(b['room']),
-                                                start: safeInt(b['start'], 840),
+                                                start: safeInt(
+                                                  b['start'],
+                                                  840,
+                                                ),
                                                 end: safeInt(b['end'], 960),
                                                 purpose: pText,
                                               ),
@@ -2123,31 +2145,39 @@ extension Resources on _Campus {
 
   Future<void> newRepair() async {
     if (!await signedIn()) return;
-    final b = await form('选择报修建筑', [
-      _Field(
-        'building',
-        '建筑',
-        initial: selected.isEmpty ? 'main' : selected,
-        options: {
-          for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
-        },
-      ),
-    ], action: '下一步');
+    final b = await form(
+      '选择报修建筑',
+      [
+        _Field(
+          'building',
+          '建筑',
+          initial: selected.isEmpty ? 'main' : selected,
+          options: {
+            for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
+          },
+        ),
+      ],
+      action: '下一步',
+    );
     if (b == null) return;
-    final f = await form('填写报修详情', [
-      _Field(
-        'room',
-        '具体位置',
-        initial: '',
-        options: {
-          '': '整栋建筑公共区域',
-          for (final r in rooms.where((r) => r['building'] == b['building']))
-            safeStr(r['id']): safeStr(r['name']),
-        },
-        optional: true,
-      ),
-      const _Field('note', '故障描述', maxLength: 300, maxLines: 3),
-    ], action: '提交工单');
+    final f = await form(
+      '填写报修详情',
+      [
+        _Field(
+          'room',
+          '具体位置',
+          initial: '',
+          options: {
+            '': '整栋建筑公共区域',
+            for (final r in rooms.where((r) => r['building'] == b['building']))
+              safeStr(r['id']): safeStr(r['name']),
+          },
+          optional: true,
+        ),
+        const _Field('note', '故障描述', maxLength: 300, maxLines: 3),
+      ],
+      action: '提交工单',
+    );
     if (f != null && await submit('repair', {...b, ...f})) {
       message('报修工单已提交，维修进度将推送至通知中心');
     }
@@ -2163,14 +2193,18 @@ extension Resources on _Campus {
       fmt(now.add(const Duration(hours: 8))): '约 8 小时后恢复',
       fmt(now.add(const Duration(hours: 24))): '约 24 小时后恢复',
     };
-    final f = await form('开始维修 · 设定预计恢复时间', [
-      _Field(
-        'expectedEnd',
-        '预计恢复时间（恢复后未来时段可正常预约）',
-        initial: opts.keys.elementAt(1),
-        options: opts,
-      ),
-    ], action: '确认开始处理');
+    final f = await form(
+      '开始维修 · 设定预计恢复时间',
+      [
+        _Field(
+          'expectedEnd',
+          '预计恢复时间（恢复后未来时段可正常预约）',
+          initial: opts.keys.elementAt(1),
+          options: opts,
+        ),
+      ],
+      action: '确认开始处理',
+    );
     if (f != null) {
       await submit('admin/repair', {
         'id': r['id'],

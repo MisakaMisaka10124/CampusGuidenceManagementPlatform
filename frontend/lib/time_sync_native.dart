@@ -1,39 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
-//
-//                       _oo0oo_
-//                      o8888888o
-//                      88" . "88
-//                      (| -_- |)
-//                      0\  =  /0
-//                    ___/`---'\___
-//                  .' \\|     |// '.
-//                 / \\|||  :  |||// \
-//                / _||||| -:- |||||- \
-//               |   | \\\  -  /// |   |
-//               | \_|  ''\---/''  |_/ |
-//               \  .-\__  '-'  ___/-. /
-//             ___'. .'  /--.--\  `. .'___
-//          ."" '<  `.___\_<|>_/___.' >' "".
-//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
-//         \  \ `-.   \_ __\ /__ _/   .-` /  /
-//     =====`-.____`.___ \_____/___.-`____.-'=====
-//                       `=---='
-//
-//
-//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-//
-//               佛祖保佑         永无BUG
-//
+const int _maxTrustedOffsetMs = 5 * 60 * 1000; // ±5 minutes anti-skew threshold
 
-/// Native platform standalone RFC 5905 UDP Port 123 NTPv4 calibrator
-/// (with RTT-compensated HTTP /api/time fallback if campus Wi-Fi blocks UDP 123).
-Future<(int offsetMs, String source)?> platformCalibrateStandardTime(
+/// Native platform standalone RFC 5905 UDP Port 123 NTPv4 calibrator with strict
+/// source-endpoint, Originate-timestamp echo, and ±5min offset threshold validation.
+/// Automatically falls back to RTT-compensated `/api/time` with an explicit warning when
+/// NTP is unreachable or rejected.
+Future<(int offsetMs, String source, String? warning)?> platformCalibrateStandardTime(
   Uri backendTimeUri,
   http.Client client,
 ) async {
@@ -45,6 +24,8 @@ Future<(int offsetMs, String source)?> platformCalibrateStandardTime(
     'time.apple.com',
     'pool.ntp.org',
   ];
+  final rng = math.Random.secure();
+  String? ntpRejectReason;
 
   // 1. Direct UDP Port 123 RFC 5905 NTPv4 handshake
   for (final host in ntpHosts) {
@@ -68,30 +49,56 @@ Future<(int offsetMs, String source)?> platformCalibrateStandardTime(
       final bdReq = ByteData.sublistView(packet);
       final t1Ms = DateTime.now().toUtc().millisecondsSinceEpoch;
       final t1Sec = (t1Ms ~/ 1000) + ntpEpochOffsetSec;
-      final t1Frac = ((t1Ms % 1000) * 0x100000000) ~/ 1000;
+      final rawFrac = ((t1Ms % 1000) * 0x100000000) ~/ 1000;
+      // Embed 16-bit cryptographic nonce in sub-millisecond low bits (< 0.016ms) for anti-spoofing
+      final nonce = rng.nextInt(65536);
+      final t1Frac = (rawFrac & 0xFFFF0000) | nonce;
       bdReq.setUint32(40, t1Sec, Endian.big);
       bdReq.setUint32(44, t1Frac, Endian.big);
+      final expectedOriginate = Uint8List.fromList(packet.sublist(40, 48));
 
-      final completer = Completer<Datagram>();
+      bool matchesOriginate(Uint8List data) {
+        if (data.length < 48) return false;
+        for (int i = 0; i < 8; i++) {
+          if (data[24 + i] != expectedOriginate[i]) return false;
+        }
+        return true;
+      }
+
+      final completer = Completer<(Datagram, int)>();
       socket.listen((event) {
         if (event == RawSocketEvent.read && !completer.isCompleted) {
-          final dg = socket?.receive();
-          if (dg != null && dg.data.length >= 48) {
-            completer.complete(dg);
+          while (true) {
+            final dg = socket?.receive();
+            if (dg == null) break;
+            final recvMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+            // Strictly verify source IP, source port 123, and 8-byte Originate echo
+            if (dg.address != targetIp || dg.port != 123) {
+              continue;
+            }
+            if (!matchesOriginate(dg.data)) {
+              continue;
+            }
+            if (!completer.isCompleted) {
+              completer.complete((dg, recvMs));
+            }
+            break;
           }
         }
       });
 
       socket.send(packet, targetIp, 123);
-      final dg = await completer.future.timeout(
+      final (dg, t4Ms) = await completer.future.timeout(
         const Duration(milliseconds: 1500),
       );
-      final t4Ms = DateTime.now().toUtc().millisecondsSinceEpoch;
 
       final resp = dg.data;
+      final li = (resp[0] >> 6) & 0x03;
       final stratum = resp[1];
       final mode = resp[0] & 0x07;
-      if (stratum == 0 || stratum >= 16 || (mode != 4 && mode != 5)) continue;
+      if (li == 3 || stratum == 0 || stratum >= 16 || (mode != 4 && mode != 5)) {
+        continue;
+      }
 
       final bd = ByteData.sublistView(resp);
       int? readMs(int offset) {
@@ -109,8 +116,15 @@ Future<(int offsetMs, String source)?> platformCalibrateStandardTime(
       final year = DateTime.fromMillisecondsSinceEpoch(t3Ms, isUtc: true).year;
       if (year < 2024 || year > 2100) continue;
 
+      final rttMs = (t4Ms - t1Ms) - (t3Ms - t2Ms);
+      if (rttMs < -500 || rttMs > 5000) continue;
+
       final offsetMs = ((t2Ms - t1Ms) + (t3Ms - t4Ms)) ~/ 2;
-      return (offsetMs, 'NTP($host)');
+      if (offsetMs.abs() > _maxTrustedOffsetMs) {
+        ntpRejectReason = '直连 NTP 应答偏移超过 5 分钟阈值已拦截，已回退后端权威时间';
+        continue;
+      }
+      return (offsetMs, 'NTP($host)', null);
     } catch (_) {
       // Fall through to next NTP server
     } finally {
@@ -122,18 +136,26 @@ Future<(int offsetMs, String source)?> platformCalibrateStandardTime(
   try {
     final t0 = DateTime.now().toUtc().millisecondsSinceEpoch;
     final sw = Stopwatch()..start();
+    final uri = backendTimeUri.replace(queryParameters: {'_ts': '$t0'});
     final resp = await client
-        .get(backendTimeUri, headers: {'Cache-Control': 'no-cache'})
+        .get(uri, headers: {'Cache-Control': 'no-store'})
         .timeout(const Duration(milliseconds: 2500));
     sw.stop();
     if (resp.statusCode == 200) {
-      final body =
-          jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+      final body = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
       final remoteMs = (body['epochMs'] as num?)?.toInt();
       if (remoteMs != null) {
-        final midLocal = t0 + (sw.elapsedMilliseconds ~/ 2);
-        final src = (body['source'] as String?) ?? 'ServerNTP';
-        return (remoteMs - midLocal, '前端校准←$src');
+        final year = DateTime.fromMillisecondsSinceEpoch(remoteMs, isUtc: true).year;
+        if (year >= 2024 && year <= 2100) {
+          final midLocal = t0 + (sw.elapsedMilliseconds ~/ 2);
+          final src = (body['source'] as String?) ?? 'ServerNTP';
+          final serverWarn = (body['warning'] as String?)?.trim() ?? '';
+          final warn = ntpRejectReason ??
+              (serverWarn.isNotEmpty
+                  ? serverWarn
+                  : '直连 NTP 不可达或受网络限制，已回退后端标准时间');
+          return (remoteMs - midLocal, '回退后端授时←$src', warn);
+        }
       }
     }
   } catch (_) {}

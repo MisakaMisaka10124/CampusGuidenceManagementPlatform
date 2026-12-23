@@ -121,8 +121,17 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
   private let channel: FlutterMethodChannel
 
   private static func isAllowedLoopback(_ url: URL?) -> Bool {
-    guard let u = url else { return false }
-    return u.scheme == "http" && u.host == "127.0.0.1"
+    guard let u = url,
+          let comps = URLComponents(url: u, resolvingAgainstBaseURL: false),
+          comps.scheme == "http",
+          comps.host == "127.0.0.1",
+          comps.user == nil,
+          comps.password == nil,
+          let port = comps.port,
+          (1...65535).contains(port) else {
+      return false
+    }
+    return true
   }
 
   init(frame: CGRect, viewId: Int64, args: Any?, messenger: FlutterBinaryMessenger) {
@@ -198,9 +207,13 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
   }
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    let origin = message.frameInfo.securityOrigin
     guard message.name == "CampusBridge",
           message.frameInfo.isMainFrame,
-          message.frameInfo.securityOrigin.host == "127.0.0.1",
+          origin.protocol == "http",
+          origin.host == "127.0.0.1",
+          origin.port > 0,
+          Self.isAllowedLoopback(message.frameInfo.request.url),
           let body = message.body as? String else {
       return
     }

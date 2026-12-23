@@ -1,31 +1,5 @@
 part of 'main.dart';
 
-//
-//                       _oo0oo_
-//                      o8888888o
-//                      88" . "88
-//                      (| -_- |)
-//                      0\  =  /0
-//                    ___/`---'\___
-//                  .' \\|     |// '.
-//                 / \\|||  :  |||// \
-//                / _||||| -:- |||||- \
-//               |   | \\\  -  /// |   |
-//               | \_|  ''\---/''  |_/ |
-//               \  .-\__  '-'  ___/-. /
-//             ___'. .'  /--.--\  `. .'___
-//          ."" '<  `.___\_<|>_/___.' >' "".
-//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
-//         \  \ `-.   \_ __\ /__ _/   .-` /  /
-//     =====`-.____`.___ \_____/___.-`____.-'=====
-//                       `=---='
-//
-//
-//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-//
-//               佛祖保佑         永无BUG
-//
-
 class _BookingTemplate {
   final String title;
   final String roomId;
@@ -122,6 +96,16 @@ extension WorkbenchAndTimetable on _Campus {
                       color: pal.muted,
                       tabularFigures: true,
                     ),
+                    if (timeSync.warning.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: label(
+                          '提示：${timeSync.warning}',
+                          size: HigTokens.footnote,
+                          color: pal.warnColor,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -138,15 +122,36 @@ extension WorkbenchAndTimetable on _Campus {
                 onPressed: timeSync.isCalibrating
                     ? null
                     : () async {
-                        await timeSync.calibrateNow(
+                        final clientOk = await timeSync.calibrateNow(
                           timeEndpoint: api.endpoint('time'),
                           client: api.client,
                           trigger: 'manual-ui',
                         );
+                        String? backendErr;
                         if (admin) {
-                          await submit('admin/time/calibrate', {});
+                          try {
+                            await api.send('admin/time/calibrate', {});
+                            await refresh();
+                          } catch (e) {
+                            backendErr = e.toString().replaceFirst(
+                              'Exception: ',
+                              '',
+                            );
+                          }
                         }
-                        message('已重新同步标准时间（${timeSync.source}）');
+                        if (backendErr != null) {
+                          message('后端校准未成功：$backendErr');
+                        } else if (!clientOk) {
+                          message(
+                            timeSync.warning.isNotEmpty
+                                ? timeSync.warning
+                                : '网络授时不可达，已回退本地时钟',
+                          );
+                        } else if (timeSync.warning.isNotEmpty) {
+                          message('已回退同步：${timeSync.warning}');
+                        } else {
+                          message('已重新同步标准时间（${timeSync.source}）');
+                        }
                       },
               ),
               if (admin && showAdminActions)
@@ -202,32 +207,35 @@ extension WorkbenchAndTimetable on _Campus {
                             icon: Icons.edit_calendar_rounded,
                             text: '修改学期起止',
                             onPressed: () async {
-                              final f = await form('配置学期基准与总周数', [
-                                _Field(
-                                  'name',
-                                  '学期名称',
-                                  initial: semesterName,
-                                  maxLength: 100,
-                                ),
-                                _Field(
-                                  'startDate',
-                                  '第一周开学日期（YYYY-MM-DD，自动对齐周一）',
-                                  initial: day(semesterStartMonday),
-                                  maxLength: 16,
-                                ),
-                                _Field(
-                                  'totalWeeks',
-                                  '学期总周数（4-30）',
-                                  initial: '$totalSemesterWeeks',
-                                  numeric: true,
-                                ),
-                                _Field(
-                                  'examStartWeek',
-                                  '考试周起始周次',
-                                  initial: '$examStartWeek',
-                                  numeric: true,
-                                ),
-                              ]);
+                              final f = await form(
+                                '配置学期基准与总周数',
+                                [
+                                  _Field(
+                                    'name',
+                                    '学期名称',
+                                    initial: semesterName,
+                                    maxLength: 100,
+                                  ),
+                                  _Field(
+                                    'startDate',
+                                    '第一周开学日期（YYYY-MM-DD，自动对齐周一）',
+                                    initial: day(semesterStartMonday),
+                                    maxLength: 16,
+                                  ),
+                                  _Field(
+                                    'totalWeeks',
+                                    '学期总周数（4-30）',
+                                    initial: '$totalSemesterWeeks',
+                                    numeric: true,
+                                  ),
+                                  _Field(
+                                    'examStartWeek',
+                                    '考试周起始周次',
+                                    initial: '$examStartWeek',
+                                    numeric: true,
+                                  ),
+                                ],
+                              );
                               if (f != null &&
                                   await submit('admin/semester', {
                                     'name': f['name'],
@@ -276,16 +284,8 @@ extension WorkbenchAndTimetable on _Campus {
                       onPressed: () async {
                         final f = await form('新增校历节假日或考试安排', [
                           const _Field('title', '事件名称（如：清明节停课假期）'),
-                          _Field(
-                            'startDate',
-                            '开始日期（YYYY-MM-DD）',
-                            initial: day(campusToday),
-                          ),
-                          _Field(
-                            'endDate',
-                            '结束日期（YYYY-MM-DD）',
-                            initial: day(campusToday),
-                          ),
+                          _Field('startDate', '开始日期（YYYY-MM-DD）', initial: day(campusToday)),
+                          _Field('endDate', '结束日期（YYYY-MM-DD）', initial: day(campusToday)),
                           const _Field(
                             'kind',
                             '事件效力',
@@ -331,11 +331,10 @@ extension WorkbenchAndTimetable on _Campus {
                               vertical: 3,
                             ),
                             decoration: BoxDecoration(
-                              color:
-                                  (ev['kind'] == 'holiday'
-                                          ? pal.warnColor
-                                          : pal.accent)
-                                      .withValues(alpha: 0.16),
+                              color: (ev['kind'] == 'holiday'
+                                      ? pal.warnColor
+                                      : pal.accent)
+                                  .withValues(alpha: 0.16),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
@@ -394,7 +393,10 @@ extension WorkbenchAndTimetable on _Campus {
               ],
             ),
             actions: [
-              GlassButton(text: '完成', onPressed: () => Navigator.of(c).pop()),
+              GlassButton(
+                text: '完成',
+                onPressed: () => Navigator.of(c).pop(),
+              ),
             ],
           );
         },
@@ -414,9 +416,7 @@ extension WorkbenchAndTimetable on _Campus {
   }) {
     final activeW = (viewingWeek <= 0 ? currentAcademicWeek : viewingWeek)
         .clamp(1, totalSemesterWeeks);
-    final weekMonday = semesterStartMonday.add(
-      Duration(days: (activeW - 1) * 7),
-    );
+    final weekMonday = semesterStartMonday.add(Duration(days: (activeW - 1) * 7));
     final weekSunday = weekMonday.add(const Duration(days: 6));
     final isCurrentW = activeW == currentAcademicWeek;
     final parityLabel = activeW.isOdd ? '单周' : '双周';
@@ -1049,10 +1049,10 @@ extension WorkbenchAndTimetable on _Campus {
                 );
               },
             ),
-            for (final c
-                in (items.where((c) => safeInt(c['day']) == d).toList()..sort(
-                  (a, b) => safeInt(a['start']).compareTo(safeInt(b['start'])),
-                )))
+            for (final c in (items.where((c) => safeInt(c['day']) == d).toList()
+              ..sort(
+                (a, b) => safeInt(a['start']).compareTo(safeInt(b['start'])),
+              )))
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Container(
@@ -1192,8 +1192,7 @@ extension WorkbenchAndTimetable on _Campus {
   Future<void> confirmDeleteCourse(RowData c) async {
     final ok = await confirmAction(
       title: '确认删除课程',
-      body:
-          '确定要删除《${safeStr(c['name'])}》（${className(safeStr(c['classId']))} · ${roomName(safeStr(c['room']))}）吗？关联师生将收到课表变更通知。',
+      body: '确定要删除《${safeStr(c['name'])}》（${className(safeStr(c['classId']))} · ${roomName(safeStr(c['room']))}）吗？关联师生将收到课表变更通知。',
       confirmText: '确认删除',
     );
     if (ok && await submit('admin/course/delete', {'id': c['id']})) {
@@ -1212,7 +1211,10 @@ extension WorkbenchAndTimetable on _Campus {
             title: title,
             content: label(body, size: HigTokens.body),
             actions: [
-              GlassButton(text: '取消', onPressed: () => Navigator.pop(c, false)),
+              GlassButton(
+                text: '取消',
+                onPressed: () => Navigator.pop(c, false),
+              ),
               GlassButton(
                 primary: true,
                 text: confirmText,
@@ -1258,22 +1260,16 @@ extension WorkbenchAndTimetable on _Campus {
 
   Widget buildSmartRoomFinderSliver(double padH) {
     final checkStart = start.clamp(480, 1320);
-    final reqEnd = (checkStart + finderDurationMin).clamp(
-      checkStart + 30,
-      1410,
-    );
+    final reqEnd = (checkStart + finderDurationMin).clamp(checkStart + 30, 1410);
 
     final candidates = <(RowData room, int freeUntil, int freeMinutes)>[];
     for (final r in rooms) {
       if (safeStr(r['kind']) == '房间' || safeStr(r['kind']) == '场地') {
-        if (finderBuilding.isEmpty &&
-            finderMinSeats > 25 &&
-            safeStr(r['kind']) == '房间') {
+        if (finderBuilding.isEmpty && finderMinSeats > 25 && safeStr(r['kind']) == '房间') {
           continue;
         }
       }
-      if (finderBuilding.isNotEmpty && r['building'] != finderBuilding)
-        continue;
+      if (finderBuilding.isNotEmpty && r['building'] != finderBuilding) continue;
       if (safeInt(r['capacity']) < finderMinSeats) continue;
       final equip = safeStr(r['equipment']);
       if (finderNeedProjector && !equip.contains('投影')) continue;
@@ -1321,16 +1317,14 @@ extension WorkbenchAndTimetable on _Campus {
                       GlassButton(
                         compact: true,
                         icon: Icons.calendar_today_outlined,
-                        text:
-                            '${day(date)}（第${weekOfDate(date).clamp(1, totalSemesterWeeks)}周）',
+                        text: '${day(date)}（第${weekOfDate(date).clamp(1, totalSemesterWeeks)}周）',
                         onPressed: chooseDate,
                       ),
                       drop(
                         '起始时间',
                         '$checkStart',
                         {
-                          for (int m = 480; m <= 1290; m += 30)
-                            '$m': '从 ${clock(m)} 起',
+                          for (int m = 480; m <= 1290; m += 30) '$m': '从 ${clock(m)} 起',
                         },
                         (s) => updateView(() {
                           start = int.parse(s);
@@ -1364,11 +1358,16 @@ extension WorkbenchAndTimetable on _Campus {
                         },
                         (s) => updateView(() => finderMinSeats = int.parse(s)),
                       ),
-                      drop('偏好建筑', finderBuilding, {
-                        '': '全校所有建筑',
-                        for (final b in buildings)
-                          safeStr(b['id']): safeStr(b['name']),
-                      }, (s) => updateView(() => finderBuilding = s)),
+                      drop(
+                        '偏好建筑',
+                        finderBuilding,
+                        {
+                          '': '全校所有建筑',
+                          for (final b in buildings)
+                            safeStr(b['id']): safeStr(b['name']),
+                        },
+                        (s) => updateView(() => finderBuilding = s),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 10),
@@ -1668,8 +1667,7 @@ extension WorkbenchAndTimetable on _Campus {
                       icon: Icons.calendar_month_rounded,
                       value: '$todayActiveCourses 节',
                       title: '今日生效排课',
-                      sub:
-                          '第 $currentAcademicWeek 周（${currentAcademicWeek.isOdd ? '单周' : '双周'}）全校总计 ${rows('courses').length} 门',
+                      sub: '第 $currentAcademicWeek 周（${currentAcademicWeek.isOdd ? '单周' : '双周'}）全校总计 ${rows('courses').length} 门',
                       onTap: () => go(2),
                     ),
                   ),
@@ -1711,8 +1709,7 @@ extension WorkbenchAndTimetable on _Campus {
                       icon: Icons.groups_rounded,
                       value: '${allAccounts.length} 人',
                       title: '师生与班级管理',
-                      sub:
-                          '教师 $teacherCnt · 学生 $studentCnt · ${classes.length} 个班级',
+                      sub: '教师 $teacherCnt · 学生 $studentCnt · ${classes.length} 个班级',
                       onTap: manageRoles,
                     ),
                   ),
@@ -1720,9 +1717,7 @@ extension WorkbenchAndTimetable on _Campus {
                     width: itemW,
                     child: statCard(
                       icon: Icons.verified_user_outlined,
-                      value: danglingCourses == 0
-                          ? '0 异常'
-                          : '$danglingCourses 条',
+                      value: danglingCourses == 0 ? '0 异常' : '$danglingCourses 条',
                       title: '数据完整性巡检',
                       sub: danglingCourses == 0
                           ? '班级/教师/教室外键 100% 闭环'
@@ -1777,6 +1772,14 @@ extension WorkbenchAndTimetable on _Campus {
                 text: '用户增删与角色管理',
                 onPressed: manageRoles,
               ),
+              if (lastUserImportSummary.isNotEmpty ||
+                  lastCourseImportSummary.isNotEmpty ||
+                  lastClassRoomImportSummary.isNotEmpty)
+                GlassButton(
+                  icon: Icons.receipt_long_rounded,
+                  text: '查看上次导入报告',
+                  onPressed: openLastImportReportsModal,
+                ),
             ],
           ),
         ),
@@ -1786,6 +1789,188 @@ extension WorkbenchAndTimetable on _Campus {
 
   // --- Batch CSV/JSON User Registration Modal ---
 
+  String _formatUserImportReportCsv(List<RowData> rows) {
+    final buf = StringBuffer('行号,账号,姓名,角色,状态,初始密码,说明\n');
+    for (final r in rows) {
+      final ok = r['ok'] == true;
+      final fields = [
+        '${r['row'] ?? ''}',
+        safeStr(r['name']),
+        safeStr(r['realName']),
+        safeStr(r['role']),
+        ok ? '成功' : '失败',
+        ok ? safeStr(r['initialPassword']) : '',
+        ok ? '' : safeStr(r['error']),
+      ].map((v) => '"${v.replaceAll('"', '""')}"').join(',');
+      buf.writeln(fields);
+    }
+    return buf.toString();
+  }
+
+  String _formatGenericImportReportCsv(List<RowData> rows) {
+    final buf = StringBuffer('类型,行号,标识,状态,说明\n');
+    for (final r in rows) {
+      final ok = r['ok'] == true;
+      final fields = [
+        safeStr(r['type']),
+        '${r['row'] ?? ''}',
+        safeStr(r['key']),
+        ok ? '成功' : '失败',
+        safeStr(r['message']),
+      ].map((v) => '"${v.replaceAll('"', '""')}"').join(',');
+      buf.writeln(fields);
+    }
+    return buf.toString();
+  }
+
+  Future<void> openLastImportReportsModal() async {
+    await showGlassModal<void>(
+      builder: (c) => GlassDialog(
+        maxWidth: 660,
+        title: '最近一次批量导入报告存档',
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (lastUserImportSummary.isNotEmpty) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: label(
+                      '批量注册报告：$lastUserImportSummary',
+                      size: 13.5,
+                      weight: FontWeight.w700,
+                    ),
+                  ),
+                  GlassButton(
+                    compact: true,
+                    icon: Icons.copy_all_rounded,
+                    text: '复制 CSV 报告',
+                    onPressed: () async {
+                      await Clipboard.setData(
+                        ClipboardData(
+                          text: _formatUserImportReportCsv(lastUserImportRows),
+                        ),
+                      );
+                      message('已复制最近一次批量注册结果（含初始密码）到剪贴板');
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              for (final r in lastUserImportRows)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Text(
+                    r['ok'] == true
+                        ? '✓ 第${r['row']}行 ${r['name']}（${r['realName']} · ${r['role']}）成功 · 初始密码：${r['initialPassword']}'
+                        : '✗ 第${r['row']}行 ${r['name']} 失败：${r['error']}',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: r['ok'] == true ? pal.freeColor : pal.busyColor,
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 14),
+            ],
+            if (lastCourseImportSummary.isNotEmpty) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: label(
+                      '课表导入报告：$lastCourseImportSummary',
+                      size: 13.5,
+                      weight: FontWeight.w700,
+                    ),
+                  ),
+                  GlassButton(
+                    compact: true,
+                    icon: Icons.copy_all_rounded,
+                    text: '复制 CSV 报告',
+                    onPressed: () async {
+                      await Clipboard.setData(
+                        ClipboardData(
+                          text: _formatGenericImportReportCsv(
+                            lastCourseImportRows,
+                          ),
+                        ),
+                      );
+                      message('已复制最近一次课表导入结果到剪贴板');
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              for (final r in lastCourseImportRows)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Text(
+                    r['ok'] == true
+                        ? '✓ 第${r['row']}行 [${r['key']}]：${r['message']}'
+                        : '✗ 第${r['row']}行 [${r['key']}] 失败：${r['message']}',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: r['ok'] == true ? pal.freeColor : pal.busyColor,
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 14),
+            ],
+            if (lastClassRoomImportSummary.isNotEmpty) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: label(
+                      '班级/教室导入报告：$lastClassRoomImportSummary',
+                      size: 13.5,
+                      weight: FontWeight.w700,
+                    ),
+                  ),
+                  if (lastClassRoomImportRows.isNotEmpty)
+                    GlassButton(
+                      compact: true,
+                      icon: Icons.copy_all_rounded,
+                      text: '复制 CSV 报告',
+                      onPressed: () async {
+                        await Clipboard.setData(
+                          ClipboardData(
+                            text: _formatGenericImportReportCsv(
+                              lastClassRoomImportRows,
+                            ),
+                          ),
+                        );
+                        message('已复制最近一次班级/教室导入结果到剪贴板');
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              for (final r in lastClassRoomImportRows)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Text(
+                    r['ok'] == true
+                        ? '✓ 第${r['row']}行 [${r['key']}]：${r['message']}'
+                        : '✗ 第${r['row']}行 [${r['key']}] 失败：${r['message']}',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: r['ok'] == true ? pal.freeColor : pal.busyColor,
+                    ),
+                  ),
+                ),
+            ],
+          ],
+        ),
+        actions: [
+          GlassButton(text: '关闭', onPressed: () => Navigator.pop(c)),
+        ],
+      ),
+    );
+  }
+
   Future<void> openBatchUserImportModal() async {
     const templateCsv =
         '# 账号,姓名,角色(student/teacher),学号或工号,班级编号或名称(教师留空),手机号,初始密码(留空自动生成随机密码)\n'
@@ -1793,141 +1978,241 @@ extension WorkbenchAndTimetable on _Campus {
         'stu230103,韩梅梅,student,2023003,cs2301,13900139003,\n'
         'tea_phys01,钱教授,teacher,T099,,13800138099,';
 
-    final ctrl = TextEditingController(text: templateCsv);
+    // Default EMPTY to prevent accidental submission of fake sample accounts (F-7)
+    final ctrl = TextEditingController();
     List<RowData> reportRows = const [];
     String summary = '';
     bool busy = false;
+    bool reportExported = false;
 
     await showGlassModal<void>(
+      barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
-        builder: (c, setModalState) => GlassDialog(
-          maxWidth: 620,
-          title: '批量注册学生与教师账号（CSV）',
-          content: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              label(
-                '格式说明：每行一条记录，字段用英文逗号分隔；班级支持填「班级编号（cs2301）」或「班级全称（计算机2301班）」。注册成功后系统自动按所属班级向学生分发课程表，并强制首次登录修改初始密码。',
-                size: 13,
-                color: pal.muted,
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+        builder: (c, setModalState) {
+          final hasUnexportedPasswords = !reportExported &&
+              reportRows.any(
+                (r) =>
+                    r['ok'] == true &&
+                    safeStr(r['initialPassword']).isNotEmpty,
+              );
+
+          Future<void> requestClose() async {
+            if (busy) {
+              message('正在执行批量注册，请等待完成后再关闭');
+              return;
+            }
+            if (hasUnexportedPasswords) {
+              final ok = await confirmAction(
+                title: '确认关闭导入窗口？',
+                body: '本次注册生成的初始密码尚未复制导出。关闭后仍可在管理工作台点击「查看上次导入报告」找回，确定现在关闭吗？',
+                confirmText: '仍要关闭',
+              );
+              if (!ok || !c.mounted) return;
+            }
+            Navigator.pop(c);
+          }
+
+          return PopScope(
+            canPop: false,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop) requestClose();
+            },
+            child: GlassDialog(
+              maxWidth: 620,
+              dismissible: !busy,
+              onClose: requestClose,
+              title: '批量注册学生与教师账号（CSV）',
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  GlassButton(
-                    compact: true,
-                    icon: Icons.description_outlined,
-                    text: '填入标准 CSV 模板',
-                    onPressed: () => ctrl.text = templateCsv,
+                  label(
+                    '格式说明：每行一条记录，字段用英文逗号分隔；班级支持填「班级编号（cs2301）」或「班级全称（计算机2301班）」。默认输入为空，请粘贴真实名单后执行。',
+                    size: 13,
+                    color: pal.muted,
                   ),
-                  GlassButton(
-                    compact: true,
-                    icon: Icons.cleaning_services_outlined,
-                    text: '清空输入',
-                    onPressed: () {
-                      ctrl.clear();
-                      setModalState(() {
-                        summary = '';
-                        reportRows = const [];
-                      });
-                    },
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: ctrl,
-                maxLines: 8,
-                style: const TextStyle(fontSize: 13.5, fontFamily: 'monospace'),
-                decoration: const InputDecoration(
-                  labelText: '粘贴或编辑 CSV 批量用户清单',
-                  alignLabelWithHint: true,
-                ),
-              ),
-              if (summary.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: pal.cardFill,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: pal.glassBorder),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
-                      label(summary, size: 14, weight: FontWeight.w700),
-                      const SizedBox(height: 6),
-                      for (final r in reportRows)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 2),
-                          child: Text(
-                            r['ok'] == true
-                                ? '✓ 第${r['row']}行 ${r['name']}（${r['realName']} · ${r['role']}）成功 · 初始密码：${r['initialPassword']}'
-                                : '✗ 第${r['row']}行 ${r['name']} 失败：${r['error']}',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: r['ok'] == true
-                                  ? pal.freeColor
-                                  : pal.busyColor,
-                            ),
-                          ),
+                      GlassButton(
+                        compact: true,
+                        icon: Icons.copy_outlined,
+                        text: '复制 CSV 格式模板',
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                await Clipboard.setData(
+                                  const ClipboardData(text: templateCsv),
+                                );
+                                message('已复制 CSV 模板到剪贴板，请按需修改真实数据后粘贴');
+                              },
+                      ),
+                      GlassButton(
+                        compact: true,
+                        icon: Icons.cleaning_services_outlined,
+                        text: '清空输入',
+                        onPressed: busy
+                            ? null
+                            : () {
+                                ctrl.clear();
+                                setModalState(() {
+                                  summary = '';
+                                  reportRows = const [];
+                                  reportExported = false;
+                                });
+                              },
+                      ),
+                      if (lastUserImportSummary.isNotEmpty && reportRows.isEmpty)
+                        GlassButton(
+                          compact: true,
+                          icon: Icons.history_rounded,
+                          text: '加载上次导入报告',
+                          onPressed: busy
+                              ? null
+                              : () {
+                                  setModalState(() {
+                                    summary = lastUserImportSummary;
+                                    reportRows = lastUserImportRows;
+                                    reportExported = true;
+                                  });
+                                },
                         ),
                     ],
                   ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: ctrl,
+                    enabled: !busy,
+                    maxLines: 8,
+                    style: const TextStyle(fontSize: 13.5, fontFamily: 'monospace'),
+                    decoration: const InputDecoration(
+                      labelText: '粘贴或编辑 CSV 批量用户清单（默认为空）',
+                      hintText: templateCsv,
+                      alignLabelWithHint: true,
+                    ),
+                  ),
+                  if (summary.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: pal.cardFill,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: pal.glassBorder),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: label(
+                                  summary,
+                                  size: 13.5,
+                                  weight: FontWeight.w700,
+                                ),
+                              ),
+                              if (reportRows.isNotEmpty)
+                                GlassButton(
+                                  compact: true,
+                                  icon: Icons.copy_all_rounded,
+                                  text: '复制/导出报告',
+                                  onPressed: () async {
+                                    await Clipboard.setData(
+                                      ClipboardData(
+                                        text: _formatUserImportReportCsv(
+                                          reportRows,
+                                        ),
+                                      ),
+                                    );
+                                    setModalState(() => reportExported = true);
+                                    message('已将完整导入报告（CSV）复制到剪贴板');
+                                  },
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          for (final r in reportRows)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Text(
+                                r['ok'] == true
+                                    ? '✓ 第${r['row']}行 ${r['name']}（${r['realName']} · ${r['role']}）成功 · 初始密码：${r['initialPassword']}'
+                                    : '✗ 第${r['row']}行 ${r['name']} 失败：${r['error']}',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: r['ok'] == true
+                                      ? pal.freeColor
+                                      : pal.busyColor,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              actions: [
+                GlassButton(
+                  text: '关闭',
+                  onPressed: busy ? null : requestClose,
+                ),
+                GlassButton(
+                  primary: true,
+                  icon: Icons.cloud_upload_outlined,
+                  text: busy ? '正在导入（请勿关闭）…' : '执行批量注册',
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          final users = _parseUsersCsv(ctrl.text);
+                          if (users.isEmpty) {
+                            message('请先粘贴或输入有效的 CSV 用户数据');
+                            return;
+                          }
+                          setModalState(() => busy = true);
+                          try {
+                            final res = await api.send('admin/import-users', {
+                              'users': users,
+                            });
+                            final rowsList = List<RowData>.from(
+                              (res['results'] as List? ?? const []).map(
+                                (e) => Map<String, dynamic>.from(e as Map),
+                              ),
+                            );
+                            final sumText =
+                                '批量注册完成：成功 ${res['succeeded'] ?? 0} 人，失败 ${res['failed'] ?? 0} 人（请及时复制/导出报告保存初始密码）';
+                            updateView(() {
+                              lastUserImportSummary = sumText;
+                              lastUserImportRows = rowsList;
+                            });
+                            await refresh();
+                            if (!c.mounted) return;
+                            setModalState(() {
+                              busy = false;
+                              reportExported = false;
+                              summary = sumText;
+                              reportRows = rowsList;
+                            });
+                          } catch (e) {
+                            if (!c.mounted) return;
+                            setModalState(() {
+                              busy = false;
+                              summary = e.toString().replaceFirst(
+                                'Exception: ',
+                                '',
+                              );
+                            });
+                          }
+                        },
                 ),
               ],
-            ],
-          ),
-          actions: [
-            GlassButton(text: '关闭', onPressed: () => Navigator.pop(c)),
-            GlassButton(
-              primary: true,
-              icon: Icons.cloud_upload_outlined,
-              text: busy ? '正在导入…' : '执行批量注册',
-              onPressed: busy
-                  ? null
-                  : () async {
-                      final users = _parseUsersCsv(ctrl.text);
-                      if (users.isEmpty) {
-                        message('请至少填写一行有效的 CSV 用户数据');
-                        return;
-                      }
-                      setModalState(() => busy = true);
-                      try {
-                        final res = await api.send('admin/import-users', {
-                          'users': users,
-                        });
-                        await refresh();
-                        if (!c.mounted) return;
-                        setModalState(() {
-                          busy = false;
-                          summary =
-                              '批量注册完成：成功 ${res['succeeded'] ?? 0} 人，失败 ${res['failed'] ?? 0} 人（请妥善保存下方初始密码）';
-                          reportRows = List<RowData>.from(
-                            (res['results'] as List? ?? const []).map(
-                              (e) => Map<String, dynamic>.from(e as Map),
-                            ),
-                          );
-                        });
-                      } catch (e) {
-                        if (!c.mounted) return;
-                        setModalState(() {
-                          busy = false;
-                          summary = e.toString().replaceFirst(
-                            'Exception: ',
-                            '',
-                          );
-                        });
-                      }
-                    },
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -1973,207 +2258,285 @@ extension WorkbenchAndTimetable on _Campus {
         '数字孪生实践,east202,6,14:00,15:30,软件2301班,teacher03,1,18,每周';
 
     final semStartCtrl = TextEditingController(text: day(semesterStartMonday));
-    final ctrl = TextEditingController(text: templateCourseCsv);
+    // Default EMPTY to prevent accidental submission of fake sample courses (F-7)
+    final ctrl = TextEditingController();
     List<RowData> reportRows = const [];
     String summary = '';
     bool busy = false;
 
     await showGlassModal<void>(
+      barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
-        builder: (c, setModalState) => GlassDialog(
-          maxWidth: 660,
-          title: '批量导入课程表并按名单自动分发（支持起止周与单双周）',
-          content: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: pal.cardFill,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: pal.glassBorder),
-                ),
-                child: label(
-                  '• 幂等与冲突规则：重复导入完全相同的课程将自动幂等跳过不产生重复项；同一教室同一时段在「单周」与「双周」可分别排入不同课程互不冲突。\n'
-                  '• 自动分发规则：班级列支持填编号或班级名称，教师列支持填账号或教师姓名；导入后立即按名单分发至对应班级全体学生与教师的周课表并发送站内通知。',
-                  size: 12.5,
-                  color: pal.muted,
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: semStartCtrl,
-                decoration: const InputDecoration(
-                  labelText: '本学期第一周开学日期（YYYY-MM-DD，由此向后推算每一教学周）',
-                  prefixIcon: Icon(Icons.event_available_rounded),
-                ),
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+        builder: (c, setModalState) {
+          void requestClose() {
+            if (busy) {
+              message('正在校验并分发课表，请等待完成后再关闭');
+              return;
+            }
+            Navigator.pop(c);
+          }
+
+          return PopScope(
+            canPop: false,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop) requestClose();
+            },
+            child: GlassDialog(
+              maxWidth: 660,
+              dismissible: !busy,
+              onClose: requestClose,
+              title: '批量导入课程表并按名单自动分发（支持起止周与单双周）',
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  GlassButton(
-                    compact: true,
-                    icon: Icons.description_outlined,
-                    text: '填入单双周排课 CSV 模板',
-                    onPressed: () => ctrl.text = templateCourseCsv,
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: pal.cardFill,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: pal.glassBorder),
+                    ),
+                    child: label(
+                      '• 幂等与冲突规则：重复导入完全相同的课程将自动幂等跳过不产生重复项；同一教室同一时段在「单周」与「双周」可分别排入不同课程互不冲突。\n'
+                      '• 安全防误点：输入框默认为空，示例格式仅作占位提示与模板复制，不会预填假课程。',
+                      size: 12.5,
+                      color: pal.muted,
+                    ),
                   ),
-                  GlassButton(
-                    compact: true,
-                    icon: Icons.cleaning_services_outlined,
-                    text: '清空内容',
-                    onPressed: () {
-                      ctrl.clear();
-                      setModalState(() {
-                        summary = '';
-                        reportRows = const [];
-                      });
-                    },
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: semStartCtrl,
+                    enabled: !busy,
+                    decoration: const InputDecoration(
+                      labelText: '本学期第一周开学日期（YYYY-MM-DD，由此向后推算每一教学周）',
+                      prefixIcon: Icon(Icons.event_available_rounded),
+                    ),
                   ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: ctrl,
-                maxLines: 8,
-                style: const TextStyle(fontSize: 13.5, fontFamily: 'monospace'),
-                decoration: const InputDecoration(
-                  labelText: '粘贴 CSV 课程表（或标准 JSON { "courses": [...] }）',
-                  alignLabelWithHint: true,
-                ),
-              ),
-              if (summary.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: pal.cardFill,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: pal.glassBorder),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
-                      label(summary, size: 13.5, weight: FontWeight.w700),
-                      const SizedBox(height: 6),
-                      for (final r in reportRows)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 2),
-                          child: Text(
-                            r['ok'] == true
-                                ? '✓ 第${r['row']}行 [${r['key']}]：${r['message']}'
-                                : '✗ 第${r['row']}行 [${r['key']}] 失败：${r['message']}',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: r['ok'] == true
-                                  ? pal.freeColor
-                                  : pal.busyColor,
-                            ),
-                          ),
+                      GlassButton(
+                        compact: true,
+                        icon: Icons.copy_outlined,
+                        text: '复制 CSV 课表模板',
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                await Clipboard.setData(
+                                  const ClipboardData(text: templateCourseCsv),
+                                );
+                                message('已复制 CSV 课表模板到剪贴板，请替换为真实课表后粘贴');
+                              },
+                      ),
+                      GlassButton(
+                        compact: true,
+                        icon: Icons.cleaning_services_outlined,
+                        text: '清空内容',
+                        onPressed: busy
+                            ? null
+                            : () {
+                                ctrl.clear();
+                                setModalState(() {
+                                  summary = '';
+                                  reportRows = const [];
+                                });
+                              },
+                      ),
+                      if (lastCourseImportSummary.isNotEmpty && reportRows.isEmpty)
+                        GlassButton(
+                          compact: true,
+                          icon: Icons.history_rounded,
+                          text: '加载上次导入报告',
+                          onPressed: busy
+                              ? null
+                              : () {
+                                  setModalState(() {
+                                    summary = lastCourseImportSummary;
+                                    reportRows = lastCourseImportRows;
+                                  });
+                                },
                         ),
                     ],
                   ),
-                ),
-              ],
-            ],
-          ),
-          actions: [
-            GlassButton(text: '关闭', onPressed: () => Navigator.pop(c)),
-            GlassButton(
-              primary: true,
-              icon: Icons.send_rounded,
-              text: busy ? '校验并分发中…' : '导入并自动分发课表',
-              onPressed: busy
-                  ? null
-                  : () async {
-                      final text = ctrl.text.trim();
-                      if (text.isEmpty) {
-                        message('请输入 CSV 或 JSON 课表数据');
-                        return;
-                      }
-                      RowData payload;
-                      try {
-                        if (text.startsWith('{')) {
-                          payload = Map<String, dynamic>.from(
-                            jsonDecode(text) as Map,
-                          );
-                        } else {
-                          final parsedCourses = <RowData>[];
-                          for (final rawLine in text.split(RegExp(r'\r?\n'))) {
-                            final line = rawLine.trim();
-                            if (line.isEmpty || line.startsWith('#')) continue;
-                            final cols = line
-                                .split(',')
-                                .map((s) => s.trim())
-                                .toList();
-                            if (cols.first == '课程名称' ||
-                                cols.first.toLowerCase() == 'name') {
-                              continue;
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: ctrl,
+                    enabled: !busy,
+                    maxLines: 8,
+                    style: const TextStyle(fontSize: 13.5, fontFamily: 'monospace'),
+                    decoration: const InputDecoration(
+                      labelText: '粘贴 CSV 课程表（或标准 JSON { "courses": [...] }，默认为空）',
+                      hintText: templateCourseCsv,
+                      alignLabelWithHint: true,
+                    ),
+                  ),
+                  if (summary.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: pal.cardFill,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: pal.glassBorder),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: label(
+                                  summary,
+                                  size: 13.5,
+                                  weight: FontWeight.w700,
+                                ),
+                              ),
+                              if (reportRows.isNotEmpty)
+                                GlassButton(
+                                  compact: true,
+                                  icon: Icons.copy_all_rounded,
+                                  text: '复制报告',
+                                  onPressed: () async {
+                                    await Clipboard.setData(
+                                      ClipboardData(
+                                        text: _formatGenericImportReportCsv(
+                                          reportRows,
+                                        ),
+                                      ),
+                                    );
+                                    message('已复制逐行导入报告到剪贴板');
+                                  },
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          for (final r in reportRows)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Text(
+                                r['ok'] == true
+                                    ? '✓ 第${r['row']}行 [${r['key']}]：${r['message']}'
+                                    : '✗ 第${r['row']}行 [${r['key']}] 失败：${r['message']}',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: r['ok'] == true
+                                      ? pal.freeColor
+                                      : pal.busyColor,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              actions: [
+                GlassButton(text: '关闭', onPressed: busy ? null : requestClose),
+                GlassButton(
+                  primary: true,
+                  icon: Icons.send_rounded,
+                  text: busy ? '校验并分发中（请勿关闭）…' : '导入并自动分发课表',
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          final text = ctrl.text.trim();
+                          if (text.isEmpty) {
+                            message('请先粘贴或输入 CSV / JSON 课表数据');
+                            return;
+                          }
+                          RowData payload;
+                          try {
+                            if (text.startsWith('{')) {
+                              payload = Map<String, dynamic>.from(
+                                jsonDecode(text) as Map,
+                              );
+                            } else {
+                              final parsedCourses = <RowData>[];
+                              for (final rawLine in text.split(RegExp(r'\r?\n'))) {
+                                final line = rawLine.trim();
+                                if (line.isEmpty || line.startsWith('#')) continue;
+                                final cols = line
+                                    .split(',')
+                                    .map((s) => s.trim())
+                                    .toList();
+                                if (cols.first == '课程名称' ||
+                                    cols.first.toLowerCase() == 'name') {
+                                  continue;
+                                }
+                                if (cols.length < 7) {
+                                  throw FormatException('列数不足（需至少7列）：$line');
+                                }
+                                parsedCourses.add({
+                                  'id': '',
+                                  'name': cols[0],
+                                  'room': cols[1],
+                                  'day': int.tryParse(cols[2]) ?? 0,
+                                  'start': _parseClockOrMinutes(cols[3]),
+                                  'end': _parseClockOrMinutes(cols[4]),
+                                  'classId': cols[5],
+                                  'teacher': cols[6],
+                                  'startWeek': cols.length > 7
+                                      ? (int.tryParse(cols[7]) ?? 1)
+                                      : 1,
+                                  'endWeek': cols.length > 8
+                                      ? (int.tryParse(cols[8]) ?? 18)
+                                      : 18,
+                                  'weekParity': cols.length > 9 ? cols[9] : '每周',
+                                });
+                              }
+                              payload = {'courses': parsedCourses};
                             }
-                            if (cols.length < 7) {
-                              throw FormatException('列数不足（需至少7列）：$line');
+                            final semDate = semStartCtrl.text.trim();
+                            if (semDate.isNotEmpty) {
+                              payload['semesterStartDate'] = semDate;
                             }
-                            parsedCourses.add({
-                              'id': '',
-                              'name': cols[0],
-                              'room': cols[1],
-                              'day': int.tryParse(cols[2]) ?? 0,
-                              'start': _parseClockOrMinutes(cols[3]),
-                              'end': _parseClockOrMinutes(cols[4]),
-                              'classId': cols[5],
-                              'teacher': cols[6],
-                              'startWeek': cols.length > 7
-                                  ? (int.tryParse(cols[7]) ?? 1)
-                                  : 1,
-                              'endWeek': cols.length > 8
-                                  ? (int.tryParse(cols[8]) ?? 18)
-                                  : 18,
-                              'weekParity': cols.length > 9 ? cols[9] : '每周',
+                          } catch (e) {
+                            setModalState(() => summary = '格式解析错误：$e');
+                            return;
+                          }
+
+                          setModalState(() => busy = true);
+                          try {
+                            final res = await api.send('admin/import', payload);
+                            final rowsList = List<RowData>.from(
+                              (res['results'] as List? ?? const []).map(
+                                (e) => Map<String, dynamic>.from(e as Map),
+                              ),
+                            );
+                            final sumText =
+                                '导入完成：成功 ${res['succeeded'] ?? 0} 条（其中幂等跳过 ${res['skippedDuplicate'] ?? 0} 条），失败 ${res['failed'] ?? 0} 条；已自动向 ${res['distributedClasses'] ?? 0} 个班级（${res['distributedStudents'] ?? 0} 名学生）与 ${res['distributedTeachers'] ?? 0} 名教师分发课表！';
+                            updateView(() {
+                              lastCourseImportSummary = sumText;
+                              lastCourseImportRows = rowsList;
+                            });
+                            await refresh();
+                            if (!c.mounted) return;
+                            setModalState(() {
+                              busy = false;
+                              summary = sumText;
+                              reportRows = rowsList;
+                            });
+                          } catch (e) {
+                            if (!c.mounted) return;
+                            setModalState(() {
+                              busy = false;
+                              summary = e.toString().replaceFirst(
+                                'Exception: ',
+                                '',
+                              );
                             });
                           }
-                          payload = {'courses': parsedCourses};
-                        }
-                        final semDate = semStartCtrl.text.trim();
-                        if (semDate.isNotEmpty) {
-                          payload['semesterStartDate'] = semDate;
-                        }
-                      } catch (e) {
-                        setModalState(() => summary = '格式解析错误：$e');
-                        return;
-                      }
-
-                      setModalState(() => busy = true);
-                      try {
-                        final res = await api.send('admin/import', payload);
-                        await refresh();
-                        if (!c.mounted) return;
-                        setModalState(() {
-                          busy = false;
-                          summary =
-                              '导入完成：成功 ${res['succeeded'] ?? 0} 条（其中幂等跳过 ${res['skippedDuplicate'] ?? 0} 条），失败 ${res['failed'] ?? 0} 条；已自动向 ${res['distributedClasses'] ?? 0} 个班级（${res['distributedStudents'] ?? 0} 名学生）与 ${res['distributedTeachers'] ?? 0} 名教师分发课表！';
-                          reportRows = List<RowData>.from(
-                            (res['results'] as List? ?? const []).map(
-                              (e) => Map<String, dynamic>.from(e as Map),
-                            ),
-                          );
-                        });
-                      } catch (e) {
-                        if (!c.mounted) return;
-                        setModalState(() {
-                          busy = false;
-                          summary = e.toString().replaceFirst(
-                            'Exception: ',
-                            '',
-                          );
-                        });
-                      }
-                    },
+                        },
+                ),
+              ],
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -2187,68 +2550,192 @@ extension WorkbenchAndTimetable on _Campus {
     { "id": "", "building": "main", "floor": 1, "name": "109", "capacity": 60, "kind": "研讨室", "equipment": "投影仪、白板" }
   ]
 }''';
-    final ctrl = TextEditingController(text: sampleJson);
+    // Default EMPTY to prevent accidental submission of fake sample classes/rooms (F-7)
+    final ctrl = TextEditingController();
     String report = '';
+    List<RowData> reportRows = const [];
+    bool busy = false;
+
     await showGlassModal<void>(
+      barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
-        builder: (c, setModalState) => GlassDialog(
-          maxWidth: 580,
-          title: '批量导入班级与教室空间（幂等更新）',
-          content: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              label(
-                '按「班级 → 教室 → 课程」顺序逐条校验写入：已存在相同班级编号或同一建筑下同名教室时自动执行幂等资料更新。',
-                size: 13,
-                color: pal.muted,
+        builder: (c, setModalState) {
+          void requestClose() {
+            if (busy) {
+              message('正在导入班级/教室数据，请等待完成后再关闭');
+              return;
+            }
+            Navigator.pop(c);
+          }
+
+          return PopScope(
+            canPop: false,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop) requestClose();
+            },
+            child: GlassDialog(
+              maxWidth: 580,
+              dismissible: !busy,
+              onClose: requestClose,
+              title: '批量导入班级与教室空间（幂等更新）',
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  label(
+                    '按「班级 → 教室 → 课程」顺序逐条校验写入：已存在相同班级编号或同一建筑下同名教室时自动执行幂等资料更新。输入框默认为空，防止误触创建测试数据。',
+                    size: 13,
+                    color: pal.muted,
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      GlassButton(
+                        compact: true,
+                        icon: Icons.copy_outlined,
+                        text: '复制 JSON 模板',
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                await Clipboard.setData(
+                                  const ClipboardData(text: sampleJson),
+                                );
+                                message('已复制 JSON 模板到剪贴板，请修改后粘贴');
+                              },
+                      ),
+                      GlassButton(
+                        compact: true,
+                        icon: Icons.cleaning_services_outlined,
+                        text: '清空内容',
+                        onPressed: busy
+                            ? null
+                            : () {
+                                ctrl.clear();
+                                setModalState(() {
+                                  report = '';
+                                  reportRows = const [];
+                                });
+                              },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: ctrl,
+                    enabled: !busy,
+                    maxLines: 9,
+                    style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
+                    decoration: const InputDecoration(
+                      labelText: 'JSON 批量导入内容（默认为空）',
+                      hintText: sampleJson,
+                      alignLabelWithHint: true,
+                    ),
+                  ),
+                  if (report.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: label(report, size: 13.5, weight: FontWeight.w600),
+                        ),
+                        if (reportRows.isNotEmpty)
+                          GlassButton(
+                            compact: true,
+                            icon: Icons.copy_all_rounded,
+                            text: '复制报告',
+                            onPressed: () async {
+                              await Clipboard.setData(
+                                ClipboardData(
+                                  text: _formatGenericImportReportCsv(
+                                    reportRows,
+                                  ),
+                                ),
+                              );
+                              message('已复制导入报告到剪贴板');
+                            },
+                          ),
+                      ],
+                    ),
+                    for (final r in reportRows)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Text(
+                          r['ok'] == true
+                              ? '✓ 第${r['row']}行 [${r['key']}]：${r['message']}'
+                              : '✗ 第${r['row']}行 [${r['key']}] 失败：${r['message']}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: r['ok'] == true ? pal.freeColor : pal.busyColor,
+                          ),
+                        ),
+                      ),
+                  ],
+                ],
               ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: ctrl,
-                maxLines: 9,
-                style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
-                decoration: const InputDecoration(
-                  labelText: 'JSON 批量导入内容',
-                  alignLabelWithHint: true,
+              actions: [
+                GlassButton(text: '关闭', onPressed: busy ? null : requestClose),
+                GlassButton(
+                  primary: true,
+                  text: busy ? '导入中（请勿关闭）…' : '执行导入',
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          final rawText = ctrl.text.trim();
+                          if (rawText.isEmpty) {
+                            message('请先粘贴 JSON 批量导入内容');
+                            return;
+                          }
+                          Map<String, dynamic> body;
+                          try {
+                            body = Map<String, dynamic>.from(
+                              jsonDecode(rawText) as Map,
+                            );
+                          } catch (e) {
+                            setModalState(() => report = 'JSON 格式无效：$e');
+                            return;
+                          }
+                          setModalState(() => busy = true);
+                          try {
+                            final res = await api.send('admin/import', body);
+                            final rowsList = List<RowData>.from(
+                              (res['results'] as List? ?? const []).map(
+                                (e) => Map<String, dynamic>.from(e as Map),
+                              ),
+                            );
+                            final repText =
+                                '导入完成：成功 ${res['succeeded'] ?? 0} 条，失败 ${res['failed'] ?? 0} 条';
+                            updateView(() {
+                              lastClassRoomImportSummary = repText;
+                              lastClassRoomImportRows = rowsList;
+                            });
+                            await refresh();
+                            if (c.mounted) {
+                              setModalState(() {
+                                busy = false;
+                                report = repText;
+                                reportRows = rowsList;
+                              });
+                            }
+                          } catch (e) {
+                            if (c.mounted) {
+                              setModalState(() {
+                                busy = false;
+                                report = e.toString().replaceFirst(
+                                  'Exception: ',
+                                  '',
+                                );
+                              });
+                            }
+                          }
+                        },
                 ),
-              ),
-              if (report.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                label(report, size: 13.5, weight: FontWeight.w600),
               ],
-            ],
-          ),
-          actions: [
-            GlassButton(text: '关闭', onPressed: () => Navigator.pop(c)),
-            GlassButton(
-              primary: true,
-              text: '执行导入',
-              onPressed: () async {
-                try {
-                  final body = Map<String, dynamic>.from(
-                    jsonDecode(ctrl.text) as Map,
-                  );
-                  final res = await api.send('admin/import', body);
-                  await refresh();
-                  if (c.mounted) {
-                    setModalState(
-                      () => report =
-                          '导入完成：成功 ${res['succeeded']} 条，失败 ${res['failed']} 条',
-                    );
-                  }
-                } catch (e) {
-                  if (c.mounted) {
-                    setModalState(
-                      () =>
-                          report = e.toString().replaceFirst('Exception: ', ''),
-                    );
-                  }
-                }
-              },
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }

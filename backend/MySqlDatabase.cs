@@ -3,34 +3,6 @@ using MySqlConnector;
 
 // Compile-time MySQL backend (enabled when DatabaseProvider=MySql in backend/database.props).
 // Uses MySqlDataSource connection pooling per transaction so idle connections never drop with 500.
-
-//
-//                       _oo0oo_
-//                      o8888888o
-//                      88" . "88
-//                      (| -_- |)
-//                      0\  =  /0
-//                    ___/`---'\___
-//                  .' \\|     |// '.
-//                 / \\|||  :  |||// \
-//                / _||||| -:- |||||- \
-//               |   | \\\  -  /// |   |
-//               | \_|  ''\---/''  |_/ |
-//               \  .-\__  '-'  ___/-. /
-//             ___'. .'  /--.--\  `. .'___
-//          ."" '<  `.___\_<|>_/___.' >' "".
-//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
-//         \  \ `-.   \_ __\ /__ _/   .-` /  /
-//     =====`-.____`.___ \_____/___.-`____.-'=====
-//                       `=---='
-//
-//
-//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-//
-//               佛祖保佑         永无BUG
-//
-
-
 sealed class MySqlDatabase : ICampusDatabase {
     readonly MySqlDataSource dataSource;
     MySqlConnection? activeConn;

@@ -5,32 +5,6 @@ import 'package:http/http.dart' as http;
 import 'build_config.dart';
 import 'session_web.dart' if (dart.library.io) 'session_native.dart';
 
-//
-//                       _oo0oo_
-//                      o8888888o
-//                      88" . "88
-//                      (| -_- |)
-//                      0\  =  /0
-//                    ___/`---'\___
-//                  .' \\|     |// '.
-//                 / \\|||  :  |||// \
-//                / _||||| -:- |||||- \
-//               |   | \\\  -  /// |   |
-//               | \_|  ''\---/''  |_/ |
-//               \  .-\__  '-'  ___/-. /
-//             ___'. .'  /--.--\  `. .'___
-//          ."" '<  `.___\_<|>_/___.' >' "".
-//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
-//         \  \ `-.   \_ __\ /__ _/   .-` /  /
-//     =====`-.____`.___ \_____/___.-`____.-'=====
-//                       `=---='
-//
-//
-//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-//
-//               佛祖保佑         永无BUG
-//
-
 typedef RowData = Map<String, dynamic>;
 
 class CampusApi {
@@ -61,7 +35,10 @@ class CampusApi {
     return jsonDecode(utf8.decode(r.bodyBytes)) as RowData;
   }
 
-  Future<RowData> captcha({String purpose = 'login', String? replaceId}) async {
+  Future<RowData> captcha({
+    String purpose = 'login',
+    String? replaceId,
+  }) async {
     final q = <String, String>{
       'purpose': purpose,
       if (replaceId != null && replaceId.isNotEmpty) 'replace': replaceId,
@@ -88,8 +65,7 @@ class CampusApi {
       } catch (_) {}
     }
     if (r.statusCode >= 400) {
-      final message =
-          (decoded['error'] as String?) ??
+      final message = (decoded['error'] as String?) ??
           switch (r.statusCode) {
             401 => '请先登录',
             403 => '权限不足或需先修改初始密码',

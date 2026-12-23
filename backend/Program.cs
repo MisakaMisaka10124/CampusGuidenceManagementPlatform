@@ -15,40 +15,12 @@ using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.AspNetCore.DataProtection.Repositories;
 using Microsoft.Extensions.FileProviders;
 
-//
-//                       _oo0oo_
-//                      o8888888o
-//                      88" . "88
-//                      (| -_- |)
-//                      0\  =  /0
-//                    ___/`---'\___
-//                  .' \\|     |// '.
-//                 / \\|||  :  |||// \
-//                / _||||| -:- |||||- \
-//               |   | \\\  -  /// |   |
-//               | \_|  ''\---/''  |_/ |
-//               \  .-\__  '-'  ___/-. /
-//             ___'. .'  /--.--\  `. .'___
-//          ."" '<  `.___\_<|>_/___.' >' "".
-//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
-//         \  \ `-.   \_ __\ /__ _/   .-` /  /
-//     =====`-.____`.___ \_____/___.-`____.-'=====
-//                       `=---='
-//
-//
-//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-//
-//               佛祖保佑         永无BUG
-//
-
-
 var rawAdminEnv = Environment.GetEnvironmentVariable("CAMPUS_ADMIN_PASSWORD");
 if (rawAdminEnv != null && (string.IsNullOrWhiteSpace(rawAdminEnv) || rawAdminEnv.Length < 8)) {
     throw new InvalidOperationException("环境变量 CAMPUS_ADMIN_PASSWORD 不能为空且长度须至少为 8 位。");
 }
 
-// 1. Calibrate authoritative standard time via NTP immediately on startup before any DB timestamps are written
-await CampusClock.CalibrateAsync("startup");
+// 1. Standard time calibration runs asynchronously inside MidnightNtpCalibrationWorker so server startup never blocks
 
 var builder = WebApplication.CreateBuilder(args);
 var directory = Path.GetFullPath(Environment.GetEnvironmentVariable("CAMPUS_DATA") ?? "data");
@@ -197,7 +169,8 @@ app.MapGet("/api/time", () => {
         offsetMs = CampusClock.OffsetMilliseconds,
         source = CampusClock.Source,
         lastCalibratedAt = CampusClock.LastCalibratedAt,
-        lastTrigger = CampusClock.LastTrigger
+        lastTrigger = CampusClock.LastTrigger,
+        warning = CampusClock.LastWarning
     });
 });
 
@@ -288,19 +261,24 @@ app.MapPost("/api/password", async (PasswordChange f, HttpContext c) => {
     Store.Check(newPwd != oldPwd, "新密码不能与原密码相同");
 
     var current = db.Read(s => s.FindUser(userName));
-    Store.Check(current != null, "账号不存在");
+    Store.Check(current != null && current.Role != "disabled", "账号不存在或已停用");
     Store.Check(current!.Verify(oldPwd), "原密码不正确");
 
-    var rehashed = Account.Create(
-        current.Name, newPwd, current.Role, current.RealName,
-        current.Code, current.ClassId, current.Phone,
-        sessionVersion: current.SessionVersion + 1, mustChangePassword: 0);
+    var (newSalt, newHash) = Account.ComputePasswordHash(newPwd);
 
     Account? updated = null;
     db.Change(s => {
         var i = s.Users.FindIndex(u => string.Equals(u.Name, current.Name, StringComparison.OrdinalIgnoreCase));
         Store.Check(i >= 0, "账号不存在");
-        updated = rehashed with { SessionVersion = s.Users[i].SessionVersion + 1 };
+        var latest = s.Users[i];
+        Store.Check(latest.Role != "disabled", "账号已被管理员停用，无法修改密码");
+        Store.Check(latest.Verify(oldPwd), "原密码校验已失效，请重新确认");
+        updated = latest with {
+            Salt = newSalt,
+            Hash = newHash,
+            MustChangePassword = 0,
+            SessionVersion = latest.SessionVersion + 1
+        };
         s.Users[i] = updated;
     });
 
@@ -428,7 +406,8 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
             offsetMs = CampusClock.OffsetMilliseconds,
             source = CampusClock.Source,
             lastCalibratedAt = CampusClock.LastCalibratedAt,
-            lastTrigger = CampusClock.LastTrigger
+            lastTrigger = CampusClock.LastTrigger,
+            warning = CampusClock.LastWarning
         },
         semester = new {
             name = s.SemesterName,
@@ -641,12 +620,34 @@ app.MapPost("/api/notification/read", (NotificationReadInput f, HttpContext c) =
 var management = app.MapGroup("/api/admin").RequireAuthorization(p => p.RequireRole("admin"));
 
 management.MapPost("/time/calibrate", async () => {
-    await CampusClock.CalibrateAsync("manual-admin");
+    var result = await CampusClock.CalibrateAsync("manual-admin");
+    if (result.Busy) {
+        return Results.Json(new {
+            error = result.Message,
+            busy = true,
+            source = result.Source,
+            offsetMs = result.OffsetMs,
+            lastCalibratedAt = CampusClock.LastCalibratedAt,
+            warning = CampusClock.LastWarning
+        }, statusCode: 409);
+    }
+    if (!result.Success) {
+        return Results.Json(new {
+            error = result.Message,
+            campusNow = CampusClock.Now.ToString("O", CultureInfo.InvariantCulture),
+            offsetMs = result.OffsetMs,
+            source = result.Source,
+            lastCalibratedAt = CampusClock.LastCalibratedAt,
+            warning = CampusClock.LastWarning
+        }, statusCode: 503);
+    }
     return Results.Ok(new {
+        ok = true,
         campusNow = CampusClock.Now.ToString("O", CultureInfo.InvariantCulture),
-        offsetMs = CampusClock.OffsetMilliseconds,
-        source = CampusClock.Source,
-        lastCalibratedAt = CampusClock.LastCalibratedAt
+        offsetMs = result.OffsetMs,
+        source = result.Source,
+        lastCalibratedAt = CampusClock.LastCalibratedAt,
+        warning = ""
     });
 });
 
@@ -834,7 +835,40 @@ management.MapPost("/role", (RoleChange f) => db.Change(s => {
     Store.Check(
         f.Role == "admin" || s.Users.Any(u => u.Role == "admin" && !string.Equals(u.Name, f.Name, StringComparison.OrdinalIgnoreCase)),
         "系统至少需保留一名管理员");
-    s.Users[i] = s.Users[i] with { Role = f.Role, SessionVersion = s.Users[i].SessionVersion + 1 };
+
+    var cur = s.Users[i];
+    var taughtCourses = s.Courses
+        .Where(c => string.Equals(c.TeacherId, cur.Name, StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    if (cur.Role == "teacher" && f.Role is "student" or "admin") {
+        Store.Check(
+            taughtCourses.Count == 0,
+            $"无法变更角色：教师「{cur.RealName}({cur.Name})」名下仍有 {taughtCourses.Count} 门课程，请先改派任课教师或调整课表");
+    }
+
+    string nextClassId;
+    if (f.Role == "student") {
+        var requestedCid = string.IsNullOrWhiteSpace(f.ClassId) ? cur.ClassId : f.ClassId.Trim();
+        var resolvedClass = s.ResolveClass(requestedCid);
+        Store.Check(resolvedClass != null, "变更为学生角色时必须绑定有效的所属班级");
+        nextClassId = resolvedClass!.Id;
+    } else {
+        // Clear any residual ClassId whenever account is not a student
+        nextClassId = "";
+    }
+
+    s.Users[i] = cur with {
+        Role = f.Role,
+        ClassId = nextClassId,
+        SessionVersion = cur.SessionVersion + 1
+    };
+
+    if (f.Role == "disabled" && taughtCourses.Count > 0) {
+        var report = $"教师「{cur.RealName}({cur.Name})」已被停用，其名下仍有 {taughtCourses.Count} 门课程待人工改派（系统不会自动改派）。";
+        Console.WriteLine($"[角色变更告警] {report}");
+        s.TryNotifyRole("admin", "system", "停用教师存在待改派课程", report, "timetable", cur.Name);
+    }
 }));
 
 management.MapPost("/class", (ClassInput c) => db.Change(s => {
@@ -1075,7 +1109,7 @@ app.Run();
 // --- Domain Records ---
 record IdInput(Guid Id);
 record KeyInput(string Id);
-record RoleChange(string Name, string Role);
+record RoleChange(string Name, string Role, string? ClassId = null);
 record AdminCreateUserInput(string Name, string Password, string Role, string RealName, string Code, string? ClassId, string? Phone);
 record BatchUserRow(string? Name, string? RealName, string? Role, string? Code, string? ClassId, string? Phone, string? Password = null);
 record BatchUsersInput(BatchUserRow[]? Users);
@@ -1112,16 +1146,16 @@ record MetaItem(string Key, string Value);
 record Account(string Name, string Role, string RealName, string Code, string ClassId, string Phone, string Salt, string Hash, int SessionVersion, int MustChangePassword) {
     public static readonly Account Dummy = Create("__dummy__", "DummyPass_AntiEnum_99!", "student", "占位", "D000", "");
 
+    public static (string Salt, string Hash) ComputePasswordHash(string password) {
+        var salt = RandomNumberGenerator.GetBytes(16);
+        return (Convert.ToBase64String(salt), Convert.ToBase64String(Derive(password, salt)));
+    }
+
     public static Account Create(
         string n, string p, string r, string rn, string code, string cid,
         string phone = "", int sessionVersion = 1, int mustChangePassword = 0) {
-        var salt = RandomNumberGenerator.GetBytes(16);
-        return new(
-            n, r, rn, code, cid, phone,
-            Convert.ToBase64String(salt),
-            Convert.ToBase64String(Derive(p, salt)),
-            sessionVersion,
-            mustChangePassword);
+        var (salt, hash) = ComputePasswordHash(p);
+        return new(n, r, rn, code, cid, phone, salt, hash, sessionVersion, mustChangePassword);
     }
 
     static byte[] Derive(string p, byte[] salt) =>
@@ -1137,8 +1171,11 @@ record Account(string Name, string Role, string RealName, string Code, string Cl
 /// Standalone Backend RFC 5905 NTPv4 Standard Time Service:
 /// Calibrates on project startup and automatically at 00:00:00 midnight every day,
 /// providing authoritative NTP-calibrated timestamps for all database records and week calculations.
+readonly record struct NtpCalibrationResult(bool Success, bool Busy, string Source, long OffsetMs, string Message);
+
 static class CampusClock {
     const ulong NtpToUnixEpochSeconds = 2_208_988_800UL;
+    const double MaxTrustedOffsetMinutes = 5.0;
     static readonly string[] NtpServers = [
         "ntp.ntsc.ac.cn",
         "ntp.aliyun.com",
@@ -1155,6 +1192,7 @@ static class CampusClock {
     static volatile string source = "SystemUTC(Pending)";
     static volatile string lastCalibratedAt = "";
     static volatile string lastTrigger = "init";
+    static volatile string lastWarning = "";
     static readonly SemaphoreSlim syncLock = new(1, 1);
 
     public static readonly TimeSpan ZoneOffset = TimeSpan.FromHours(8);
@@ -1166,25 +1204,31 @@ static class CampusClock {
     public static string Source => source;
     public static string LastCalibratedAt => lastCalibratedAt;
     public static string LastTrigger => lastTrigger;
+    public static string LastWarning => lastWarning;
 
-    public static async Task CalibrateAsync(string trigger, CancellationToken ct = default) {
-        if (!await syncLock.WaitAsync(TimeSpan.FromSeconds(5), ct)) return;
+    public static async Task<NtpCalibrationResult> CalibrateAsync(string trigger, CancellationToken ct = default) {
+        if (!await syncLock.WaitAsync(TimeSpan.FromMilliseconds(250), ct)) {
+            return new NtpCalibrationResult(false, true, Source, OffsetMilliseconds, "标准时间校准正在进行中，请稍后再试");
+        }
+        bool rejectedByOffset = false;
         try {
-            // 1. Primary: RFC 5905 UDP Port 123 NTPv4 Query with round-trip delay compensation
+            // 1. Primary: RFC 5905 UDP Port 123 NTPv4 Query with endpoint, originate-echo & ±5min threshold verification
             foreach (var host in NtpServers) {
                 if (ct.IsCancellationRequested) break;
-                var ntpResult = await TryQueryUdpNtpAsync(host, ct);
+                var (ntpResult, offsetRejected) = await TryQueryUdpNtpAsync(host, ct);
+                if (offsetRejected) rejectedByOffset = true;
                 if (ntpResult.HasValue) {
                     Interlocked.Exchange(ref offsetTicks, ntpResult.Value.Offset.Ticks);
                     source = $"NTP({host})";
                     lastTrigger = trigger;
+                    lastWarning = "";
                     lastCalibratedAt = Now.ToString("O", CultureInfo.InvariantCulture);
                     Console.WriteLine($"[NTP授时] ({trigger}) 校准成功：{source}，时钟偏移 {OffsetMilliseconds}ms，标准时间 {Now:yyyy-MM-dd HH:mm:ss}");
-                    return;
+                    return new NtpCalibrationResult(true, false, source, OffsetMilliseconds, "校准成功");
                 }
             }
 
-            // 2. Secondary fallback (when campus firewall blocks UDP 123): HTTPS Date header with RTT compensation
+            // 2. Secondary fallback (when campus firewall blocks UDP 123): HTTPS Date header with RTT compensation & ±5min threshold
             using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(1800) };
             foreach (var url in HttpDateFallbacks) {
                 if (ct.IsCancellationRequested) break;
@@ -1197,74 +1241,119 @@ static class CampusClock {
                         var remoteUtc = resp.Headers.Date.Value.ToUniversalTime();
                         var midLocal = t0 + TimeSpan.FromTicks((t1 - t0).Ticks / 2);
                         var delta = remoteUtc - midLocal;
-                        if (Math.Abs(delta.TotalDays) < 3650) {
+                        if (Math.Abs(delta.TotalMinutes) <= MaxTrustedOffsetMinutes) {
                             Interlocked.Exchange(ref offsetTicks, delta.Ticks);
                             source = $"HTTPS-Date({new Uri(url).Host})";
                             lastTrigger = trigger;
+                            lastWarning = "";
                             lastCalibratedAt = Now.ToString("O", CultureInfo.InvariantCulture);
                             Console.WriteLine($"[NTP授时] ({trigger}) UDP 123 受限，已通过 HTTPS 授时校准：{source}，偏移 {OffsetMilliseconds}ms");
-                            return;
+                            return new NtpCalibrationResult(true, false, source, OffsetMilliseconds, "HTTPS 授时校准成功");
                         }
+                        rejectedByOffset = true;
+                        Console.Error.WriteLine($"[NTP授时安全拦截] ({trigger}) 拒绝异常 HTTPS 授时源 {url}，偏移 {delta.TotalMinutes:F1} 分钟超过 ±{MaxTrustedOffsetMinutes} 分钟阈值");
                     }
                 } catch { }
             }
 
-            // 3. Offline local system clock fallback (preserves previous offset if already calibrated)
+            // 3. Offline / rejected fallback (never report success on failure)
             if (string.IsNullOrEmpty(lastCalibratedAt)) {
                 source = "SystemClock(OfflineFallback)";
-                lastTrigger = trigger;
                 lastCalibratedAt = Now.ToString("O", CultureInfo.InvariantCulture);
             }
-            Console.WriteLine($"[NTP授时] ({trigger}) 外网授时不可达，保持本地基准时钟：{Now:yyyy-MM-dd HH:mm:ss}");
+            lastTrigger = trigger;
+            lastWarning = rejectedByOffset
+                ? "检测到异常授时应答（偏移超过 5 分钟阈值）已拒绝，已回退本地基准时钟"
+                : "外网授时源不可达，已回退本地基准时钟";
+            Console.WriteLine($"[NTP授时] ({trigger}) {lastWarning}：{Now:yyyy-MM-dd HH:mm:ss}");
+            return new NtpCalibrationResult(false, false, source, OffsetMilliseconds, lastWarning);
         } finally {
             syncLock.Release();
         }
     }
 
-    static async Task<(DateTimeOffset NetworkUtc, TimeSpan Offset)?> TryQueryUdpNtpAsync(string host, CancellationToken ct) {
+    static async Task<((DateTimeOffset NetworkUtc, TimeSpan Offset)? Result, bool OffsetRejected)> TryQueryUdpNtpAsync(string host, CancellationToken ct) {
+        bool offsetRejected = false;
         try {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromMilliseconds(1600));
             var addresses = await Dns.GetHostAddressesAsync(host, cts.Token);
             var ip = addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
                 ?? addresses.FirstOrDefault();
-            if (ip == null) return null;
+            if (ip == null) return (null, false);
 
+            var targetEndPoint = new IPEndPoint(ip, 123);
             using var udp = new UdpClient(ip.AddressFamily);
             var req = new byte[48];
             req[0] = 0x23; // LI = 0, VN = 4 (NTPv4), Mode = 3 (Client)
 
             var t1 = DateTimeOffset.UtcNow;
-            WriteNtpTimestamp(req.AsSpan(40, 8), t1);
+            WriteNtpTimestamp(req.AsSpan(40, 8), t1, randomizeLowBits: true);
+            var expectedOriginate = req.AsSpan(40, 8).ToArray();
 
-            await udp.SendAsync(req, new IPEndPoint(ip, 123), cts.Token);
-            var recv = await udp.ReceiveAsync(cts.Token);
-            var t4 = DateTimeOffset.UtcNow;
+            await udp.SendAsync(req, targetEndPoint, cts.Token);
 
-            var buf = recv.Buffer;
-            if (buf.Length < 48) return null;
-            byte stratum = buf[1];
-            byte mode = (byte)(buf[0] & 0x07);
-            if (stratum == 0 || stratum >= 16 || (mode != 4 && mode != 5)) return null;
+            // Loop until matching authoritative reply arrives or timeout expires, discarding spoofed/unrelated packets
+            while (!cts.IsCancellationRequested) {
+                var recv = await udp.ReceiveAsync(cts.Token);
+                var t4 = DateTimeOffset.UtcNow;
 
-            var t2 = ReadNtpTimestamp(buf.AsSpan(32, 8));
-            var t3 = ReadNtpTimestamp(buf.AsSpan(40, 8));
-            if (t3 == null || t2 == null) return null;
-            if (t3.Value.Year is < 2024 or > 2100) return null;
+                // 1. Strict source endpoint verification (exact IP & UDP port 123)
+                if (!recv.RemoteEndPoint.Address.Equals(ip) || recv.RemoteEndPoint.Port != 123) {
+                    Console.Error.WriteLine($"[NTP授时安全拦截] 丢弃非预期来源 UDP 包：{recv.RemoteEndPoint}（期望 {targetEndPoint}）");
+                    continue;
+                }
 
-            // RFC 5905 clock offset: ((t2 - t1) + (t3 - t4)) / 2
-            long offsetTicksCalc = ((t2.Value - t1).Ticks + (t3.Value - t4).Ticks) / 2;
-            var offset = TimeSpan.FromTicks(offsetTicksCalc);
-            return (DateTimeOffset.UtcNow.Add(offset), offset);
+                var buf = recv.Buffer;
+                if (buf.Length < 48) continue;
+
+                // 2. Strict RFC 5905 Originate Timestamp (bytes 24..32) echo verification
+                if (!buf.AsSpan(24, 8).SequenceEqual(expectedOriginate)) {
+                    Console.Error.WriteLine($"[NTP授时安全拦截] 丢弃 Originate 回显不匹配的应答包（{host}）");
+                    continue;
+                }
+
+                byte li = (byte)(buf[0] >> 6);
+                byte stratum = buf[1];
+                byte mode = (byte)(buf[0] & 0x07);
+                if (li == 3 || stratum == 0 || stratum >= 16 || (mode != 4 && mode != 5)) return (null, offsetRejected);
+
+                var t2 = ReadNtpTimestamp(buf.AsSpan(32, 8));
+                var t3 = ReadNtpTimestamp(buf.AsSpan(40, 8));
+                if (t3 == null || t2 == null) return (null, offsetRejected);
+                if (t3.Value.Year is < 2024 or > 2100) return (null, offsetRejected);
+
+                var rtt = (t4 - t1) - (t3.Value - t2.Value);
+                if (rtt < TimeSpan.FromMilliseconds(-500) || rtt > TimeSpan.FromSeconds(5)) return (null, offsetRejected);
+
+                // RFC 5905 clock offset: ((t2 - t1) + (t3 - t4)) / 2
+                long offsetTicksCalc = ((t2.Value - t1).Ticks + (t3.Value - t4).Ticks) / 2;
+                var offset = TimeSpan.FromTicks(offsetTicksCalc);
+
+                // 3. Reject unreasonable clock jumps (> ±5 minutes) to prevent clock-skew attacks
+                if (Math.Abs(offset.TotalMinutes) > MaxTrustedOffsetMinutes) {
+                    offsetRejected = true;
+                    Console.Error.WriteLine($"[NTP授时安全拦截] 拒绝 {host} 异常偏移 {offset.TotalMinutes:F2} 分钟（阈值 ±{MaxTrustedOffsetMinutes} 分钟）");
+                    return (null, true);
+                }
+
+                return ((DateTimeOffset.UtcNow.Add(offset), offset), false);
+            }
+            return (null, offsetRejected);
         } catch {
-            return null;
+            return (null, offsetRejected);
         }
     }
 
-    static void WriteNtpTimestamp(Span<byte> dest, DateTimeOffset utc) {
+    static void WriteNtpTimestamp(Span<byte> dest, DateTimeOffset utc, bool randomizeLowBits = false) {
         long unixMs = utc.ToUnixTimeMilliseconds();
         ulong ntpSec = (ulong)(unixMs / 1000) + NtpToUnixEpochSeconds;
         ulong frac = (ulong)((unixMs % 1000) * 0x1_0000_0000L / 1000L);
+        if (randomizeLowBits) {
+            // Embed 16-bit cryptographic nonce in sub-millisecond low fraction bits (< 0.016ms impact) for anti-spoofing
+            uint nonce = (uint)RandomNumberGenerator.GetInt32(0, 65536);
+            frac = (frac & 0xFFFF_0000UL) | nonce;
+        }
         BinaryPrimitives.WriteUInt32BigEndian(dest[..4], (uint)ntpSec);
         BinaryPrimitives.WriteUInt32BigEndian(dest[4..8], (uint)frac);
     }
@@ -1296,9 +1385,18 @@ static class CampusClock {
     }
 }
 
-/// Schedules automatic backend NTP standard time calibration every day at 00:00:00 (Campus Midnight UTC+8).
+/// Runs asynchronous startup NTP calibration (non-blocking) and daily 00:00:00 (UTC+8) re-calibration.
 sealed class MidnightNtpCalibrationWorker : BackgroundService {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
+        await Task.Yield();
+        try {
+            await CampusClock.CalibrateAsync("startup", stoppingToken);
+        } catch (OperationCanceledException) {
+            return;
+        } catch (Exception ex) {
+            Console.Error.WriteLine($"[NTP启动异步校准异常] {ex.Message}");
+        }
+
         while (!stoppingToken.IsCancellationRequested) {
             var now = CampusClock.Now;
             var nextMidnight = new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, CampusClock.ZoneOffset).AddDays(1);
@@ -1930,7 +2028,10 @@ class Store : IDisposable {
 
     public Store(string dir, IConfiguration config) {
 #if DB_MYSQL
-        var connStr = Environment.GetEnvironmentVariable("CAMPUS_MYSQL_CONNECTION") ?? config.GetConnectionString("MySql") ?? "";
+        var connStr = (Environment.GetEnvironmentVariable("CAMPUS_MYSQL_CONNECTION") ?? "").Trim();
+        if (string.IsNullOrEmpty(connStr)) {
+            throw new InvalidOperationException("MySQL 模式必须通过环境变量 CAMPUS_MYSQL_CONNECTION 注入连接串，禁止在配置文件中硬编码回退。");
+        }
         Console.WriteLine("[数据库] 编译期后端：MySQL");
         db = new MySqlDatabase(connStr);
 #else
@@ -2149,83 +2250,88 @@ class Store : IDisposable {
             changed = true;
         }
 
-        // Upgrade courses missing valid week range or odd/even diversity on untouched seed courses
-        bool allDefaultWeeks = state.Courses.Count == 630 && state.Courses.All(c => c.StartWeek == 1 && c.EndWeek == 18 && c.WeekType == 0);
+        // Repair only genuinely malformed week bounds (never rewrite valid courses heuristically by course count)
+        int maxWeeks = state.TotalWeeks;
         for (int i = 0; i < state.Courses.Count; i++) {
             var c = state.Courses[i];
-            if (c.StartWeek < 1 || c.EndWeek < c.StartWeek) {
-                state.Courses[i] = c with { StartWeek = 1, EndWeek = 18, WeekType = 0 };
+            int sw = c.StartWeek < 1 ? 1 : c.StartWeek;
+            int ew = c.EndWeek < sw ? Math.Max(sw, Math.Min(18, maxWeeks)) : c.EndWeek;
+            int wt = c.WeekType is >= 0 and <= 2 ? c.WeekType : 0;
+            if (sw != c.StartWeek || ew != c.EndWeek || wt != c.WeekType) {
+                Console.Error.WriteLine($"[启动巡检修复] 课程 {c.Id}({c.Name}) 周次参数非法 ({c.StartWeek}-{c.EndWeek}, type={c.WeekType})，已修正为 ({sw}-{ew}, type={wt})");
+                state.Courses[i] = c with { StartWeek = sw, EndWeek = ew, WeekType = wt };
                 changed = true;
-            } else if (allDefaultWeeks) {
-                var (sw, ew, wt) = SeedWeekPattern(i);
-                if (sw != 1 || ew != 18 || wt != 0) {
-                    state.Courses[i] = c with { StartWeek = sw, EndWeek = ew, WeekType = wt };
+            }
+        }
+
+        // Non-destructive course integrity & week-aware (WeeksOverlap) audit: NEVER silently reassign teacher or class!
+        var activeTeachers = state.Users.Where(u => u.Role == "teacher").ToList();
+        var allUsersByName = state.Users.ToDictionary(u => u.Name, StringComparer.OrdinalIgnoreCase);
+        var classById = state.Classes.ToDictionary(cl => cl.Id, StringComparer.OrdinalIgnoreCase);
+        var roomIds = state.Rooms.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var diagnostics = new List<string>();
+        var seenCourses = new List<Course>();
+
+        for (int i = 0; i < state.Courses.Count; i++) {
+            var c = state.Courses[i];
+
+            if (!roomIds.Contains(c.Room)) {
+                diagnostics.Add($"课程 {c.Id}({c.Name}) 引用了不存在的教室 {c.Room}");
+            }
+
+            if (string.IsNullOrWhiteSpace(c.ClassId) || !classById.TryGetValue(c.ClassId, out var cls)) {
+                diagnostics.Add($"课程 {c.Id}({c.Name}) 引用了无效班级「{c.ClassId}」");
+            } else if (c.ClassId != cls.Id) {
+                c = c with { ClassId = cls.Id };
+                state.Courses[i] = c;
+                changed = true;
+            }
+
+            if (string.IsNullOrWhiteSpace(c.TeacherId)) {
+                diagnostics.Add($"课程 {c.Id}({c.Name}) 缺少任课教师账号 ID");
+            } else if (!allUsersByName.TryGetValue(c.TeacherId, out var teaUser)) {
+                diagnostics.Add($"课程 {c.Id}({c.Name}) 引用的任课教师账号「{c.TeacherId}」不存在");
+            } else if (teaUser.Role != "teacher") {
+                diagnostics.Add($"课程 {c.Id}({c.Name}) 的任课教师「{teaUser.RealName}({teaUser.Name})」当前角色为 {teaUser.Role}（已停用或非教师），需人工改派");
+            } else {
+                var display = string.IsNullOrWhiteSpace(teaUser.RealName) ? teaUser.Name : teaUser.RealName;
+                if (c.TeacherId != teaUser.Name || c.Teacher != display) {
+                    c = c with { TeacherId = teaUser.Name, Teacher = display };
+                    state.Courses[i] = c;
                     changed = true;
                 }
             }
-        }
 
-        var teacherUsers = state.Users.Where(u => u.Role == "teacher").ToList();
-        var classList = state.Classes.ToList();
-        bool needsCourseRepair = state.Courses.Any(c =>
-            string.IsNullOrWhiteSpace(c.ClassId)
-            || !state.Classes.Any(cl => string.Equals(cl.Id, c.ClassId, StringComparison.OrdinalIgnoreCase))
-            || string.IsNullOrWhiteSpace(c.TeacherId)
-            || !teacherUsers.Any(t => string.Equals(t.Name, c.TeacherId, StringComparison.OrdinalIgnoreCase)));
-
-        if (needsCourseRepair && teacherUsers.Count > 0 && classList.Count > 0) {
-            var usedClassSlots = new List<(string ClassId, int Day, int Start, int End)>();
-            var usedTeacherSlots = new List<(string TeacherId, int Day, int Start, int End)>();
-            var needsAssignIndices = new List<int>();
-
-            for (int i = 0; i < state.Courses.Count; i++) {
-                var c = state.Courses[i];
-                var cls = classList.FirstOrDefault(cl => string.Equals(cl.Id, c.ClassId, StringComparison.OrdinalIgnoreCase));
-                var tea = !string.IsNullOrWhiteSpace(c.TeacherId)
-                    ? teacherUsers.FirstOrDefault(t => string.Equals(t.Name, c.TeacherId, StringComparison.OrdinalIgnoreCase))
-                    : teacherUsers.FirstOrDefault(t => string.Equals(t.RealName, c.Teacher, StringComparison.OrdinalIgnoreCase));
-
-                bool classFree = cls != null && !usedClassSlots.Any(u =>
-                    string.Equals(u.ClassId, cls.Id, StringComparison.OrdinalIgnoreCase) && u.Day == c.Day && u.Start < c.End && u.End > c.Start);
-                bool teacherFree = tea != null && !usedTeacherSlots.Any(u =>
-                    string.Equals(u.TeacherId, tea.Name, StringComparison.OrdinalIgnoreCase) && u.Day == c.Day && u.Start < c.End && u.End > c.Start);
-
-                if (classFree && teacherFree) {
-                    usedClassSlots.Add((cls!.Id, c.Day, c.Start, c.End));
-                    usedTeacherSlots.Add((tea!.Name, c.Day, c.Start, c.End));
-                    var display = string.IsNullOrWhiteSpace(tea.RealName) ? tea.Name : tea.RealName;
-                    if (c.TeacherId != tea.Name || c.ClassId != cls.Id || c.Teacher != display) {
-                        state.Courses[i] = c with { ClassId = cls.Id, TeacherId = tea.Name, Teacher = display };
-                        changed = true;
-                    }
-                } else {
-                    needsAssignIndices.Add(i);
+            // Week-aware overlap check (respects StartWeek, EndWeek and odd/even WeekType)
+            foreach (var prev in seenCourses) {
+                if (prev.Day != c.Day || prev.Start >= c.End || prev.End <= c.Start) continue;
+                if (!State.WeeksOverlap(prev.StartWeek, prev.EndWeek, prev.WeekType, c.StartWeek, c.EndWeek, c.WeekType)) continue;
+                if (string.Equals(prev.Room, c.Room, StringComparison.OrdinalIgnoreCase)) {
+                    diagnostics.Add($"教室时段冲突：{c.Id}({c.Name}) 与 {prev.Id}({prev.Name}) 在 {c.Room} 周次重叠");
+                }
+                if (!string.IsNullOrWhiteSpace(c.ClassId) && string.Equals(prev.ClassId, c.ClassId, StringComparison.OrdinalIgnoreCase)) {
+                    diagnostics.Add($"班级时段冲突：{c.Id}({c.Name}) 与 {prev.Id}({prev.Name}) 班级 {c.ClassId} 周次重叠");
+                }
+                if (!string.IsNullOrWhiteSpace(c.TeacherId) && string.Equals(prev.TeacherId, c.TeacherId, StringComparison.OrdinalIgnoreCase)) {
+                    diagnostics.Add($"教师时段冲突：{c.Id}({c.Name}) 与 {prev.Id}({prev.Name}) 教师 {c.TeacherId} 周次重叠");
                 }
             }
-
-            foreach (var idx in needsAssignIndices) {
-                var c = state.Courses[idx];
-                var chosenClass = classList
-                    .Skip((idx + c.Day * 3) % classList.Count)
-                    .Concat(classList)
-                    .FirstOrDefault(cl => !usedClassSlots.Any(u =>
-                        string.Equals(u.ClassId, cl.Id, StringComparison.OrdinalIgnoreCase) && u.Day == c.Day && u.Start < c.End && u.End > c.Start))
-                    ?? classList[idx % classList.Count];
-
-                var chosenTeacher = teacherUsers
-                    .Skip((idx + c.Day * 5) % teacherUsers.Count)
-                    .Concat(teacherUsers)
-                    .FirstOrDefault(t => !usedTeacherSlots.Any(u =>
-                        string.Equals(u.TeacherId, t.Name, StringComparison.OrdinalIgnoreCase) && u.Day == c.Day && u.Start < c.End && u.End > c.Start))
-                    ?? teacherUsers[idx % teacherUsers.Count];
-
-                usedClassSlots.Add((chosenClass.Id, c.Day, c.Start, c.End));
-                usedTeacherSlots.Add((chosenTeacher.Name, c.Day, c.Start, c.End));
-                var display = string.IsNullOrWhiteSpace(chosenTeacher.RealName) ? chosenTeacher.Name : chosenTeacher.RealName;
-                state.Courses[idx] = c with { ClassId = chosenClass.Id, TeacherId = chosenTeacher.Name, Teacher = display };
-                changed = true;
-            }
+            seenCourses.Add(c);
         }
+
+        if (diagnostics.Count > 0) {
+            foreach (var line in diagnostics.Take(30)) {
+                Console.Error.WriteLine($"[启动巡检告警] {line}");
+            }
+            var summary = $"启动课表完整性巡检发现 {diagnostics.Count} 项异常（系统未自动改派，请管理员人工核查）：" + string.Join("；", diagnostics.Take(5));
+            state.SetMeta("startup.courseDiagnostics", summary);
+            state.TryNotifyRole("admin", "system", $"启动课表巡检发现 {diagnostics.Count} 项异常", summary, "timetable");
+            changed = true;
+        } else if (state.Meta.Any(m => m.Key == "startup.courseDiagnostics")) {
+            state.Meta.RemoveAll(m => m.Key == "startup.courseDiagnostics");
+            changed = true;
+        }
+        _ = activeTeachers;
 
         if (state.Notifications.Count == 0) {
             foreach (var acc in new[] { "admin", "teacher01", "student01" }) {

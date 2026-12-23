@@ -4,7 +4,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show lerpDouble;
 
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show Clipboard, ClipboardData, LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
@@ -17,32 +18,6 @@ import 'time_sync.dart';
 
 part 'resources.dart';
 part 'workbench.dart';
-
-//
-//                       _oo0oo_
-//                      o8888888o
-//                      88" . "88
-//                      (| -_- |)
-//                      0\  =  /0
-//                    ___/`---'\___
-//                  .' \\|     |// '.
-//                 / \\|||  :  |||// \
-//                / _||||| -:- |||||- \
-//               |   | \\\  -  /// |   |
-//               | \_|  ''\---/''  |_/ |
-//               \  .-\__  '-'  ___/-. /
-//             ___'. .'  /--.--\  `. .'___
-//          ."" '<  `.___\_<|>_/___.' >' "".
-//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
-//         \  \ `-.   \_ __\ /__ _/   .-` /  /
-//     =====`-.____`.___ \_____/___.-`____.-'=====
-//                       `=---='
-//
-//
-//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-//
-//               佛祖保佑         永无BUG
-//
 
 void main() => runApp(const CampusApp());
 
@@ -69,9 +44,8 @@ class _CampusAppState extends State<CampusApp> {
       onPrimary: dark ? const Color(0xFF141416) : Colors.white,
       secondary: p.ink,
       surface: dark ? const Color(0xFF1C1C1E) : const Color(0xFFFFFFFF),
-      surfaceContainerHighest: dark
-          ? const Color(0xFF2C2C2E)
-          : const Color(0xFFE5E5EA),
+      surfaceContainerHighest:
+          dark ? const Color(0xFF2C2C2E) : const Color(0xFFE5E5EA),
     );
     return ThemeData(
       useMaterial3: true,
@@ -186,9 +160,8 @@ String safeStr(dynamic v) => v?.toString() ?? '';
 int safeInt(dynamic v, [int fallback = 0]) => v is int
     ? v
     : (v is num ? v.round() : (int.tryParse(v?.toString() ?? '') ?? fallback));
-double safeDouble(dynamic v, [double fallback = 0]) => v is num
-    ? v.toDouble()
-    : (double.tryParse(v?.toString() ?? '') ?? fallback);
+double safeDouble(dynamic v, [double fallback = 0]) =>
+    v is num ? v.toDouble() : (double.tryParse(v?.toString() ?? '') ?? fallback);
 
 String day(DateTime d) =>
     '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
@@ -266,7 +239,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       adminSelectedClassId = '',
       adminSelectedTeacherId = '',
       adminSelectedRoomId = '',
-      finderBuilding = '';
+      finderBuilding = '',
+      lastUserImportSummary = '',
+      lastCourseImportSummary = '',
+      lastClassRoomImportSummary = '';
+  List<RowData> lastUserImportRows = const [];
+  List<RowData> lastCourseImportRows = const [];
+  List<RowData> lastClassRoomImportRows = const [];
   int page = 0,
       _targetPage = 0,
       start = _initialSlotStart(),
@@ -558,6 +537,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           timeSync.absorbBackendFallback(
             cal['epochMs'],
             cal['source'] as String?,
+            cal['warning'] as String?,
           );
         }
         final needsForcedPwd =
@@ -707,8 +687,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             category: '教室',
             icon: Icons.meeting_room_rounded,
             title: '$bName · $rName',
-            subtitle:
-                '${safeInt(r['floor'])} 层 · ${safeInt(r['capacity'])} 座 · $kind · $equip',
+            subtitle: '${safeInt(r['floor'])} 层 · ${safeInt(r['capacity'])} 座 · $kind · $equip',
             badge: st,
             badgeColor: statusColor(st),
             onSelect: () {
@@ -739,9 +718,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           tid.toLowerCase().contains(q) ||
           tCode.toLowerCase().contains(q)) {
         final count = rows('courses')
-            .where(
-              (c) => safeStr(c['teacherId']).toLowerCase() == tid.toLowerCase(),
-            )
+            .where((c) => safeStr(c['teacherId']).toLowerCase() == tid.toLowerCase())
             .length;
         hits.add(
           _GlobalSearchHit(
@@ -757,9 +734,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 go(2);
               } else {
                 final firstCourse = rows('courses').firstWhere(
-                  (c) =>
-                      safeStr(c['teacherId']).toLowerCase() ==
-                      tid.toLowerCase(),
+                  (c) => safeStr(c['teacherId']).toLowerCase() == tid.toLowerCase(),
                   orElse: () => {},
                 );
                 if (firstCourse.isNotEmpty) {
@@ -801,10 +776,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 '星期${'一二三四五六日'[dIdx]} ${clock(safeInt(c['start']))}-${clock(safeInt(c['end']))} · ${roomName(rmId)} · $clsLabel',
             onSelect: () {
               collapseGlobalSearch();
-              final rm = rooms.firstWhere(
-                (r) => r['id'] == rmId,
-                orElse: () => {},
-              );
+              final rm = rooms.firstWhere((r) => r['id'] == rmId, orElse: () => {});
               if (rm.isNotEmpty) {
                 choose(safeStr(rm['building']), locate: true);
                 schedule(rm);
@@ -1014,9 +986,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       return '维护中';
     }
     bool overlap(RowData x) =>
-        x['room'] == r['id'] &&
-        safeInt(x['start']) < e &&
-        safeInt(x['end']) > a;
+        x['room'] == r['id'] && safeInt(x['start']) < e && safeInt(x['end']) > a;
     if (rows('courses').any((x) => isCourseActiveOnDate(x, d) && overlap(x))) {
       return '上课';
     }
@@ -1053,9 +1023,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     final String occState;
     if (maint > 0 &&
         (maint == total ||
-            rows(
-              'maintenance',
-            ).any((m) => m['building'] == bid && safeStr(m['room']).isEmpty))) {
+            rows('maintenance').any(
+              (m) => m['building'] == bid && safeStr(m['room']).isEmpty,
+            ))) {
       occState = '维护中';
     } else if (inClass > 0) {
       occState = '上课';
@@ -1086,7 +1056,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   );
 
   bool get _canSystemPop =>
-      page == 0 && !searchExpanded && !settingsOpen && !profileOpen && !navOpen;
+      page == 0 &&
+      !searchExpanded &&
+      !settingsOpen &&
+      !profileOpen &&
+      !navOpen;
 
   void _handleSystemBack() {
     if (searchExpanded || globalSearchFocus.hasFocus) {
@@ -1118,7 +1092,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
     _wasNarrow = narrow;
 
-    final maxR = math.sqrt(size.width * size.width + size.height * size.height);
+    final maxR = math.sqrt(
+      size.width * size.width + size.height * size.height,
+    );
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () =>
@@ -1158,9 +1134,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     builder: (context, _) {
                       final raw = reveal.value;
                       final radiusT = Curves.easeOutCubic.transform(raw);
-                      final opacityT = Curves.easeOut.transform(
-                        (raw * 1.3).clamp(0.0, 1.0),
-                      );
+                      final opacityT =
+                          Curves.easeOut.transform((raw * 1.3).clamp(0.0, 1.0));
                       final pageAlpha = lerpDouble(
                         0.24,
                         0.90,
@@ -1237,9 +1212,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
     final showSearchResults =
         globalSearchQuery.trim().isNotEmpty &&
-        (narrow
-            ? searchExpanded
-            : (sidebarOpen && (searchFocused || globalSearchQuery.isNotEmpty)));
+        (narrow ? searchExpanded : (sidebarOpen && (searchFocused || globalSearchQuery.isNotEmpty)));
     final searchHits = showSearchResults
         ? buildGlobalSearchHits(globalSearchQuery)
         : const <_GlobalSearchHit>[];
@@ -1465,7 +1438,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
                 child: PointerInterceptor(
                   child: wrapUiPauseRegion(
-                    Glass(radius: 34, portraitFourTabDock()),
+                    Glass(
+                      radius: 34,
+                      portraitFourTabDock(),
+                    ),
                   ),
                 ),
               ),
@@ -1480,7 +1456,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             left: 16,
             bottom: 16,
             width: navW,
-            child: PointerInterceptor(child: wrapUiPauseRegion(navDock())),
+            child: PointerInterceptor(
+              child: wrapUiPauseRegion(navDock()),
+            ),
           ),
       ],
     );
@@ -1568,9 +1546,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         color: pal.inputFill,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: searchFocused
-              ? pal.accent.withValues(alpha: 0.55)
-              : pal.glassBorder,
+          color: searchFocused ? pal.accent.withValues(alpha: 0.55) : pal.glassBorder,
           width: searchFocused ? 1.3 : 1.0,
         ),
       ),
@@ -1595,7 +1571,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 isDense: true,
                 filled: false,
                 hintText: '全局搜索 (⌘K)',
-                hintStyle: TextStyle(fontSize: 13.5, color: pal.muted),
+                hintStyle: TextStyle(
+                  fontSize: 13.5,
+                  color: pal.muted,
+                ),
                 contentPadding: EdgeInsets.zero,
                 border: InputBorder.none,
                 enabledBorder: InputBorder.none,
@@ -1626,7 +1605,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       radius: HigTokens.rPanel,
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: math.min(420, screenH * 0.56)),
+        constraints: BoxConstraints(
+          maxHeight: math.min(420, screenH * 0.56),
+        ),
         child: hits.isEmpty
             ? GlassEmptyState(
                 icon: Icons.manage_search_rounded,
@@ -1677,9 +1658,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                         return Material(
                           color: Colors.transparent,
                           child: InkWell(
-                            borderRadius: BorderRadius.circular(
-                              HigTokens.rControl,
-                            ),
+                            borderRadius: BorderRadius.circular(HigTokens.rControl),
                             onTap: h.onSelect,
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
@@ -1696,11 +1675,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                       borderRadius: BorderRadius.circular(11),
                                     ),
                                     alignment: Alignment.center,
-                                    child: Icon(
-                                      h.icon,
-                                      size: 19,
-                                      color: pal.ink,
-                                    ),
+                                    child: Icon(h.icon, size: 19, color: pal.ink),
                                   ),
                                   const SizedBox(width: 10),
                                   Expanded(
@@ -1711,11 +1686,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                         Row(
                                           children: [
                                             Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 6,
-                                                    vertical: 1.5,
-                                                  ),
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 6,
+                                                vertical: 1.5,
+                                              ),
                                               decoration: BoxDecoration(
                                                 color: pal.accentSoft,
                                                 borderRadius:
@@ -1819,11 +1793,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     IconButton(
                       tooltip: '全局搜索 (⌘K)',
                       onPressed: () => activateGlobalSearch(narrow: false),
-                      icon: Icon(
-                        Icons.search_rounded,
-                        size: 21,
-                        color: pal.ink,
-                      ),
+                      icon: Icon(Icons.search_rounded, size: 21, color: pal.ink),
                     ),
                     IconButton(
                       tooltip: widget.darkMode ? '切换亮色主题' : '切换暗色主题',
@@ -2631,7 +2601,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                 ],
                               ),
                             ),
-                            Icon(Icons.chevron_right_rounded, color: pal.muted),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              color: pal.muted,
+                            ),
                           ],
                         ),
                       ),
@@ -2649,11 +2622,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    label(
-                      '外观主题',
-                      size: HigTokens.subhead,
-                      weight: FontWeight.w700,
-                    ),
+                    label('外观主题', size: HigTokens.subhead, weight: FontWeight.w700),
                     const SizedBox(height: 8),
                     GlassSegmentedControl<bool>(
                       value: widget.darkMode,
@@ -2698,7 +2667,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             children: [
               Icon(Icons.alt_route_rounded, color: pal.accent, size: 22),
               const SizedBox(width: 8),
-              Expanded(child: label('校园导航', size: 18, weight: FontWeight.w700)),
+              Expanded(
+                child: label('校园导航', size: 18, weight: FontWeight.w700),
+              ),
               if (navigating)
                 Container(
                   padding: const EdgeInsets.symmetric(
@@ -2837,7 +2808,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
       decoration: BoxDecoration(
-        color: syncStale ? pal.warnColor.withValues(alpha: 0.15) : pal.cardFill,
+        color: syncStale
+            ? pal.warnColor.withValues(alpha: 0.15)
+            : pal.cardFill,
         borderRadius: BorderRadius.circular(HigTokens.rControl),
         border: Border.all(
           color: syncStale
@@ -3072,17 +3045,17 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                             color: pal.accentSoft,
                             borderRadius: BorderRadius.circular(13),
                           ),
-                          child: Icon(switch (safeStr(b['kind'])) {
-                            '餐饮' => Icons.restaurant_outlined,
-                            '生活' => Icons.bed_outlined,
-                            '运动' => Icons.sports_soccer,
-                            _ => Icons.apartment_rounded,
-                          }, color: pal.accent),
+                          child: Icon(
+                            switch (safeStr(b['kind'])) {
+                              '餐饮' => Icons.restaurant_outlined,
+                              '生活' => Icons.bed_outlined,
+                              '运动' => Icons.sports_soccer,
+                              _ => Icons.apartment_rounded,
+                            },
+                            color: pal.accent,
+                          ),
                         ),
-                        title: label(
-                          safeStr(b['name']),
-                          weight: FontWeight.w600,
-                        ),
+                        title: label(safeStr(b['name']), weight: FontWeight.w600),
                         subtitle: label(
                           '${safeStr(b['kind'])} · ${safeInt(b['floors'])} 层'
                           '${st.isNotEmpty ? ' · 当前$st（空闲 ${occ['freeRooms']}/${occ['totalRooms']} 间）' : ''}',
@@ -3265,9 +3238,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                             padding: const EdgeInsets.all(13),
                             decoration: BoxDecoration(
                               color: pal.inputFill,
-                              borderRadius: BorderRadius.circular(
-                                HigTokens.rCard,
-                              ),
+                              borderRadius:
+                                  BorderRadius.circular(HigTokens.rCard),
                               border: Border.all(color: pal.glassBorder),
                             ),
                             child: InkWell(
@@ -3472,7 +3444,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     ],
                   ),
             actions: [
-              GlassButton(text: '关闭', onPressed: () => Navigator.of(c).pop()),
+              GlassButton(
+                text: '关闭',
+                onPressed: () => Navigator.of(c).pop(),
+              ),
             ],
           );
         },

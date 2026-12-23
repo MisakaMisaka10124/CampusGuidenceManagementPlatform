@@ -50,8 +50,25 @@ class AndroidSceneWebView(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private fun isAllowedLoopbackUrl(rawUrl: String?): Boolean {
-        if (rawUrl.isNullOrEmpty()) return false
-        return rawUrl.startsWith("http://127.0.0.1:")
+        if (rawUrl.isNullOrBlank()) return false
+        if (rawUrl.contains('\\')) return false
+        return try {
+            val androidUri = android.net.Uri.parse(rawUrl)
+            val javaUri = java.net.URI(rawUrl)
+            val port = javaUri.port
+            androidUri.scheme == "http" &&
+                javaUri.scheme == "http" &&
+                androidUri.host == "127.0.0.1" &&
+                javaUri.host == "127.0.0.1" &&
+                androidUri.userInfo.isNullOrEmpty() &&
+                javaUri.rawUserInfo == null &&
+                port in 1..65535 &&
+                androidUri.port == port &&
+                javaUri.rawAuthority == "127.0.0.1:$port" &&
+                androidUri.encodedAuthority == "127.0.0.1:$port"
+        } catch (_: Exception) {
+            false
+        }
     }
 
     init {
