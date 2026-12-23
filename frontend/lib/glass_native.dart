@@ -10,7 +10,11 @@ import 'session_native.dart' show resolveCampusAppSupportDir;
 bool get useAppleNativeLiquidGlass => Platform.isIOS;
 
 bool _cachedDarkMode = false;
+String _cachedTemplatesJson = '';
 File? _resolvedThemeFile;
+File? _resolvedTemplatesFile;
+
+bool get supportsBrowserFileUpload => false;
 
 Future<File?> _themeFileAsync() async {
   if (_resolvedThemeFile != null) return _resolvedThemeFile;
@@ -20,6 +24,16 @@ Future<File?> _themeFileAsync() async {
     '${dir.path}${Platform.pathSeparator}campus_atlas_dark_mode.flag',
   );
   return _resolvedThemeFile;
+}
+
+Future<File?> _templatesFileAsync() async {
+  if (_resolvedTemplatesFile != null) return _resolvedTemplatesFile;
+  final dir = await resolveCampusAppSupportDir();
+  if (dir == null) return null;
+  _resolvedTemplatesFile = File(
+    '${dir.path}${Platform.pathSeparator}campus_booking_templates.json',
+  );
+  return _resolvedTemplatesFile;
 }
 
 /// Initializes saved dark-mode preference from the app-private support directory
@@ -44,6 +58,45 @@ void saveDarkMode(bool dark) {
       await file.writeAsString(dark ? '1' : '0', flush: true);
     } catch (_) {}
   });
+}
+
+Future<String> initSavedBookingTemplates() async {
+  try {
+    final file = await _templatesFileAsync();
+    if (file != null && await file.exists()) {
+      _cachedTemplatesJson = await file.readAsString();
+    }
+  } catch (_) {}
+  return _cachedTemplatesJson;
+}
+
+String loadSavedBookingTemplates() => _cachedTemplatesJson;
+
+void saveBookingTemplates(String jsonStr) {
+  _cachedTemplatesJson = jsonStr;
+  _templatesFileAsync().then((file) async {
+    if (file == null) return;
+    try {
+      await file.writeAsString(jsonStr, flush: true);
+    } catch (_) {}
+  });
+}
+
+Future<String?> pickLocalTextFile({String accept = '.csv,.json,.txt'}) async =>
+    null;
+
+Future<String?> readLocalTextFileByPath(String path) async {
+  final clean = path.trim();
+  if (clean.isEmpty) return null;
+  final f = File(clean);
+  if (!await f.exists()) {
+    throw Exception('找不到指定文件：$clean');
+  }
+  final len = await f.length();
+  if (len > 4 * 1024 * 1024) {
+    throw Exception('文件超过 4MB 大小上限，请拆分后导入');
+  }
+  return f.readAsString();
 }
 
 class AppleNativeGlassLayer extends StatelessWidget {

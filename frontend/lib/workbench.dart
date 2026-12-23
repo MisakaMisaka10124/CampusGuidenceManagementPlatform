@@ -34,138 +34,147 @@ extension WorkbenchAndTimetable on _Campus {
 
   /// Renders the live NTP-calibrated standard clock & current teaching week status bar.
   Widget ntpStandardClockBanner({bool showAdminActions = false}) {
-    final now = campusNow;
-    final curWeek = currentAcademicWeek;
-    final rawWeek = rawAcademicWeek;
-    final parity = curWeek.isOdd ? '单周' : '双周';
-    final inExam = curWeek >= examStartWeek && curWeek <= totalSemesterWeeks;
-    final hh = now.hour.toString().padLeft(2, '0');
-    final mm = now.minute.toString().padLeft(2, '0');
-    final ss = now.second.toString().padLeft(2, '0');
-    final weekStatus = rawWeek < 1
-        ? '距开学还有 ${1 - rawWeek} 周'
-        : rawWeek > totalSemesterWeeks
-        ? '假期中（共 $totalSemesterWeeks 周）'
-        : '第 $curWeek 周（$parity${inExam ? ' · 考试周' : ''}）';
+    return ValueListenableBuilder<int>(
+      valueListenable: clockRevision,
+      builder: (context, _, _) {
+        final now = campusNow;
+        final curWeek = currentAcademicWeek;
+        final rawWeek = rawAcademicWeek;
+        final parity = curWeek.isOdd ? '单周' : '双周';
+        final inExam = curWeek >= examStartWeek && curWeek <= totalSemesterWeeks;
+        final hh = now.hour.toString().padLeft(2, '0');
+        final mm = now.minute.toString().padLeft(2, '0');
+        final ss = now.second.toString().padLeft(2, '0');
+        final weekStatus = rawWeek < 1
+            ? '距开学还有 ${1 - rawWeek} 周'
+            : rawWeek > totalSemesterWeeks
+            ? '假期中（共 $totalSemesterWeeks 周）'
+            : '第 $curWeek 周（$parity${inExam ? ' · 考试周' : ''}）';
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
-      decoration: BoxDecoration(
-        color: pal.cardFill,
-        borderRadius: BorderRadius.circular(HigTokens.rCard),
-        border: Border.all(color: pal.glassBorder),
-      ),
-      child: Wrap(
-        spacing: 12,
-        runSpacing: 8,
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
+        return Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+          decoration: BoxDecoration(
+            color: pal.cardFill,
+            borderRadius: BorderRadius.circular(HigTokens.rCard),
+            border: Border.all(color: pal.glassBorder),
+          ),
+          child: Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: pal.accentSoft,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                alignment: Alignment.center,
-                child: Icon(
-                  Icons.access_time_filled_rounded,
-                  size: 18,
-                  color: pal.ink,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Flexible(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    label(
-                      '${day(now)} $hh:$mm:$ss · $semesterName · $weekStatus',
-                      size: HigTokens.subhead,
-                      weight: FontWeight.w700,
-                      tabularFigures: true,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: pal.accentSoft,
+                      borderRadius: BorderRadius.circular(10),
                     ),
-                    label(
-                      '前端授时：${timeSync.source}（偏移 ${timeSync.offsetMs}ms · 每日 00:00 自动校准）',
-                      size: HigTokens.footnote,
-                      color: pal.muted,
-                      tabularFigures: true,
+                    alignment: Alignment.center,
+                    child: Icon(
+                      Icons.access_time_filled_rounded,
+                      size: 18,
+                      color: pal.ink,
                     ),
-                    if (timeSync.warning.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 3),
-                        child: label(
-                          '提示：${timeSync.warning}',
-                          size: HigTokens.footnote,
-                          color: pal.warnColor,
-                          weight: FontWeight.w600,
+                  ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        label(
+                          '${day(now)} $hh:$mm:$ss · $semesterName · $weekStatus',
+                          size: HigTokens.subhead,
+                          weight: FontWeight.w700,
+                          tabularFigures: true,
                         ),
-                      ),
-                  ],
-                ),
+                        label(
+                          '前端授时：${timeSync.source}（偏移 ${timeSync.offsetMs}ms · 每日 00:00 自动校准）',
+                          size: HigTokens.footnote,
+                          color: pal.muted,
+                          tabularFigures: true,
+                        ),
+                        if (timeSync.warning.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: label(
+                              '提示：${timeSync.warning}',
+                              size: HigTokens.footnote,
+                              color: pal.warnColor,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              GlassButton(
-                compact: true,
-                icon: Icons.sync_rounded,
-                text: timeSync.isCalibrating ? '校准中…' : '校准标准时间',
-                onPressed: timeSync.isCalibrating
-                    ? null
-                    : () async {
-                        final clientOk = await timeSync.calibrateNow(
-                          timeEndpoint: api.endpoint('time'),
-                          client: api.client,
-                          trigger: 'manual-ui',
-                        );
-                        String? backendErr;
-                        if (admin) {
-                          try {
-                            await api.send('admin/time/calibrate', {});
-                            await refresh();
-                          } catch (e) {
-                            backendErr = e.toString().replaceFirst(
-                              'Exception: ',
-                              '',
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  GlassButton(
+                    compact: true,
+                    icon: Icons.sync_rounded,
+                    text: timeSync.isCalibrating ? '校准中…' : '校准标准时间',
+                    onPressed: timeSync.isCalibrating
+                        ? null
+                        : () async {
+                            final clientOk = await timeSync.calibrateNow(
+                              timeEndpoint: api.endpoint('time'),
+                              client: api.client,
+                              trigger: 'manual-ui',
                             );
-                          }
-                        }
-                        if (backendErr != null) {
-                          message('后端校准未成功：$backendErr');
-                        } else if (!clientOk) {
-                          message(
-                            timeSync.warning.isNotEmpty
-                                ? timeSync.warning
-                                : '网络授时不可达，已回退本地时钟',
-                          );
-                        } else if (timeSync.warning.isNotEmpty) {
-                          message('已回退同步：${timeSync.warning}');
-                        } else {
-                          message('已重新同步标准时间（${timeSync.source}）');
-                        }
-                      },
+                            clockRevision.value++;
+                            String? backendErr;
+                            bool refreshOk = true;
+                            if (admin) {
+                              try {
+                                await api.send('admin/time/calibrate', {});
+                                refreshOk = await refresh();
+                              } catch (e) {
+                                backendErr = e.toString().replaceFirst(
+                                  'Exception: ',
+                                  '',
+                                );
+                              }
+                            }
+                            if (backendErr != null) {
+                              message('后端校准未成功：$backendErr');
+                            } else if (!refreshOk) {
+                              message('标准时间已校准，但刷新校园数据失败，请手动刷新');
+                            } else if (!clientOk) {
+                              message(
+                                timeSync.warning.isNotEmpty
+                                    ? timeSync.warning
+                                    : '网络授时不可达，已回退本地时钟',
+                              );
+                            } else if (timeSync.warning.isNotEmpty) {
+                              message('已回退同步：${timeSync.warning}');
+                            } else {
+                              message('已重新同步标准时间（${timeSync.source}）');
+                            }
+                          },
+                  ),
+                  if (admin && showAdminActions)
+                    GlassButton(
+                      compact: true,
+                      primary: true,
+                      icon: Icons.event_note_rounded,
+                      text: '学期与校历设置',
+                      onPressed: manageSemesterAndCalendar,
+                    ),
+                ],
               ),
-              if (admin && showAdminActions)
-                GlassButton(
-                  compact: true,
-                  primary: true,
-                  icon: Icons.event_note_rounded,
-                  text: '学期与校历设置',
-                  onPressed: manageSemesterAndCalendar,
-                ),
             ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -173,10 +182,12 @@ extension WorkbenchAndTimetable on _Campus {
 
   Future<void> manageSemesterAndCalendar() async {
     await showGlassModal<void>(
-      builder: (modalCtx) => StatefulBuilder(
-        builder: (c, setModalState) {
-          final events = rows('calendarEvents');
-          return GlassDialog(
+      builder: (modalCtx) => ValueListenableBuilder<int>(
+        valueListenable: dataRevision,
+        builder: (revCtx, _, _) => StatefulBuilder(
+          builder: (c, setModalState) {
+            final events = rows('calendarEvents');
+            return GlassDialog(
             maxWidth: 540,
             title: '学期与校历节假日管理',
             content: Column(
@@ -245,9 +256,10 @@ extension WorkbenchAndTimetable on _Campus {
                                       f['examStartWeek']!,
                                     ),
                                   })) {
-                                updateView(
-                                  () => viewingWeek = currentAcademicWeek,
-                                );
+                                updateView(() {
+                                  _userPinnedWeek = false;
+                                  viewingWeek = currentAcademicWeek;
+                                });
                                 if (c.mounted) setModalState(() {});
                                 message('学期配置已更新，全校周次已重新推算');
                               }
@@ -399,7 +411,8 @@ extension WorkbenchAndTimetable on _Campus {
               ),
             ],
           );
-        },
+          },
+        ),
       ),
     );
   }
@@ -432,6 +445,11 @@ extension WorkbenchAndTimetable on _Campus {
     final weekCourses = allMatchedCourses
         .where((c) => courseMatchesWeek(c, activeW))
         .toList();
+    final activeEffectiveCount = weekCourses.where((c) {
+      final dIdx = (safeInt(c['day'], 1) - 1).clamp(0, 6);
+      return holidayOn(weekMonday.add(Duration(days: dIdx))) == null;
+    }).length;
+    final holidaySuspendedCount = weekCourses.length - activeEffectiveCount;
 
     return section(
       title,
@@ -458,7 +476,10 @@ extension WorkbenchAndTimetable on _Campus {
                     visualDensity: VisualDensity.compact,
                     tooltip: '上一教学周',
                     onPressed: activeW > 1
-                        ? () => updateView(() => viewingWeek = activeW - 1)
+                        ? () => updateView(() {
+                            _userPinnedWeek = true;
+                            viewingWeek = activeW - 1;
+                          })
                         : null,
                     icon: Icon(
                       Icons.chevron_left_rounded,
@@ -472,15 +493,20 @@ extension WorkbenchAndTimetable on _Campus {
                       value: '$activeW',
                       choices: weekOptions,
                       expanded: true,
-                      onChanged: (v) =>
-                          updateView(() => viewingWeek = int.parse(v)),
+                      onChanged: (v) => updateView(() {
+                        _userPinnedWeek = true;
+                        viewingWeek = int.parse(v);
+                      }),
                     ),
                   ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
                     tooltip: '下一教学周',
                     onPressed: activeW < totalSemesterWeeks
-                        ? () => updateView(() => viewingWeek = activeW + 1)
+                        ? () => updateView(() {
+                            _userPinnedWeek = true;
+                            viewingWeek = activeW + 1;
+                          })
                         : null,
                     icon: Icon(
                       Icons.chevron_right_rounded,
@@ -492,8 +518,10 @@ extension WorkbenchAndTimetable on _Campus {
                       compact: true,
                       icon: Icons.today_rounded,
                       text: '回到本周（第$currentAcademicWeek周）',
-                      onPressed: () =>
-                          updateView(() => viewingWeek = currentAcademicWeek),
+                      onPressed: () => updateView(() {
+                        _userPinnedWeek = false;
+                        viewingWeek = currentAcademicWeek;
+                      }),
                     ),
                 ],
               ),
@@ -512,7 +540,7 @@ extension WorkbenchAndTimetable on _Campus {
           ),
           const SizedBox(height: 8),
           label(
-            '第 $activeW 周（$parityLabel${isExamW ? ' · 期末考试周' : ''}）· ${day(weekMonday)} 至 ${day(weekSunday)} · 本周生效 ${weekCourses.length} 节课（共关联 ${allMatchedCourses.length} 门）',
+            '第 $activeW 周（$parityLabel${isExamW ? ' · 期末考试周' : ''}）· ${day(weekMonday)} 至 ${day(weekSunday)} · 本周生效 $activeEffectiveCount 节课${holidaySuspendedCount > 0 ? '（另有 $holidaySuspendedCount 节因节假日停课）' : ''}（共关联 ${allMatchedCourses.length} 门）',
             size: 13,
             color: pal.muted,
             tabularFigures: true,
@@ -758,8 +786,14 @@ extension WorkbenchAndTimetable on _Campus {
                                     final cellCourses = weekCourses.where((c) {
                                       if (safeInt(c['day']) != d) return false;
                                       final st = safeInt(c['start']);
-                                      return st >= band.$3 && st < band.$4;
-                                    }).toList();
+                                      final en = safeInt(c['end']);
+                                      return st < band.$4 && en > band.$3;
+                                    }).toList()
+                                      ..sort(
+                                        (a, b) => safeInt(
+                                          a['start'],
+                                        ).compareTo(safeInt(b['start'])),
+                                      );
 
                                     return Container(
                                       padding: const EdgeInsets.all(4),
@@ -867,9 +901,7 @@ extension WorkbenchAndTimetable on _Campus {
                                                                 ),
                                                               ),
                                                             Text(
-                                                              safeStr(
-                                                                c['name'],
-                                                              ),
+                                                              '${safeStr(c['name'])}${safeInt(c['start']) < band.$3 ? '（续）' : ''}',
                                                               maxLines: 2,
                                                               overflow:
                                                                   TextOverflow
@@ -889,6 +921,23 @@ extension WorkbenchAndTimetable on _Campus {
                                                             ),
                                                             const SizedBox(
                                                               height: 2,
+                                                            ),
+                                                            Text(
+                                                              '${clock(safeInt(c['start']))}-${clock(safeInt(c['end']))}',
+                                                              maxLines: 1,
+                                                              overflow:
+                                                                  TextOverflow
+                                                                      .ellipsis,
+                                                              style: TextStyle(
+                                                                fontSize: 10.5,
+                                                                color: pal.ink,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w600,
+                                                                fontFeatures: const [
+                                                                  FontFeature.tabularFigures(),
+                                                                ],
+                                                              ),
                                                             ),
                                                             Text(
                                                               roomName(
@@ -912,15 +961,23 @@ extension WorkbenchAndTimetable on _Campus {
                                                             if (showTeacher ||
                                                                 showClass)
                                                               Text(
-                                                                showClass
-                                                                    ? className(
-                                                                        safeStr(
-                                                                          c['classId'],
-                                                                        ),
-                                                                      )
-                                                                    : safeStr(
-                                                                        c['teacher'],
+                                                                [
+                                                                  if (showClass)
+                                                                    className(
+                                                                      safeStr(
+                                                                        c['classId'],
                                                                       ),
+                                                                    ),
+                                                                  if (showTeacher)
+                                                                    safeStr(
+                                                                      c['teacher'],
+                                                                    ),
+                                                                ]
+                                                                    .where(
+                                                                      (s) => s
+                                                                          .isNotEmpty,
+                                                                    )
+                                                                    .join(' · '),
                                                                 maxLines: 1,
                                                                 overflow:
                                                                     TextOverflow
@@ -1238,20 +1295,21 @@ extension WorkbenchAndTimetable on _Campus {
     final rid = safeStr(room['id']);
     final bid = safeStr(room['building']);
     final dStr = day(d);
+    final slotDt = DateTime(d.year, d.month, d.day, fromMin ~/ 60, fromMin % 60);
 
-    for (final c in rows('courses')) {
-      if (c['room'] != rid || !isCourseActiveOnDate(c, d)) continue;
+    for (final c in _coursesByRoom[rid] ?? const <RowData>[]) {
+      if (!isCourseActiveOnDate(c, d)) continue;
       final st = safeInt(c['start']);
       if (st >= fromMin && st < earliestBusy) earliestBusy = st;
     }
-    for (final b in rows('busy')) {
-      if (b['room'] != rid || b['date'] != dStr) continue;
+    for (final b in _busyByRoom[rid] ?? const <RowData>[]) {
+      if (b['date'] != dStr) continue;
       final st = safeInt(b['start']);
       if (st >= fromMin && st < earliestBusy) earliestBusy = st;
     }
-    for (final m in rows('maintenance')) {
-      if (m['building'] == bid &&
-          (safeStr(m['room']).isEmpty || m['room'] == rid)) {
+    for (final m in _maintByBuilding[bid] ?? const <RowData>[]) {
+      final mRoom = safeStr(m['room']);
+      if ((mRoom.isEmpty || mRoom == rid) && isMaintenanceActiveAt(m, slotDt)) {
         return fromMin;
       }
     }
@@ -1259,35 +1317,49 @@ extension WorkbenchAndTimetable on _Campus {
   }
 
   Widget buildSmartRoomFinderSliver(double padH) {
-    final checkStart = start.clamp(480, 1320);
+    final todayStr = day(campusToday);
+    final isTodaySelected = day(date) == todayStr;
+    final nowMin = campusNow.hour * 60 + campusNow.minute;
+    final minValidStart = (((nowMin + 29) ~/ 30) * 30).clamp(480, 1290);
+    final checkStart = isTodaySelected
+        ? math.max(start.clamp(480, 1290), minValidStart)
+        : start.clamp(480, 1290);
     final reqEnd = (checkStart + finderDurationMin).clamp(checkStart + 30, 1410);
+    final slotAlreadyPast = DateTime(
+      date.year,
+      date.month,
+      date.day,
+      checkStart ~/ 60,
+      checkStart % 60,
+    ).isBefore(campusNow);
 
     final candidates = <(RowData room, int freeUntil, int freeMinutes)>[];
-    for (final r in rooms) {
-      if (safeStr(r['kind']) == '房间' || safeStr(r['kind']) == '场地') {
-        if (finderBuilding.isEmpty && finderMinSeats > 25 && safeStr(r['kind']) == '房间') {
+    if (!slotAlreadyPast) {
+      for (final r in rooms) {
+        // Strictly exclude dorm rooms and outdoor sports fields from classroom finder (F-31)
+        if (const ['房间', '场地'].contains(safeStr(r['kind']))) continue;
+        if (finderBuilding.isNotEmpty && r['building'] != finderBuilding) {
           continue;
         }
-      }
-      if (finderBuilding.isNotEmpty && r['building'] != finderBuilding) continue;
-      if (safeInt(r['capacity']) < finderMinSeats) continue;
-      final equip = safeStr(r['equipment']);
-      if (finderNeedProjector && !equip.contains('投影')) continue;
-      if (finderNeedBoard && !equip.contains('白板')) continue;
+        if (safeInt(r['capacity']) < finderMinSeats) continue;
+        final equip = safeStr(r['equipment']);
+        if (finderNeedProjector && !equip.contains('投影')) continue;
+        if (finderNeedBoard && !equip.contains('白板')) continue;
 
-      final until = continuousFreeUntil(r, date, checkStart);
-      final avail = until - checkStart;
-      if (avail >= finderDurationMin) {
-        candidates.add((r, until, avail));
+        final until = continuousFreeUntil(r, date, checkStart);
+        final avail = until - checkStart;
+        if (avail >= finderDurationMin) {
+          candidates.add((r, until, avail));
+        }
       }
     }
 
-    // Sort by preferred fit: sufficient capacity without huge waste, then longest continuous free window
+    // Sort by longest continuous free window first, then best-fit seat capacity (F-31)
     candidates.sort((a, b) {
-      final capDiffA = safeInt(a.$1['capacity']) - finderMinSeats;
-      final capDiffB = safeInt(b.$1['capacity']) - finderMinSeats;
       final byFree = b.$3.compareTo(a.$3);
       if (byFree != 0) return byFree;
+      final capDiffA = safeInt(a.$1['capacity']) - finderMinSeats;
+      final capDiffB = safeInt(b.$1['capacity']) - finderMinSeats;
       return capDiffA.compareTo(capDiffB);
     });
 
@@ -1297,6 +1369,18 @@ extension WorkbenchAndTimetable on _Campus {
       final bid = safeStr(item.$1['building']);
       grouped.putIfAbsent(bid, () => []).add(item);
     }
+
+    final validStartChoices = <String, String>{
+      for (int m = isTodaySelected ? minValidStart : 480; m <= 1290; m += 30)
+        '$m': '从 ${clock(m)} 起',
+    };
+    validStartChoices.putIfAbsent('$checkStart', () => '从 ${clock(checkStart)} 起');
+
+    final teachingBuildingIds = {
+      for (final r in rooms)
+        if (!const ['房间', '场地'].contains(safeStr(r['kind'])))
+          safeStr(r['building']),
+    };
 
     return SliverPadding(
       padding: EdgeInsets.fromLTRB(padH, 0, padH, 24),
@@ -1323,10 +1407,9 @@ extension WorkbenchAndTimetable on _Campus {
                       drop(
                         '起始时间',
                         '$checkStart',
-                        {
-                          for (int m = 480; m <= 1290; m += 30) '$m': '从 ${clock(m)} 起',
-                        },
+                        validStartChoices,
                         (s) => updateView(() {
+                          _userPickedSlot = true;
                           start = int.parse(s);
                           end = (start + finderDurationMin).clamp(30, 1410);
                         }),
@@ -1343,7 +1426,7 @@ extension WorkbenchAndTimetable on _Campus {
                         },
                         (s) => updateView(() {
                           finderDurationMin = int.parse(s);
-                          end = (start + finderDurationMin).clamp(30, 1410);
+                          end = (checkStart + finderDurationMin).clamp(30, 1410);
                         }),
                       ),
                       drop(
@@ -1362,9 +1445,11 @@ extension WorkbenchAndTimetable on _Campus {
                         '偏好建筑',
                         finderBuilding,
                         {
-                          '': '全校所有建筑',
+                          '': '全校教学楼宇',
                           for (final b in buildings)
-                            safeStr(b['id']): safeStr(b['name']),
+                            if (teachingBuildingIds.contains(safeStr(b['id'])) ||
+                                safeStr(b['id']) == finderBuilding)
+                              safeStr(b['id']): safeStr(b['name']),
                         },
                         (s) => updateView(() => finderBuilding = s),
                       ),
@@ -1389,9 +1474,11 @@ extension WorkbenchAndTimetable on _Campus {
                             updateView(() => finderNeedBoard = v),
                       ),
                       label(
-                        '共匹配到 ${candidates.length} 间「现在可用且能连续用满 $finderDurationMin 分钟」的空间',
+                        slotAlreadyPast
+                            ? '当前所选日期及起始时段已过，请切换至明日或更晚日期'
+                            : '共匹配到 ${candidates.length} 间教学教室（${clock(checkStart)} 起可连续用满 $finderDurationMin 分钟 · 按连续空闲最长优先、再按最贴合座位数排序）',
                         size: 13.5,
-                        color: pal.muted,
+                        color: slotAlreadyPast ? pal.warnColor : pal.muted,
                       ),
                     ],
                   ),
@@ -1567,14 +1654,18 @@ extension WorkbenchAndTimetable on _Campus {
     final todayActiveCourses = rows('courses')
         .where((c) => isCourseActiveOnDate(c, today))
         .length;
-    final busyRoomsNow = rooms
+    // Exclude dorm rooms & outdoor sports fields from classroom utilization denominator (F-35)
+    final teachingRooms = rooms
+        .where((r) => !const ['房间', '场地'].contains(safeStr(r['kind'])))
+        .toList();
+    final busyRoomsNow = teachingRooms
         .where(
           (r) => const ['上课', '已预约'].contains(status(r, today, nowM, nowM + 1)),
         )
         .length;
-    final utilPct = rooms.isEmpty
+    final utilPct = teachingRooms.isEmpty
         ? 0
-        : (100 * busyRoomsNow / rooms.length).round();
+        : (100 * busyRoomsNow / teachingRooms.length).round();
     final pendingBookings = rows('bookings')
         .where((b) => b['status'] == '待审核')
         .length;
@@ -1588,14 +1679,23 @@ extension WorkbenchAndTimetable on _Campus {
     final studentCnt = allAccounts.where((u) => u['role'] == 'student').length;
     final teacherCnt = allAccounts.where((u) => u['role'] == 'teacher').length;
 
-    // Data integrity check (dangling classId or teacherId)
+    // Data integrity audit: check room, classId, AND teacherId foreign keys (F-35)
+    final roomSet = {for (final r in rooms) safeStr(r['id']).toLowerCase()};
     final classSet = {for (final c in classes) safeStr(c['id']).toLowerCase()};
     final teaSet = {
       for (final t in rows('teachers')) safeStr(t['id']).toLowerCase(),
     };
+    int missingRoomCnt = 0;
+    int missingClassCnt = 0;
+    int missingTeaCnt = 0;
     final danglingCourses = rows('courses').where((c) {
-      return !classSet.contains(safeStr(c['classId']).toLowerCase()) ||
-          !teaSet.contains(safeStr(c['teacherId']).toLowerCase());
+      final badRoom = !roomSet.contains(safeStr(c['room']).toLowerCase());
+      final badClass = !classSet.contains(safeStr(c['classId']).toLowerCase());
+      final badTea = !teaSet.contains(safeStr(c['teacherId']).toLowerCase());
+      if (badRoom) missingRoomCnt++;
+      if (badClass) missingClassCnt++;
+      if (badTea) missingTeaCnt++;
+      return badRoom || badClass || badTea;
     }).length;
 
     Widget statCard({
@@ -1676,8 +1776,8 @@ extension WorkbenchAndTimetable on _Campus {
                     child: statCard(
                       icon: Icons.pie_chart_outline_rounded,
                       value: '$utilPct%',
-                      title: '实时空间利用率',
-                      sub: '使用中 $busyRoomsNow / 共 ${rooms.length} 间空间',
+                      title: '实时教室利用率',
+                      sub: '使用中 $busyRoomsNow / 共 ${teachingRooms.length} 间教学教室（不含宿舍与球场）',
                       onTap: () => go(3),
                     ),
                   ),
@@ -1720,8 +1820,8 @@ extension WorkbenchAndTimetable on _Campus {
                       value: danglingCourses == 0 ? '0 异常' : '$danglingCourses 条',
                       title: '数据完整性巡检',
                       sub: danglingCourses == 0
-                          ? '班级/教师/教室外键 100% 闭环'
-                          : '发现悬空课程引用，请核查',
+                          ? '教室/班级/教师外键 100% 闭环'
+                          : '缺教室 $missingRoomCnt · 缺班级 $missingClassCnt · 缺教师 $missingTeaCnt',
                       highlight: danglingCourses == 0
                           ? pal.freeColor
                           : pal.busyColor,
@@ -2084,6 +2184,18 @@ extension WorkbenchAndTimetable on _Campus {
                     children: [
                       GlassButton(
                         compact: true,
+                        icon: Icons.folder_open_outlined,
+                        text: '从本地文件导入',
+                        onPressed: busy
+                            ? null
+                            : () => _loadLocalTextIntoController(
+                                ctrl,
+                                accept: '.csv,.txt',
+                                title: '导入本地用户 CSV 文件',
+                              ),
+                      ),
+                      GlassButton(
+                        compact: true,
                         icon: Icons.copy_outlined,
                         text: '复制 CSV 格式模板',
                         onPressed: busy
@@ -2264,22 +2376,48 @@ extension WorkbenchAndTimetable on _Campus {
                               ),
                             );
                             final tok = safeStr(res['exportToken']);
-                            final sumText = tok.isNotEmpty
-                                ? '批量注册完成：成功 ${res['succeeded'] ?? 0} 人，失败 ${res['failed'] ?? 0} 人（请点击「获取一次性初始密码 CSV」保存初始密码，10 分钟内有效）'
-                                : '批量注册完成：成功 ${res['succeeded'] ?? 0} 人，失败 ${res['failed'] ?? 0} 人';
+                            final synced = await refresh();
+                            final sumText = (tok.isNotEmpty
+                                    ? '批量注册完成：成功 ${res['succeeded'] ?? 0} 人，失败 ${res['failed'] ?? 0} 人（请点击「获取一次性初始密码 CSV」保存初始密码，10 分钟内有效）'
+                                    : '批量注册完成：成功 ${res['succeeded'] ?? 0} 人，失败 ${res['failed'] ?? 0} 人') +
+                                (synced ? '' : '（提示：刷新最新数据失败，请手动刷新）');
                             updateView(() {
                               lastUserImportSummary = sumText;
                               lastUserImportRows = rowsList;
                               lastUserImportExportToken = tok;
                               lastUserImportCsvCache = '';
                             });
-                            await refresh();
                             if (!c.mounted) return;
                             setModalState(() {
                               busy = false;
                               reportExported = false;
                               exportToken = tok;
                               summary = sumText;
+                              reportRows = rowsList;
+                            });
+                          } on ApiException catch (e) {
+                            final rowsList = List<RowData>.from(
+                              (e.data['results'] as List? ?? const []).map(
+                                (x) => Map<String, dynamic>.from(x as Map),
+                              ),
+                            );
+                            final errSum = rowsList.isNotEmpty
+                                ? '${e.message}（成功 ${e.data['succeeded'] ?? 0} 人，失败 ${e.data['failed'] ?? rowsList.length} 人）'
+                                : e.message;
+                            if (rowsList.isNotEmpty) {
+                              updateView(() {
+                                lastUserImportSummary = errSum;
+                                lastUserImportRows = rowsList;
+                                lastUserImportExportToken = '';
+                                lastUserImportCsvCache = '';
+                              });
+                            }
+                            if (!c.mounted) return;
+                            setModalState(() {
+                              busy = false;
+                              exportToken = '';
+                              reportExported = false;
+                              summary = errSum;
                               reportRows = rowsList;
                             });
                           } catch (e) {
@@ -2302,15 +2440,105 @@ extension WorkbenchAndTimetable on _Campus {
     );
   }
 
+  Future<void> _loadLocalTextIntoController(
+    TextEditingController ctrl, {
+    required String accept,
+    required String title,
+  }) async {
+    try {
+      String? content;
+      if (supportsBrowserFileUpload) {
+        content = await pickLocalTextFile(accept: accept);
+      } else {
+        final f = await form(title, const [
+          _Field('path', '请输入本地文件绝对路径（如 /Users/.../import.csv）', maxLength: 400),
+        ]);
+        if (f == null) return;
+        content = await readLocalTextFileByPath(f['path'] ?? '');
+        if (content == null) {
+          message('文件不存在或无法读取，请检查路径');
+          return;
+        }
+      }
+      if (content != null && content.trim().isNotEmpty) {
+        ctrl.text = content;
+        message('已成功载入本地文件内容（共 ${content.length} 字符）');
+      }
+    } catch (e) {
+      message('读取本地文件失败：${e.toString().replaceFirst('Exception: ', '')}');
+    }
+  }
+
+  /// RFC 4180 CSV parser supporting double-quoted fields, embedded commas, and escaped quotes (`""`).
+  List<List<String>> _parseCsvRows(String raw) {
+    final rowsOut = <List<String>>[];
+    final row = <String>[];
+    final field = StringBuffer();
+    bool inQuotes = false;
+    bool atFieldStart = true;
+
+    void pushField() {
+      row.add(field.toString().trim());
+      field.clear();
+      atFieldStart = true;
+    }
+
+    void pushRow() {
+      if (row.isEmpty) return;
+      final allEmpty = row.every((c) => c.isEmpty);
+      if (!allEmpty && !row.first.startsWith('#')) {
+        rowsOut.add(List<String>.from(row));
+      }
+      row.clear();
+    }
+
+    for (int i = 0; i < raw.length; i++) {
+      final ch = raw[i];
+      if (inQuotes) {
+        if (ch == '"') {
+          if (i + 1 < raw.length && raw[i + 1] == '"') {
+            field.write('"');
+            i++;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          field.write(ch);
+        }
+      } else {
+        if (ch == '"' && atFieldStart) {
+          inQuotes = true;
+          atFieldStart = false;
+        } else if (ch == ',') {
+          pushField();
+        } else if (ch == '\r' || ch == '\n') {
+          if (ch == '\r' && i + 1 < raw.length && raw[i + 1] == '\n') i++;
+          pushField();
+          pushRow();
+        } else {
+          if (atFieldStart && (ch == ' ' || ch == '\t')) continue;
+          atFieldStart = false;
+          field.write(ch);
+        }
+      }
+    }
+    if (inQuotes) {
+      throw const FormatException('CSV 中存在未闭合的双引号');
+    }
+    if (field.isNotEmpty || row.isNotEmpty) {
+      pushField();
+      pushRow();
+    }
+    return rowsOut;
+  }
+
   List<RowData> _parseUsersCsv(String raw) {
     final out = <RowData>[];
-    for (final rawLine in raw.split(RegExp(r'\r?\n'))) {
-      final line = rawLine.trim();
-      if (line.isEmpty || line.startsWith('#')) continue;
-      final cols = line.split(',').map((s) => s.trim()).toList();
+    for (final cols in _parseCsvRows(raw)) {
+      if (cols.isEmpty) continue;
       if (cols.first == '账号' || cols.first.toLowerCase() == 'name') continue;
       out.add({
-        'name': cols.isNotEmpty ? cols[0] : '',
+        'name': cols[0],
         'realName': cols.length > 1 ? cols[1] : '',
         'role': cols.length > 2 && cols[2].isNotEmpty ? cols[2] : 'student',
         'code': cols.length > 3 ? cols[3] : '',
@@ -2328,11 +2556,15 @@ extension WorkbenchAndTimetable on _Campus {
     final clean = s.trim();
     if (clean.contains(':')) {
       final parts = clean.split(':');
-      final h = int.tryParse(parts[0]) ?? -1;
-      final m = parts.length > 1 ? (int.tryParse(parts[1]) ?? -1) : 0;
-      if (h >= 0 && h <= 24 && m >= 0 && m < 60) return h * 60 + m;
+      if (parts.length != 2) return -1;
+      final h = int.tryParse(parts[0].trim()) ?? -1;
+      final m = int.tryParse(parts[1].trim()) ?? -1;
+      if (h == 24 && m == 0) return 1440;
+      if (h >= 0 && h <= 23 && m >= 0 && m < 60) return h * 60 + m;
+      return -1;
     }
-    return int.tryParse(clean) ?? -1;
+    final v = int.tryParse(clean) ?? -1;
+    return (v >= 0 && v <= 1440) ? v : -1;
   }
 
   Future<void> openBatchCourseImportModal() async {
@@ -2403,6 +2635,18 @@ extension WorkbenchAndTimetable on _Campus {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
+                      GlassButton(
+                        compact: true,
+                        icon: Icons.folder_open_outlined,
+                        text: '从本地文件导入',
+                        onPressed: busy
+                            ? null
+                            : () => _loadLocalTextIntoController(
+                                ctrl,
+                                accept: '.csv,.json,.txt',
+                                title: '导入本地课表 CSV / JSON 文件',
+                              ),
+                      ),
                       GlassButton(
                         compact: true,
                         icon: Icons.copy_outlined,
@@ -2542,37 +2786,62 @@ extension WorkbenchAndTimetable on _Campus {
                               );
                             } else {
                               final parsedCourses = <RowData>[];
-                              for (final rawLine in text.split(RegExp(r'\r?\n'))) {
-                                final line = rawLine.trim();
-                                if (line.isEmpty || line.startsWith('#')) continue;
-                                final cols = line
-                                    .split(',')
-                                    .map((s) => s.trim())
-                                    .toList();
+                              final csvRows = _parseCsvRows(text);
+                              int rowIdx = 0;
+                              for (final cols in csvRows) {
+                                if (cols.isEmpty) continue;
                                 if (cols.first == '课程名称' ||
                                     cols.first.toLowerCase() == 'name') {
                                   continue;
                                 }
+                                rowIdx++;
                                 if (cols.length < 7) {
-                                  throw FormatException('列数不足（需至少7列）：$line');
+                                  throw FormatException(
+                                    '第 $rowIdx 行列数不足（需至少 7 列）',
+                                  );
+                                }
+                                final dVal = int.tryParse(cols[2]) ?? -1;
+                                if (dVal < 1 || dVal > 7) {
+                                  throw FormatException(
+                                    '第 $rowIdx 行星期无效「${cols[2]}」（须为 1-7）',
+                                  );
+                                }
+                                final stVal = _parseClockOrMinutes(cols[3]);
+                                final enVal = _parseClockOrMinutes(cols[4]);
+                                if (stVal < 0 || enVal <= stVal || enVal > 1440) {
+                                  throw FormatException(
+                                    '第 $rowIdx 行时段无效「${cols[3]}-${cols[4]}」（须为合法 HH:MM 且开始早于结束）',
+                                  );
+                                }
+                                final swVal = cols.length > 7 && cols[7].isNotEmpty
+                                    ? (int.tryParse(cols[7]) ?? -1)
+                                    : 1;
+                                final ewVal = cols.length > 8 && cols[8].isNotEmpty
+                                    ? (int.tryParse(cols[8]) ?? -1)
+                                    : totalSemesterWeeks;
+                                if (swVal < 1 ||
+                                    ewVal < swVal ||
+                                    ewVal > totalSemesterWeeks) {
+                                  throw FormatException(
+                                    '第 $rowIdx 行起止周无效「$swVal-$ewVal」（须在 1-$totalSemesterWeeks 范围内）',
+                                  );
                                 }
                                 parsedCourses.add({
                                   'id': '',
                                   'name': cols[0],
                                   'room': cols[1],
-                                  'day': int.tryParse(cols[2]) ?? 0,
-                                  'start': _parseClockOrMinutes(cols[3]),
-                                  'end': _parseClockOrMinutes(cols[4]),
+                                  'day': dVal,
+                                  'start': stVal,
+                                  'end': enVal,
                                   'classId': cols[5],
                                   'teacher': cols[6],
-                                  'startWeek': cols.length > 7
-                                      ? (int.tryParse(cols[7]) ?? 1)
-                                      : 1,
-                                  'endWeek': cols.length > 8
-                                      ? (int.tryParse(cols[8]) ?? 18)
-                                      : 18,
+                                  'startWeek': swVal,
+                                  'endWeek': ewVal,
                                   'weekParity': cols.length > 9 ? cols[9] : '每周',
                                 });
+                              }
+                              if (parsedCourses.isEmpty) {
+                                throw const FormatException('未解析到有效课程行');
                               }
                               payload = {'courses': parsedCourses};
                             }
@@ -2593,17 +2862,38 @@ extension WorkbenchAndTimetable on _Campus {
                                 (e) => Map<String, dynamic>.from(e as Map),
                               ),
                             );
+                            final synced = await refresh();
                             final sumText =
-                                '导入完成：成功 ${res['succeeded'] ?? 0} 条（其中幂等跳过 ${res['skippedDuplicate'] ?? 0} 条），失败 ${res['failed'] ?? 0} 条；已自动向 ${res['distributedClasses'] ?? 0} 个班级（${res['distributedStudents'] ?? 0} 名学生）与 ${res['distributedTeachers'] ?? 0} 名教师分发课表！';
+                                '导入完成：成功 ${res['succeeded'] ?? 0} 条（其中幂等跳过 ${res['skippedDuplicate'] ?? 0} 条），失败 ${res['failed'] ?? 0} 条；已自动向 ${res['distributedClasses'] ?? 0} 个班级（${res['distributedStudents'] ?? 0} 名学生）与 ${res['distributedTeachers'] ?? 0} 名教师分发课表！${synced ? '' : '（提示：刷新界面失败，请手动刷新）'}';
                             updateView(() {
                               lastCourseImportSummary = sumText;
                               lastCourseImportRows = rowsList;
                             });
-                            await refresh();
                             if (!c.mounted) return;
                             setModalState(() {
                               busy = false;
                               summary = sumText;
+                              reportRows = rowsList;
+                            });
+                          } on ApiException catch (e) {
+                            final rowsList = List<RowData>.from(
+                              (e.data['results'] as List? ?? const []).map(
+                                (x) => Map<String, dynamic>.from(x as Map),
+                              ),
+                            );
+                            final errSum = rowsList.isNotEmpty
+                                ? '${e.message}（成功 ${e.data['succeeded'] ?? 0} 条，失败 ${e.data['failed'] ?? rowsList.length} 条）'
+                                : e.message;
+                            if (rowsList.isNotEmpty) {
+                              updateView(() {
+                                lastCourseImportSummary = errSum;
+                                lastCourseImportRows = rowsList;
+                              });
+                            }
+                            if (!c.mounted) return;
+                            setModalState(() {
+                              busy = false;
+                              summary = errSum;
                               reportRows = rowsList;
                             });
                           } catch (e) {
@@ -2677,6 +2967,18 @@ extension WorkbenchAndTimetable on _Campus {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
+                      GlassButton(
+                        compact: true,
+                        icon: Icons.folder_open_outlined,
+                        text: '从本地文件导入',
+                        onPressed: busy
+                            ? null
+                            : () => _loadLocalTextIntoController(
+                                ctrl,
+                                accept: '.json,.txt',
+                                title: '导入本地班级/教室 JSON 文件',
+                              ),
+                      ),
                       GlassButton(
                         compact: true,
                         icon: Icons.copy_outlined,
@@ -2790,17 +3092,39 @@ extension WorkbenchAndTimetable on _Campus {
                                 (e) => Map<String, dynamic>.from(e as Map),
                               ),
                             );
+                            final synced = await refresh();
                             final repText =
-                                '导入完成：成功 ${res['succeeded'] ?? 0} 条，失败 ${res['failed'] ?? 0} 条';
+                                '导入完成：成功 ${res['succeeded'] ?? 0} 条，失败 ${res['failed'] ?? 0} 条${synced ? '' : '（提示：刷新界面失败，请手动刷新）'}';
                             updateView(() {
                               lastClassRoomImportSummary = repText;
                               lastClassRoomImportRows = rowsList;
                             });
-                            await refresh();
                             if (c.mounted) {
                               setModalState(() {
                                 busy = false;
                                 report = repText;
+                                reportRows = rowsList;
+                              });
+                            }
+                          } on ApiException catch (e) {
+                            final rowsList = List<RowData>.from(
+                              (e.data['results'] as List? ?? const []).map(
+                                (x) => Map<String, dynamic>.from(x as Map),
+                              ),
+                            );
+                            final errRep = rowsList.isNotEmpty
+                                ? '${e.message}（成功 ${e.data['succeeded'] ?? 0} 条，失败 ${e.data['failed'] ?? rowsList.length} 条）'
+                                : e.message;
+                            if (rowsList.isNotEmpty) {
+                              updateView(() {
+                                lastClassRoomImportSummary = errRep;
+                                lastClassRoomImportRows = rowsList;
+                              });
+                            }
+                            if (c.mounted) {
+                              setModalState(() {
+                                busy = false;
+                                report = errRep;
                                 reportRows = rowsList;
                               });
                             }

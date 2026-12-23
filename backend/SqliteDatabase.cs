@@ -244,18 +244,32 @@ sealed class SqliteDatabase : ICampusDatabase {
         return rows;
     }
 
+    static object NormalizeKey(object key) => key is string s ? s.ToUpperInvariant() : key;
+
     public void Sync<T>(string table, List<T> before, List<T> after) where T : notnull {
         var fields = RecordMapping<T>.Properties;
         var key = fields[0].Name;
-        var previous = before.ToDictionary(v => fields[0].GetValue(v)!);
+        var previous = new Dictionary<object, (object RawKey, T Record)>();
+        foreach (var v in before) {
+            var rawKey = fields[0].GetValue(v)!;
+            previous[NormalizeKey(rawKey)] = (rawKey, v);
+        }
         var changed = string.Join(",", fields.Skip(1).Select(f => $"{f.Name}=excluded.{f.Name}"));
         var sql = $"INSERT INTO {table} ({RecordMapping<T>.Columns}) VALUES ({string.Join(",", fields.Select(_ => "?"))}) ON CONFLICT({key}) DO UPDATE SET {changed}";
         foreach (var record in after) {
-            var id = fields[0].GetValue(record)!;
-            if (previous.Remove(id, out var old) && EqualityComparer<T>.Default.Equals(old, record)) continue;
+            var rawId = fields[0].GetValue(record)!;
+            var normId = NormalizeKey(rawId);
+            if (previous.Remove(normId, out var old) && EqualityComparer<T>.Default.Equals(old.Record, record)) continue;
             Execute(sql, fields.Select(f => f.GetValue(record)).ToArray());
         }
-        foreach (var id in previous.Keys) {
+        foreach (var entry in previous.Values) {
+            Execute($"DELETE FROM {table} WHERE {key}=?", entry.RawKey);
+        }
+    }
+
+    public void DeleteIds<T>(string table, IEnumerable<object> ids) where T : notnull {
+        var key = RecordMapping<T>.Properties[0].Name;
+        foreach (var id in ids) {
             Execute($"DELETE FROM {table} WHERE {key}=?", id);
         }
     }

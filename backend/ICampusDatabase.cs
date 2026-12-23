@@ -9,6 +9,7 @@ interface ICampusDatabase : IDisposable {
     void Execute(string sql, params object?[] args);
     List<T> Rows<T>(string table);
     void Sync<T>(string table, List<T> before, List<T> after) where T : notnull;
+    void DeleteIds<T>(string table, IEnumerable<object> ids) where T : notnull;
 }
 
 static class RecordMapping<T> {

@@ -19,10 +19,10 @@ cd ..
 dotnet run --project backend/Campus.csproj --urls http://localhost:5180
 ```
 
-浏览器打开 http://localhost:5180 。首次启动会创建 `backend/data/campus.db`，管理员账号 `admin` 及演示教师/学生账号（`teacher01`、`student01`）均会随机生成初始密码并在终端打印一次，首次登录强制要求修改密码。也可以在首次启动前设置不少于 8 位的 `CAMPUS_ADMIN_PASSWORD` 指定管理员初始密码。学生可在登录窗口自助注册；教师账号由管理员统一创建开通。
+浏览器打开 http://localhost:5180 。首次启动默认在当前工作目录创建 `data/campus.db`（在仓库根目录运行即 `./data/campus.db`，可通过 `CAMPUS_DATA` 覆盖为 `backend/data` 等自定义目录），管理员账号 `admin` 及演示教师/学生账号（`teacher01`、`student01`）均会随机生成 12 位高熵初始密码并在终端打印一次，首次登录强制要求修改密码。也可以在首次启动前设置不少于 8 位的 `CAMPUS_ADMIN_PASSWORD` 指定管理员初始密码。学生可在登录窗口自助注册；教师账号由管理员统一创建或批量导入。
 
-开发与验证使用 Flutter 3.x 和 .NET 10：
-- 设置 `CAMPUS_DATA` 可更改数据库及会话密钥目录。
+开发与验证使用 Flutter 3.x（Dart `^3.13.0`）和 .NET 10：
+- 设置 `CAMPUS_DATA` 可更改数据库及会话密钥目录（默认 `./data`）。
 - 生产环境（`ASPNETCORE_ENVIRONMENT=Production`）或设置 `CAMPUS_REQUIRE_HTTPS=true` 时默认启用 HTTPS 重定向、HSTS 与 `Secure` 会话 Cookie；若在内网纯 HTTP 反向代理后调试，可设置 `CAMPUS_ALLOW_HTTP=true` 关闭强制 HTTPS。
 - 前后端分离调试（如 `flutter run -d chrome`）时，Development 环境自动放行本地 `localhost`/`127.0.0.1` 跨域请求，也可通过 `CAMPUS_CORS_ORIGINS` 指定白名单域名。
 
@@ -40,22 +40,23 @@ dotnet build backend/Campus.csproj -p:DatabaseProvider=MySql
 
 ## 数据与业务
 
-- 模型中的 12 处建筑与设施按坐标关联。173 间教室覆盖全部建筑的每一层，630 条每周课程时段是演示数据。
-- 查询按指定日期、时间、楼层、容量及设备筛选。待审核预约保留时段，相邻时段可分别预约。审核通过前再次检查冲突。
-- 管理员在建筑详情维护名称、用途与楼层，在教室详情编辑设备、容量、教室和每周课程。批量导入接口 `POST /api/admin/import` 接收 `{rooms:[...],courses:[...]}`，按单条校验规则逐条校验后写入。
-- 开始处理报修时，对应教室或整栋建筑进入维护状态，工单完成后恢复。维护状态以当前未完成工单为准。
-- 人流按区域用途与一天中的时间生成；人数、时间轴和趋势图使用同一组模拟值。路线使用手工录入的步行节点与两座桥，距离为模型平面估算。
-- SQLite 使用外键、WAL、参数化语句和写事务。静态场景资源使用浏览器缓存。业务接口按请求读取数据库，界面每 30 秒同步一次。
+- 模型中的 13 处建筑与设施（`A/B/C座教学楼`、`一公寓`～`五公寓`、`艺体中心`、`学生食堂`、`小食堂`、`田径场`、`篮球场`）按坐标关联；初始化共生成 196 间空间（含 126 间教学/文体教室、68 间公寓/餐饮房间与 2 处露天运动场地）及 630 条每周课程演示数据（含起止周与单双周）。
+- 查询按指定日期、时间、楼层、容量及设备筛选。待审核预约保留时段，相邻时段可分别预约。审核通过前再次检查冲突；支持满员候补 FIFO 自动递补与连续 2–12 周周期预约。
+- 管理员在建筑详情维护名称、用途与楼层，在教室详情编辑设备、容量、教室和每周课程。批量导入接口 `POST /api/admin/import` 支持班级、教室与课程按序校验写入，批量注册接口 `POST /api/admin/import-users` 支持 CSV 导入学生/教师并通过一次性凭证导出初始密码 CSV。
+- 开始处理报修时，对应教室或整栋建筑进入维护状态，工单完成或超过 `ExpectedEnd` 预计恢复时间后自动解除封锁。
+- 校园步行导航基于 4m 精度道路与桥梁网格执行 A* 寻路与视线平滑，距离为模型平面估算。
+- SQLite 与 MySQL 均启用外键强约束、参数化查询与事务同步；静态场景资源通过 `v=12` 版本查询参数配合浏览器缓存；前端按需刷新并在后台定时同步状态。
 
-## 场景与平台
+## 场景、多端与分支协作
 
-原始 GLB、FBX 和 Blender 工程位于 `model/`。Web 端使用从 GLB 提取的几何、实例矩阵和纹理图集。旋转可拖动场景，滚轮缩放，Shift 拖动或方向键平移。浏览器未提供 WebGL 2 时切换到模型渲染的平面图。
+原始 GLB、FBX 和 Blender 工程位于 `model/`。Web 端使用从 GLB 提取的几何、实例矩阵和纹理图集。拖动可平移、右键或 Shift+拖动旋转、滚轮缩放，方向键与 `[` / `]` 键盘漫游；浏览器不支持 WebGL 2 时切换为静态校园平面预览图。
 
 `scripts/build_scene.py` 需要 Python 3 与 Pillow，可重建几何、纹理和实例文件。平面预览图随仓库提供。
 
-- `frontend/lib/api.dart` 封装共享 API。浏览器使用同源会话，移动端通过独立 HTTP 客户端携带会话。
-- `frontend/lib/scene/` 通过条件导出隔离 WebGL 视图。iOS、Android 工程已预置，原生端目前以可选择的建筑列表承接场景操作。
-- 后续 iosbranch 与 androidbranch 可在各自工程接入原生渲染或 WebView。原生构建需使用 `--dart-define=CAMPUS_API=https://你的服务域名` 指向 HTTPS 后端。
-- 界面以整幅三维校园为背景，侧栏、顶栏、内容面板与时间轴均为悬浮的磨砂半透明玻璃材质，侧栏可收起为图标条。内容区使用半透明表面。资料参见 [Apple 材质指南](https://developer.apple.com/design/human-interface-guidelines/materials) 与 [排版指南](https://developer.apple.com/design/human-interface-guidelines/typography)。
+- `frontend/lib/api.dart` 与 `session_web.dart` / `session_native.dart` 封装跨端会话客户端：Web 使用同源 Cookie，iOS/Android/macOS 将会话持久化在应用私有支持目录（不写入 `/tmp`）。
+- `frontend/lib/scene/` 通过条件导出隔离渲染桥接：Web 端使用同源 `HtmlElementView` iframe；iOS（`WKWebView`）与 Android（`android.webkit.WebView`）通过 `127.0.0.1` 本地回环服务加载打包的三维 WebGL 2 资产；macOS 桌面端目前使用建筑列表回退视图（原生 WebGL 视图计划于后续阶段补齐）。
+- **iOS 本地签名说明**：`frontend/ios/Runner.xcodeproj/project.pbxproj` 使用 `objectVersion = 60`（需 **Xcode 16+**），仓库不提交个人 `DEVELOPMENT_TEAM`。本地真机构建请复制 `frontend/ios/Flutter/LocalSigning.xcconfig.example` 为 `LocalSigning.xcconfig`（已加入 `.gitignore`）并填写个人 Team ID。原生构建请使用 `--dart-define=CAMPUS_API=https://你的服务域名` 指向 HTTPS 后端。
+- **三分支同步规范（严禁 `git merge`）**：`main` 分支（前端位于 `frontend/`）与 `android` / `ios` 独立构建分支目录层级不同，**严禁在三分支之间执行 `git merge`**。请始终在 `main` 上提交代码后，使用 `./scripts/sync_branches.sh --dry-run` 预检并执行 `./scripts/sync_branches.sh` 按文件白名单与 SHA-256 校验同步。
+- 界面以整幅三维校园为底图，侧栏、顶栏、内容面板与浮窗均为冷色调纯黑白灰磨砂半透明 Liquid Glass 材质，三维建筑保持原生材质无染色。资料参见 [Apple 材质指南](https://developer.apple.com/design/human-interface-guidelines/materials) 与 [排版指南](https://developer.apple.com/design/human-interface-guidelines/typography)。
 
-管理员可在账户菜单内调整用户角色。系统会保留至少一名管理员。
+管理员可在管理工作台或账户菜单内维护用户、角色、班级与校历。系统强制保留至少一名有效管理员。

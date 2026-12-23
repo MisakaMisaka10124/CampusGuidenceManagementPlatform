@@ -7,9 +7,15 @@ import 'glass_native.dart' if (dart.library.js_interop) 'glass_web.dart';
 
 export 'glass_native.dart' if (dart.library.js_interop) 'glass_web.dart'
     show
+        initSavedBookingTemplates,
         initSavedDarkMode,
+        loadSavedBookingTemplates,
         loadSavedDarkMode,
+        pickLocalTextFile,
+        readLocalTextFileByPath,
+        saveBookingTemplates,
         saveDarkMode,
+        supportsBrowserFileUpload,
         useAppleNativeLiquidGlass;
 
 /// Apple Human Interface Guidelines (Materials & Typography) Design Tokens.

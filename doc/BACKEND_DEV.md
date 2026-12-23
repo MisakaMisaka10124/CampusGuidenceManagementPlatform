@@ -52,7 +52,7 @@ backend/
 | `Meta` | `Key` | 系统元数据：`version`、`updatedAt`、`semester.name`、`semester.startDate`、`semester.totalWeeks`、`semester.examStartWeek` |
 
 > **ORM 铁律**：`ICampusDatabase.cs` 按 C# `record` 构造参数顺序与名称映射 SQL 列。新增或修改表字段时，必须同步更新 `SqliteDatabase.cs`、`MySqlDatabase.cs` 的建表/迁移语句以及 `Program.cs` 中对应 `record` 的构造参数。  
-> **外键同步顺序**：`Store.Save` 采用两阶段同步——先自底向上执行子表删除（`Notifications/Waitlists/Bookings/Repairs/Courses/Announcements → Rooms`），再自顶向下执行父子表更新插入，避免任意跨表删除触发外键报错。
+> **外键同步顺序与大小写兼容**：`Store.Save` 采用两阶段同步——先自底向上通过 `DeleteIds<T>` 仅删除确实移除的旧主键行（字符串主键按不区分大小写规范化匹配，避免 MySQL `_ci` 排序规则下误删），再自顶向下通过 `Sync<T>` 执行父子表更新插入，避免外键报错与冗余全表覆写。
 
 ---
 
@@ -70,8 +70,8 @@ backend/
 ## 4. 安全机制与环境变量
 
 - **环境变量**：
-  - `CAMPUS_DATA`：SQLite 数据与 DataProtection 密钥目录（默认 `backend/data`）。
-  - `CAMPUS_ADMIN_PASSWORD`：可选指定首次初始化管理员密码；若显式传入空/纯空白字符串，服务将直接拦截拒绝启动；未设置则随机生成强口令并在控制台单次打印。
+  - `CAMPUS_DATA`：SQLite 数据与 DataProtection 密钥目录（默认当前工作目录下的 `./data`，推荐显式设置为 `backend/data`）。
+  - `CAMPUS_ADMIN_PASSWORD`：可选指定首次初始化管理员密码；若显式传入空/纯空白字符串，服务将直接拦截拒绝启动；未设置则随机生成 12 位高熵口令并在控制台单次打印。
   - `CAMPUS_MYSQL_CONNECTION`：MySQL 模式必填连接串。
 - **鉴权与防护**：
   - 首次初始化与旧库迁移自动轮换历史弱口令，标记 `MustChangePassword = 1`。
@@ -105,8 +105,8 @@ backend/
 | `POST` | `/api/waitlist/cancel` | 本人 / admin | 取消候补 |
 | `POST` | `/api/repair` | 任意已登录 | 提交设施报修工单并通知管理员 |
 | `POST` | `/api/notification/read` | 任意已登录 | 单条已读（`id`）或一键全读（`all: true`） |
-| `POST` | `/api/announce` | teacher / admin | 发布校园公告（支持 `pinned`）并广播站内通知 |
-| `POST` | `/api/announce/update` | 作者 / admin | 编辑公告或切换置顶 |
+| `POST` | `/api/announce` | teacher / admin | 发布校园公告（支持 `pinned`，全站置顶上限 5 条）并广播站内通知 |
+| `POST` | `/api/announce/update` | 作者 / admin | 编辑公告或切换置顶（遵循置顶上限 5 条） |
 | `POST` | `/api/announce/delete` | 作者 / admin | 删除公告 |
 
 ### 管理员接口（`/api/admin/*`，仅 `admin`）
@@ -115,9 +115,10 @@ backend/
 | `POST` | `/api/admin/time/calibrate` | 立即触发一次后端 NTP 标准时间校准 |
 | `POST` | `/api/admin/semester` | 配置学期名称、第一周开学日（自动对齐周一）、总周数与考试周 |
 | `POST` | `/api/admin/calendar` / `/calendar/delete` | 新增/编辑/删除法定节假日停课与校历事件 |
-| `POST` | `/api/admin/user` / `/user/delete` / `/role` | 创建账号、引用检查删除账号、调整角色或停用账号 |
-| `POST` | `/api/admin/import-users` | 批量注册学生/教师（最多 500 条，自动生成初始密码与逐行报告） |
-| `POST` | `/api/admin/class` / `/class/delete` | 班级增改删（编辑锁定 `id`，删除校验无关联学生与课程） |
+| `POST` | `/api/admin/user` / `/user/delete` / `/role` / `/user/reset-password` | 创建账号、引用检查删除账号、调整角色/停用、强制重置密码 |
+| `POST` | `/api/admin/import-users` | 批量注册学生/教师（最多 500 条，自动生成高熵初始密码并返回一次性导出凭证 `exportToken`） |
+| `GET` | `/api/admin/import-users/export/{token}` | 凭一次性令牌（10 分钟有效、用后即焚）下载带 `Content-Disposition: attachment` 的初始密码 CSV |
+| `POST` | `/api/admin/class` / `/class/delete` | 班级增改删（新建重名/重复 `Id` 返回 409；编辑锁定 `Id`；删除校验无关联学生与课程） |
 | `POST` | `/api/admin/building` | 编辑建筑名称、用途与楼层数 |
 | `POST` | `/api/admin/room` / `/room/delete` | 教室增改删（删除校验无课程、无生效预约、无未完结报修） |
 | `POST` | `/api/admin/course` / `/course/delete` | 课程增改删（含起止周/单双周四维冲突检测 + 师生站内通知） |

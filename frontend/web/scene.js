@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id), canvas=document.querySelector('canvas'), fallbackImg=$('fallback');
 const gl=canvas.getContext('webgl2',{antialias:true,alpha:false})||canvas.getContext('webgl2');
-const ASSET_VER='?v=11';
+const ASSET_VER='?v=12';
 const FOV_Y=48*Math.PI/180;
 const MIN_DIST=28, MAX_DIST=430;
 const MIN_PITCH=0.16, MAX_PITCH=1.10;
@@ -19,6 +19,7 @@ const SHADOW_FLAGS=[0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,1,1,1,1,1,1,1,1,1,
 // Start immediately in Top-Down South-Up bird's-eye pose before FPV fly-in begins!
 let yaw=TOP_YAW, pitch=TOP_PITCH, dist=TOP_DIST, targetX=TOP_TX, targetY=TOP_TY, targetZ=TOP_TZ, fpvRoll=0;
 let introActive=false, introRaf=0, introStartTs=0, fullPageOpen=false;
+let settleAnim=null, settleRaf=0;
 let geometry=[], shadowGeometry=[], buildings=[], selected='', dark=false, paused=false, dirtyWhilePaused=false, interacting=false;
 let route=[], scheduled=false, ready=false, contextLost=false, idleTimer=null;
 let texAtlas=null, texSkybox=null, vpMat=new Float32Array(16);
@@ -63,6 +64,42 @@ function droneCurve(t){
  return s*0.62+out*0.38;
 }
 
+function stopSettle(){
+ if(settleRaf){cancelAnimationFrame(settleRaf);settleRaf=0;}
+ settleAnim=null;
+}
+
+function startSettle(){
+ stopSettle();
+ const toDist=Math.max(MIN_DIST,Math.min(MAX_DIST,dist));
+ const toPitch=Math.max(MIN_PITCH,Math.min(MAX_PITCH,pitch));
+ if(Math.abs(dist-toDist)<0.5&&Math.abs(pitch-toPitch)<0.004){
+  clampCamera();
+  return;
+ }
+ settleAnim={fromDist:dist,toDist,fromPitch:pitch,toPitch,startTs:performance.now(),durMs:260};
+ const tick=now=>{
+  if(!settleAnim||contextLost||introActive){stopSettle();return;}
+  const t=Math.min(1,Math.max(0,(now-settleAnim.startTs)/settleAnim.durMs));
+  const e=1-Math.pow(1-t,3);
+  dist=settleAnim.fromDist+(settleAnim.toDist-settleAnim.fromDist)*e;
+  pitch=settleAnim.fromPitch+(settleAnim.toPitch-settleAnim.fromPitch)*e;
+  updateVPMatrix();
+  render();
+  drawLabels();
+  if(t>=1){
+   stopSettle();
+   clampCamera();
+   updateVPMatrix();
+   render();
+   drawLabels();
+  }else{
+   settleRaf=requestAnimationFrame(tick);
+  }
+ };
+ settleRaf=requestAnimationFrame(tick);
+}
+
 function stopIntro(snapToEnd=false){
  if(introRaf){cancelAnimationFrame(introRaf);introRaf=0;}
  if(!introActive&&!snapToEnd)return;
@@ -71,10 +108,11 @@ function stopIntro(snapToEnd=false){
  const pinsEl=$('pins');
  if(pinsEl)pinsEl.style.opacity='1';
  if(snapToEnd){
+  stopSettle();
   yaw=HERO_YAW; pitch=HERO_PITCH; dist=HERO_DIST;
   targetX=HERO_TX; targetY=HERO_TY; targetZ=HERO_TZ;
  }else{
-  clampCamera();
+  startSettle();
  }
 }
 
@@ -144,17 +182,20 @@ function startIntro(){
  introRaf=requestAnimationFrame(step);
 }
 
+const safeTargetOrigin=(window.location.origin&&window.location.origin!=='null')?window.location.origin:'*';
 const notify=(kind,data={})=>{
  if(window.CampusBridge&&window.CampusBridge.postMessage){
   window.CampusBridge.postMessage(JSON.stringify({kind,...data}));
  }else if(parent&&parent!==window){
-  parent.postMessage(JSON.stringify({kind,...data}),'*');
+  parent.postMessage(JSON.stringify({kind,...data}),safeTargetOrigin);
  }
 };
 const BUILDING_IDS=new Set(['main','east','west','home','dorm2','home3','dorm4','home5','arts','dining','cafe']);
+const isActualBuilding=b=>BUILDING_IDS.has(b.id)||(b.kind!=='运动'&&b.kind!=='交通'&&b.id!=='bridge');
 
 function markInteracting(){
  if(introActive)stopIntro(false);
+ if(settleAnim)stopSettle();
  interacting=true;
  if(idleTimer)clearTimeout(idleTimer);
  idleTimer=setTimeout(()=>{
@@ -164,7 +205,7 @@ function markInteracting(){
 }
 
 function clampCamera(){
- if(introActive)return;
+ if(introActive||settleAnim)return;
  dist=Math.max(MIN_DIST,Math.min(MAX_DIST,dist));
  pitch=Math.max(MIN_PITCH,Math.min(MAX_PITCH,pitch));
  const dx=targetX-SKY_CX, dz=targetZ-60;
@@ -306,8 +347,7 @@ function drawLabels(){
 
  for(const b of buildings){
   // Strictly mark actual campus buildings only (never bridges or open-air fields unless explicitly selected)
-  const isActualBuilding=BUILDING_IDS.has(b.id)||(b.kind!=='运动'&&b.kind!=='交通'&&b.id!=='bridge');
-  if(!isActualBuilding&&b.id!==selected)continue;
+  if(!isActualBuilding(b)&&b.id!==selected)continue;
   const labelY=buildingRoofY(b)+3.5;
   const p=project(b.x,labelY,b.z);
   if(!p)continue;
@@ -517,7 +557,7 @@ async function fetchChecked(url){
  return r;
 }
 
-async function init(){
+async function init(skipIntro=false){
  if(!gl){
   const err=Error('NO_WEBGL2'); err.code='NO_WEBGL2'; throw err;
  }
@@ -565,20 +605,28 @@ async function init(){
  shadowGeometry=geometry.filter((_,idx)=>SHADOW_FLAGS[idx]===1);
  gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
  ready=true;$('err').hidden=true;
- // Launch Top-Down South-Up overview -> FPV curving swoop to Front Gate & Central Main Building!
- startIntro();
+ if(skipIntro){
+  clampCamera();
+  updateVPMatrix();
+  render();
+  drawLabels();
+ }else{
+  // Launch Top-Down South-Up overview -> FPV curving swoop to Front Gate & Central Main Building!
+  startIntro();
+ }
 }
 
 canvas.addEventListener('webglcontextlost',e=>{
  e.preventDefault();
  stopIntro(true);
+ stopSettle();
  contextLost=true; ready=false;
  $('err').hidden=false;
  $('err').textContent='三维渲染上下文暂时挂起，正在恢复…';
 });
 canvas.addEventListener('webglcontextrestored',()=>{
  contextLost=false;
- init().catch(handleInitError);
+ init(true).catch(handleInitError);
 });
 
 const changeZoom=factor=>{markInteracting();dist=Math.max(MIN_DIST,Math.min(MAX_DIST,dist/factor));update(true);};
@@ -600,6 +648,7 @@ let mouseDrag=null, pinchState=null, tapCandidate=null;
 function pickClosestUnoccludedBuilding(clientX,clientY,maxPx){
  const [ex,ey,ez]=getEye();
  const pt=buildings.map(b=>{
+  if(!isActualBuilding(b))return null;
   if(isBuildingOccluded(b,ex,ey,ez))return null;
   const p=project(b.x,12,b.z);
   return p?[Math.hypot(p[0]-clientX,p[1]-clientY),b]:null;
@@ -766,6 +815,7 @@ window.receiveCampusConfig=function(raw){
 
 onmessage=e=>{
  if(e.source!==parent)return;
+ if(window.location.origin&&window.location.origin!=='null'&&e.origin!==window.location.origin)return;
  try{window.receiveCampusConfig(e.data);}catch(_){}
 };
 

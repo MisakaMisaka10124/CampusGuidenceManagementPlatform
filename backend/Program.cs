@@ -758,6 +758,8 @@ app.MapPost("/api/repair", (RepairInput f, HttpContext c) => db.Change(s => {
     s.TryNotifyRole("admin", "repair", "新设施报修工单", $"{owner} 提交报修（{loc}）：{f.Note.Trim()}", "repairs", repairId.ToString(), excludeUser: owner);
 })).RequireAuthorization();
 
+const int MaxPinnedAnnouncements = 5;
+
 app.MapPost("/api/announce", (AnnounceInput f, HttpContext c) => db.Change(s => {
     Store.Text(f.Title, max: 300, label: "公告标题");
     Store.Text(f.Body, max: 2000, label: "公告正文");
@@ -765,7 +767,10 @@ app.MapPost("/api/announce", (AnnounceInput f, HttpContext c) => db.Change(s => 
     var authorUser = s.FindUser(authorId);
     var authorDisplay = authorUser != null && !string.IsNullOrWhiteSpace(authorUser.RealName) ? authorUser.RealName : authorId;
     var annId = Guid.NewGuid();
-    int pinned = f.Pinned == 1 ? 1 : 0;
+    int pinned = f.Pinned != 0 ? 1 : 0;
+    if (pinned == 1) {
+        Store.Check(s.Announcements.Count(a => a.Pinned == 1) < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
+    }
     s.Announcements.Add(new(annId, f.Title.Trim(), f.Body.Trim(), authorDisplay, CampusClock.Now, pinned, authorId));
     var prefix = pinned == 1 ? "【重要置顶】" : "校园公告：";
     s.TryNotifyAllUsers("announce", $"{prefix}{f.Title.Trim()}", f.Body.Trim().Length > 120 ? f.Body.Trim()[..120] + "…" : f.Body.Trim(), "announcements", annId.ToString(), excludeUser: authorId);
@@ -785,6 +790,9 @@ app.MapPost("/api/announce/update", (AnnounceUpdateInput f, HttpContext c) => db
     Store.Text(nextTitle, max: 300, label: "公告标题");
     Store.Text(nextBody, max: 2000, label: "公告正文");
     int nextPinned = f.Pinned.HasValue ? (f.Pinned.Value != 0 ? 1 : 0) : cur.Pinned;
+    if (nextPinned == 1 && cur.Pinned != 1) {
+        Store.Check(s.Announcements.Count(a => a.Id != cur.Id && a.Pinned == 1) < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
+    }
     s.Announcements[i] = cur with { Title = nextTitle, Body = nextBody, Pinned = nextPinned };
 })).RequireAuthorization(p => p.RequireRole("admin", "teacher"));
 
@@ -1218,7 +1226,7 @@ management.MapPost("/role", (RoleChange f) => db.Change(s => {
 }));
 
 management.MapPost("/class", (ClassInput c) => db.Change(s => {
-    s.UpsertClass(new SchoolClass(c.Id, c.Name, c.Grade, c.Department), isEditOnly: c.IsEdit == true);
+    s.UpsertClass(new SchoolClass(c.Id, c.Name, c.Grade, c.Department), isEditOnly: c.IsEdit == true, allowOverwrite: false);
 }));
 
 management.MapPost("/class/delete", (KeyInput f) => db.Change(s => {
@@ -1357,7 +1365,7 @@ management.MapPost("/import", (ImportInput f) => {
         for (int idx = 0; idx < classes.Length; idx++) {
             var cl = classes[idx];
             try {
-                bool mutated = s.UpsertClass(cl, isEditOnly: false);
+                bool mutated = s.UpsertClass(cl, isEditOnly: false, allowOverwrite: true);
                 succeeded++;
                 if (mutated) actualMutations++;
                 else skippedDuplicate++;
@@ -2323,7 +2331,7 @@ class State {
         || Bookings.Any(b => b.Id != skip && b.Room == room && b.Date == date && b.Start < end && b.End > start && IsBookingOccupying(b, now))
         || IsRoomInMaintenanceAt(room, date, start, now);
 
-    public bool UpsertClass(SchoolClass c, bool isEditOnly) {
+    public bool UpsertClass(SchoolClass c, bool isEditOnly, bool allowOverwrite = false) {
         var id = (c.Id ?? "").Trim();
         Store.Check(id.Length is >= 2 and <= 32, "班级编号需 2 至 32 字");
         Store.Text(c.Name, max: 128, label: "班级名称");
@@ -2341,6 +2349,9 @@ class State {
         if (i < 0) {
             Classes.Add(normalized);
             return true;
+        }
+        if (!allowOverwrite) {
+            throw new ConflictDataException($"班级编号「{id}」已存在，请更换编号或直接编辑原班级");
         }
         var next = normalized with { Id = Classes[i].Id };
         if (Classes[i] == next) return false;
@@ -3032,15 +3043,26 @@ class Store : IDisposable {
     };
 
     void Save(State old, State current) {
-        // Phase 1: Bottom-up deletions first so child foreign keys never block parent row removal
+        // Phase 1: Bottom-up deletions ONLY (never UPDATE retained rows during prune; case-insensitive for string PKs) (F-40)
+        static object NormKey(object k) => k is string s ? s.ToUpperInvariant() : k;
+
         List<T> PruneDeleted<T, TKey>(string table, List<T> before, List<T> after, Func<T, TKey> keyOf)
             where T : notnull
             where TKey : notnull {
             if (before.Count == 0) return before;
-            var keepKeys = after.Select(keyOf).ToHashSet();
-            if (before.All(x => keepKeys.Contains(keyOf(x)))) return before;
-            var remaining = before.Where(x => keepKeys.Contains(keyOf(x))).ToList();
-            db.Sync(table, before, remaining);
+            var keepKeys = new HashSet<object>(after.Select(x => NormKey(keyOf(x))));
+            var toDelete = new List<object>();
+            var remaining = new List<T>(before.Count);
+            foreach (var row in before) {
+                var rawKey = keyOf(row);
+                if (keepKeys.Contains(NormKey(rawKey))) {
+                    remaining.Add(row);
+                } else {
+                    toDelete.Add(rawKey);
+                }
+            }
+            if (toDelete.Count == 0) return before;
+            db.DeleteIds<T>(table, toDelete);
             return remaining;
         }
 

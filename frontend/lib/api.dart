@@ -7,6 +7,21 @@ import 'session_web.dart' if (dart.library.io) 'session_native.dart';
 
 typedef RowData = Map<String, dynamic>;
 
+class ApiException implements Exception {
+  final String message;
+  final int statusCode;
+  final RowData data;
+
+  const ApiException(
+    this.message, {
+    this.statusCode = 0,
+    this.data = const {},
+  });
+
+  @override
+  String toString() => message;
+}
+
 class CampusApi {
   final http.Client client = sessionClient();
 
@@ -36,14 +51,16 @@ class CampusApi {
   Future<RowData> session() async {
     final r = await client.get(endpoint('session'));
     if (r.statusCode != 200) {
-      throw Exception('无法校验登录状态');
+      throw ApiException('无法校验登录状态', statusCode: r.statusCode);
     }
     return jsonDecode(utf8.decode(r.bodyBytes)) as RowData;
   }
 
   Future<RowData> state() async {
     final r = await client.get(endpoint('state'));
-    if (r.statusCode != 200) throw Exception('无法读取校园数据');
+    if (r.statusCode != 200) {
+      throw ApiException('无法读取校园数据', statusCode: r.statusCode);
+    }
     return jsonDecode(utf8.decode(r.bodyBytes)) as RowData;
   }
 
@@ -51,15 +68,17 @@ class CampusApi {
     final r = await client.get(endpoint(path));
     if (r.statusCode >= 400) {
       String message = '下载失败（HTTP ${r.statusCode}）';
+      RowData decoded = const {};
       if (r.bodyBytes.isNotEmpty) {
         try {
           final raw = jsonDecode(utf8.decode(r.bodyBytes));
-          if (raw is Map<String, dynamic> && raw['error'] is String) {
-            message = raw['error'] as String;
+          if (raw is Map<String, dynamic>) {
+            decoded = raw;
+            if (raw['error'] is String) message = raw['error'] as String;
           }
         } catch (_) {}
       }
-      throw Exception(message);
+      throw ApiException(message, statusCode: r.statusCode, data: decoded);
     }
     return utf8.decode(r.bodyBytes);
   }
@@ -74,9 +93,11 @@ class CampusApi {
     };
     final r = await client.get(endpoint('captcha', q));
     if (r.statusCode == 429) {
-      throw Exception('验证码请求过于频繁，请稍后再试');
+      throw const ApiException('验证码请求过于频繁，请稍后再试', statusCode: 429);
     }
-    if (r.statusCode != 200) throw Exception('无法加载验证码');
+    if (r.statusCode != 200) {
+      throw ApiException('无法加载验证码', statusCode: r.statusCode);
+    }
     return jsonDecode(utf8.decode(r.bodyBytes)) as RowData;
   }
 
@@ -104,7 +125,7 @@ class CampusApi {
               429 => '操作过于频繁，请稍后再试',
               _ => '提交失败（HTTP ${r.statusCode}）',
             };
-        throw Exception(message);
+        throw ApiException(message, statusCode: r.statusCode, data: decoded);
       }
       return decoded;
     } finally {
