@@ -28,12 +28,16 @@ class _Field {
   });
 }
 
+/// form() 通过 escapeAction 按钮关闭时返回的标记键。
+const formEscapeKey = '__escape';
+
 extension Resources on _Campus {
   Future<Map<String, String>?> form(
     String title,
     List<_Field> fields, {
     String action = '保存',
     bool dismissible = true,
+    String? escapeAction,
   }) async {
     final values = {
       for (final f in fields)
@@ -147,6 +151,11 @@ extension Resources on _Campus {
           actions: [
             if (dismissible)
               GlassButton(text: '取消', onPressed: () => Navigator.pop(c)),
+            if (escapeAction != null)
+              GlassButton(
+                text: escapeAction,
+                onPressed: () => Navigator.pop(c, {formEscapeKey: '1'}),
+              ),
             GlassButton(
               primary: true,
               text: action,
@@ -194,7 +203,12 @@ extension Resources on _Campus {
       ],
       action: '更新密码',
       dismissible: !forced,
+      escapeAction: forced ? '退出登录' : null,
     );
+    if (f != null && f[formEscapeKey] == '1') {
+      await logout();
+      return;
+    }
     if (f != null) {
       if (await submit(ApiPaths.password, f)) {
         message('密码已安全更新，历史旧会话已失效');
@@ -905,16 +919,20 @@ extension Resources on _Campus {
   }) async {
     try {
       final ics = await api.getText(ApiPaths.timetableIcs, query);
+      if (!ics.trimLeft().startsWith('BEGIN:VCALENDAR')) {
+        message('导出失败：服务器返回的不是有效的 .ics 日历内容');
+        return;
+      }
       final saved = await downloadTextFile(
         fileName,
         ics,
         mimeType: 'text/calendar;charset=utf-8',
       );
       if (saved != null && saved.isNotEmpty) {
-        message('已导出 $saved，可直接导入系统日历（已跳过法定节假日）');
+        message('已开始下载 $saved，可导入系统日历（已跳过法定节假日）');
       } else {
         await Clipboard.setData(ClipboardData(text: ics));
-        message('已将标准 .ics 日历内容复制到剪贴板，保存为 .ics 文件即可导入系统日历');
+        message('当前终端不支持直接保存文件，已将 .ics 日历内容复制到剪贴板；请在电脑上保存为 .ics 文件后导入日历');
       }
     } on ApiException catch (e) {
       message(e.message);
@@ -2862,6 +2880,20 @@ extension Resources on _Campus {
     }
   }
 
+  Future<void> _loadAndPreviewRepairPhoto(String repairId, String caption) async {
+    try {
+      final res = await api.getJson(ApiPaths.repairPhoto, {'id': repairId});
+      final dataUrl = safeStr(res['photoData']);
+      if (_decodeDataUrlImage(dataUrl) == null) {
+        message('照片数据无法解析');
+        return;
+      }
+      await _previewRepairPhoto(dataUrl, caption);
+    } catch (e) {
+      message(e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
   Future<void> _previewRepairPhoto(String dataUrl, String caption) async {
     final bytes = _decodeDataUrlImage(dataUrl);
     if (bytes == null) return;
@@ -3066,10 +3098,14 @@ extension Resources on _Campus {
                         onPressed: busy
                             ? null
                             : () async {
+                                if (!supportsBrowserFileUpload) {
+                                  message('当前 App 端暂不支持选择相册照片，请在网页端提交带照片的报修，或仅填写文字描述');
+                                  return;
+                                }
                                 final picked = await pickLocalImageDataUrl();
                                 if (picked == null) {
                                   if (photoData.isEmpty) {
-                                    message('未选择照片或当前终端暂不支持本地图片压缩上传');
+                                    message('未选择照片或图片压缩失败');
                                   }
                                   return;
                                 }
@@ -3280,7 +3316,7 @@ extension Resources on _Campus {
                 final exp = formatTimestamp(r['expectedEnd']);
                 final cat = safeStr(r['category'], '其他');
                 final urg = safeStr(r['urgency'], '一般');
-                final photo = safeStr(r['photoData']);
+                final hasPhoto = r['hasPhoto'] == true;
                 final rating = safeInt(r['rating']);
                 final feedback = safeStr(r['feedback']);
                 final owner = safeStr(r['owner']);
@@ -3288,8 +3324,6 @@ extension Resources on _Campus {
                     st == '已完成' &&
                     rating == 0 &&
                     (admin || (me.isNotEmpty && owner.toLowerCase() == me));
-                final thumbBytes =
-                    photo.isNotEmpty ? _decodeDataUrlImage(photo) : null;
                 final locText = safeStr(r['room']).isEmpty
                     ? buildingName(safeStr(r['building']))
                     : roomName(safeStr(r['room']));
@@ -3390,23 +3424,15 @@ extension Resources on _Campus {
                                 weight: FontWeight.w600,
                               ),
                             ],
-                            if (thumbBytes != null) ...[
+                            if (hasPhoto) ...[
                               const SizedBox(height: 8),
-                              GestureDetector(
-                                onTap: () => _previewRepairPhoto(
-                                  photo,
+                              GlassButton(
+                                compact: true,
+                                icon: Icons.photo_outlined,
+                                text: '查看现场照片',
+                                onPressed: () => _loadAndPreviewRepairPhoto(
+                                  safeStr(r['id']),
                                   '$locText · ${safeStr(r['note'])}',
-                                ),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: SizedBox(
-                                    width: 96,
-                                    height: 64,
-                                    child: Image.memory(
-                                      thumbBytes,
-                                      fit: BoxFit.cover,
-                                    ),
-                                  ),
                                 ),
                               ),
                             ],

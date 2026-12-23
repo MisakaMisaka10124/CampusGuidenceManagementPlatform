@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id), canvas=$('gl')||document.querySelector('canvas'), fxCanvas=$('fx'), fxCtx=fxCanvas?fxCanvas.getContext('2d'):null, fallbackImg=$('fallback');
 const gl=canvas.getContext('webgl2',{antialias:true,alpha:false})||canvas.getContext('webgl2');
-const ASSET_VER='?v=13';
+const ASSET_VER='?v=14';
 const FOV_Y=48*Math.PI/180;
 const MIN_DIST=28, MAX_DIST=430;
 const MIN_PITCH=0.16, MAX_PITCH=1.10;
@@ -368,11 +368,12 @@ function startIntro(){
  introRaf=requestAnimationFrame(step);
 }
 
-const safeTargetOrigin=(window.location.origin&&window.location.origin!=='null')?window.location.origin:'*';
+// opaque origin（null）时无法限定接收方，宁可不发也不广播给任意父页面
+const safeTargetOrigin=(window.location.origin&&window.location.origin!=='null')?window.location.origin:null;
 const notify=(kind,data={})=>{
  if(window.CampusBridge&&window.CampusBridge.postMessage){
   window.CampusBridge.postMessage(JSON.stringify({kind,...data}));
- }else if(parent&&parent!==window){
+ }else if(parent&&parent!==window&&safeTargetOrigin){
   parent.postMessage(JSON.stringify({kind,...data}),safeTargetOrigin);
  }
 };
