@@ -4727,11 +4727,14 @@ sealed class CampusKeyRepository : IXmlRepository {
     }
     public IReadOnlyCollection<XElement> GetAllElements() {
         var list = new List<XElement>();
-        foreach (var path in Directory.EnumerateFiles(dir, "key-*.xml")) list.Add(XElement.Load(path));
+        foreach (var path in Directory.EnumerateFiles(dir, "key-*")) {
+            if (path.EndsWith(".tmp", StringComparison.Ordinal)) continue;
+            try { list.Add(XElement.Load(path)); } catch (System.Xml.XmlException) { }
+        }
         return list;
     }
     public void StoreElement(XElement element, string friendlyName) {
-        var path = Path.Combine(dir, friendlyName);
+        var path = Path.Combine(dir, friendlyName.EndsWith(".xml", StringComparison.Ordinal) ? friendlyName : friendlyName + ".xml");
         var tmp = path + ".tmp";
         using (var s = File.Create(tmp)) element.Save(s);
         File.Move(tmp, path, true);
