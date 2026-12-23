@@ -1,6 +1,7 @@
 import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:pointer_interceptor/pointer_interceptor.dart';
 
 import 'glass_native.dart' if (dart.library.js_interop) 'glass_web.dart';
 
@@ -25,7 +26,7 @@ class CampusPalette {
   Color get line =>
       dark ? const Color(0x26FFFFFF) : const Color(0x1A000000);
 
-  /// 100% solid cool neutral background for secondary full-screen pages
+  /// Cool neutral background for secondary full-screen pages (used translucently over scene)
   Color get solidPageBg =>
       dark ? const Color(0xFF111114) : const Color(0xFFF5F5F7);
   Color get solidCardBg =>
@@ -34,9 +35,9 @@ class CampusPalette {
       dark ? const Color(0xFF2C2C2E) : const Color(0xFFE5E5EA);
 
   Color get cardFill =>
-      dark ? const Color(0xA81C1C1E) : const Color(0xCCFFFFFF);
+      dark ? const Color(0xB81C1C1E) : const Color(0xD4FFFFFF);
   Color get inputFill =>
-      dark ? const Color(0xB3242428) : const Color(0xFFF2F2F7);
+      dark ? const Color(0xB3242428) : const Color(0xEBF2F2F7);
 
   // Liquid Glass translucent gradient stops & specular rim
   Color get glassTop =>
@@ -48,7 +49,7 @@ class CampusPalette {
   Color get glassBorder =>
       dark ? const Color(0x38FFFFFF) : const Color(0xF0FFFFFF);
 
-  // Unified semantic status badges (non-selection indicators only)
+  // Unified semantic status badges (shared identically between classroom list & 3D scene)
   Color get freeColor => dark ? const Color(0xFF34D399) : const Color(0xFF059669);
   Color get busyColor => dark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
   Color get warnColor => dark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
@@ -64,6 +65,7 @@ Text label(
   FontWeight weight = FontWeight.w500,
   int? maxLines,
   TextOverflow? overflow,
+  bool tabularFigures = false,
 }) => BuilderText(
   s,
   explicitSize: size,
@@ -71,18 +73,22 @@ Text label(
   explicitWeight: weight,
   maxLines: maxLines,
   overflow: overflow,
+  tabularFigures: tabularFigures,
 );
 
 class BuilderText extends Text {
   final Color? explicitColor;
   final double explicitSize;
   final FontWeight explicitWeight;
+  final bool tabularFigures;
+
   const BuilderText(
     super.data, {
     super.key,
     this.explicitSize = 16,
     this.explicitColor,
     this.explicitWeight = FontWeight.w500,
+    this.tabularFigures = false,
     super.maxLines,
     super.overflow,
   });
@@ -99,6 +105,9 @@ class BuilderText extends Text {
         color: explicitColor ?? p.ink,
         fontWeight: explicitWeight,
         height: 1.38,
+        fontFeatures: tabularFigures
+            ? const [FontFeature.tabularFigures()]
+            : null,
       ),
     );
   }
@@ -111,12 +120,12 @@ BoxDecoration panel(
 }) {
   final p = CampusPalette.of(context);
   return BoxDecoration(
-    color: color ?? p.solidCardBg,
+    color: color ?? p.cardFill,
     borderRadius: BorderRadius.circular(radius),
-    border: Border.all(color: p.solidCardBorder, width: 1),
+    border: Border.all(color: p.glassBorder, width: 1),
     boxShadow: [
       BoxShadow(
-        color: p.dark ? const Color(0x40000000) : const Color(0x0D000000),
+        color: p.dark ? const Color(0x40000000) : const Color(0x10000000),
         blurRadius: 20,
         offset: const Offset(0, 6),
       ),
@@ -128,7 +137,7 @@ BoxDecoration panel(
 /// - On iOS (`useAppleNativeLiquidGlass == true` and `nativeIosGlass == true`):
 ///   renders Apple's official OS-level `UIGlassEffect` (`UIVisualEffectView`) over the 3D scene.
 /// - On Android & Web:
-///   renders custom multi-layer Flutter refractive Liquid Glass (Gaussian BackdropFilter +
+///   renders multi-layer Flutter refractive Liquid Glass (Gaussian BackdropFilter +
 ///   3-stop refractive sheen + crisp specular rim + soft floating shadow).
 class Glass extends StatelessWidget {
   final Widget child;
@@ -136,7 +145,6 @@ class Glass extends StatelessWidget {
   final double? alpha;
   final EdgeInsets? margin;
   final EdgeInsets? padding;
-  final bool blurScene;
   final bool nativeIosGlass;
   final double sigma;
 
@@ -147,7 +155,6 @@ class Glass extends StatelessWidget {
     this.alpha,
     this.margin,
     this.padding,
-    this.blurScene = false,
     this.nativeIosGlass = true,
     this.sigma = 18,
   });
@@ -158,7 +165,6 @@ class Glass extends StatelessWidget {
     final padded =
         padding != null ? Padding(padding: padding!, child: child) : child;
 
-    // iOS Official OS-level Liquid Glass (UIGlassEffect / UIVisualEffectView)
     if (useAppleNativeLiquidGlass && nativeIosGlass) {
       return RepaintBoundary(
         child: Container(
@@ -196,7 +202,6 @@ class Glass extends StatelessWidget {
       );
     }
 
-    // Custom Flutter Multi-Layer Refractive Liquid Glass (Android & Web)
     final topCol = alpha != null
         ? (p.dark ? const Color(0xFF28282E) : Colors.white)
               .withValues(alpha: alpha!)
@@ -270,7 +275,6 @@ class GlassButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = CampusPalette.of(context);
-    // Apple monochrome button: primary is sleek dark squircle in light mode, white squircle in dark mode
     final bg = primary
         ? (p.dark ? const Color(0xFFF5F5F7) : const Color(0xFF1C1C1E))
         : (p.dark ? const Color(0x882C2C30) : const Color(0xD9FFFFFF));
@@ -327,6 +331,7 @@ class GlassDialog extends StatelessWidget {
   final Widget content;
   final List<Widget> actions;
   final double maxWidth;
+  final bool dismissible;
 
   const GlassDialog({
     super.key,
@@ -334,6 +339,7 @@ class GlassDialog extends StatelessWidget {
     required this.content,
     this.actions = const [],
     this.maxWidth = 440,
+    this.dismissible = true,
   });
 
   @override
@@ -368,12 +374,13 @@ class GlassDialog extends StatelessWidget {
                           ),
                         ),
                       ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        tooltip: '关闭',
-                        onPressed: () => Navigator.of(context).maybePop(),
-                        icon: Icon(Icons.close_rounded, color: p.muted, size: 21),
-                      ),
+                      if (dismissible)
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: '关闭',
+                          onPressed: () => Navigator.of(context).maybePop(),
+                          icon: Icon(Icons.close_rounded, color: p.muted, size: 21),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 10),
@@ -390,6 +397,274 @@ class GlassDialog extends StatelessWidget {
                 ],
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Opens a PointerInterceptor-protected Liquid Glass option picker modal.
+/// Completely replaces native DropdownButton overlays so clicks are NEVER swallowed by the WebGL iframe (F1)
+/// and zero legacy cold-blue dropdown backgrounds remain.
+Future<String?> showGlassOptionPicker({
+  required BuildContext context,
+  required String title,
+  required Map<String, String> options,
+  required String currentValue,
+}) {
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  return showGeneralDialog<String>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: '关闭选项',
+    barrierColor: Colors.black.withValues(alpha: dark ? 0.48 : 0.24),
+    transitionDuration: const Duration(milliseconds: 220),
+    pageBuilder: (c, _, __) {
+      final p = CampusPalette.of(c);
+      final entries = options.entries.toList();
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned.fill(
+            child: PointerInterceptor(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () => Navigator.of(c).maybePop(),
+                child: const SizedBox.expand(),
+              ),
+            ),
+          ),
+          PointerInterceptor(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 380,
+                  maxHeight: MediaQuery.sizeOf(c).height * 0.72,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: Material(
+                    color: Colors.transparent,
+                    child: Glass(
+                      radius: 26,
+                      padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  title,
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w700,
+                                    color: p.ink,
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                onPressed: () => Navigator.of(c).maybePop(),
+                                icon: Icon(Icons.close_rounded, color: p.muted, size: 20),
+                              ),
+                            ],
+                          ),
+                          Divider(height: 12, color: p.line),
+                          if (entries.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 20),
+                              child: Center(
+                                child: Text(
+                                  '暂无可选项',
+                                  style: TextStyle(color: p.muted, fontSize: 15),
+                                ),
+                              ),
+                            )
+                          else
+                            Flexible(
+                              child: ListView.builder(
+                                shrinkWrap: true,
+                                itemCount: entries.length,
+                                itemBuilder: (_, idx) {
+                                  final e = entries[idx];
+                                  final selected = e.key == currentValue;
+                                  return Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 2),
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(14),
+                                      onTap: () => Navigator.of(c).pop(e.key),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 11,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: selected
+                                              ? p.accentSoft
+                                              : Colors.transparent,
+                                          borderRadius: BorderRadius.circular(14),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                e.value,
+                                                style: TextStyle(
+                                                  fontSize: 15.5,
+                                                  fontWeight: selected
+                                                      ? FontWeight.w700
+                                                      : FontWeight.w500,
+                                                  color: selected ? p.ink : p.muted,
+                                                ),
+                                              ),
+                                            ),
+                                            if (selected)
+                                              Icon(
+                                                Icons.check_rounded,
+                                                size: 19,
+                                                color: p.ink,
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+    transitionBuilder: (c, anim, _, child) {
+      final curved = CurvedAnimation(
+        parent: anim,
+        curve: Curves.easeOutBack,
+        reverseCurve: Curves.easeInCubic,
+      );
+      return FadeTransition(
+        opacity: CurvedAnimation(parent: anim, curve: Curves.easeOut),
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.92, end: 1.0).animate(curved),
+          child: child,
+        ),
+      );
+    },
+  );
+}
+
+/// Monochrome Liquid Glass select field replacing native DropdownButton & DropdownButtonFormField.
+class GlassSelectField extends StatelessWidget {
+  final String title;
+  final String value;
+  final Map<String, String> choices;
+  final ValueChanged<String> onChanged;
+  final bool expanded;
+  final bool showLabelCaption;
+
+  const GlassSelectField({
+    super.key,
+    required this.title,
+    required this.value,
+    required this.choices,
+    required this.onChanged,
+    this.expanded = false,
+    this.showLabelCaption = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = CampusPalette.of(context);
+    final display = choices[value] ?? (value.isNotEmpty ? value : title);
+    final hasValue = choices.containsKey(value);
+    final content = Row(
+      mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
+      children: [
+        if (expanded)
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (showLabelCaption)
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: p.muted,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                Text(
+                  display,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                    color: hasValue ? p.ink : p.muted,
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          Flexible(
+            child: Text(
+              display,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w600,
+                color: hasValue ? p.ink : p.muted,
+              ),
+            ),
+          ),
+        const SizedBox(width: 6),
+        Icon(Icons.unfold_more_rounded, size: 19, color: p.muted),
+      ],
+    );
+
+    return Semantics(
+      label: title,
+      button: true,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(13),
+          onTap: choices.isEmpty
+              ? null
+              : () async {
+                  final picked = await showGlassOptionPicker(
+                    context: context,
+                    title: '选择$title',
+                    options: choices,
+                    currentValue: value,
+                  );
+                  if (picked != null) onChanged(picked);
+                },
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: 13,
+              vertical: showLabelCaption ? 8 : 11,
+            ),
+            decoration: BoxDecoration(
+              color: p.inputFill,
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(color: p.glassBorder),
+            ),
+            child: content,
           ),
         ),
       ),

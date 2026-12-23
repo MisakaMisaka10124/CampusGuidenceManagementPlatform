@@ -116,16 +116,21 @@ final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
   }
 }
 
-final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHandler {
+final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHandler, WKNavigationDelegate {
   private let webView: WKWebView
   private let channel: FlutterMethodChannel
+
+  private static func isAllowedLoopback(_ url: URL?) -> Bool {
+    guard let u = url else { return false }
+    return u.scheme == "http" && u.host == "127.0.0.1"
+  }
 
   init(frame: CGRect, viewId: Int64, args: Any?, messenger: FlutterBinaryMessenger) {
     let contentController = WKUserContentController()
     let bridgeScript = WKUserScript(
       source: "window.CampusBridge = { postMessage: function(msg) { window.webkit.messageHandlers.CampusBridge.postMessage(String(msg)); } };",
       injectionTime: .atDocumentStart,
-      forMainFrameOnly: false
+      forMainFrameOnly: true
     )
     contentController.addUserScript(bridgeScript)
 
@@ -146,17 +151,21 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
     )
     super.init()
 
+    webView.navigationDelegate = self
     contentController.add(WeakScriptHandler(self), name: "CampusBridge")
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self = self else { result(nil); return }
       switch call.method {
       case "loadUrl":
-        if let urlStr = call.arguments as? String, let url = URL(string: urlStr) {
+        if let urlStr = call.arguments as? String,
+           let url = URL(string: urlStr),
+           Self.isAllowedLoopback(url) {
           self.webView.load(URLRequest(url: url))
         }
         result(nil)
       case "sendConfig":
-        if let jsonStr = call.arguments as? String {
+        if let jsonStr = call.arguments as? String,
+           Self.isAllowedLoopback(self.webView.url) {
           let encoded = (try? JSONSerialization.data(withJSONObject: [jsonStr]))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "[\"{}\"]"
           let js = "if(window.receiveCampusConfig){window.receiveCampusConfig((\(encoded))[0]);}"
@@ -170,15 +179,32 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
 
     if let params = args as? [String: Any],
        let initialUrl = params["url"] as? String,
-       let url = URL(string: initialUrl) {
+       let url = URL(string: initialUrl),
+       Self.isAllowedLoopback(url) {
       webView.load(URLRequest(url: url))
     }
   }
 
-  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-    if message.name == "CampusBridge", let body = message.body as? String {
-      channel.invokeMethod("onEvent", arguments: body)
+  func webView(
+    _ webView: WKWebView,
+    decidePolicyFor navigationAction: WKNavigationAction,
+    decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+  ) {
+    if Self.isAllowedLoopback(navigationAction.request.url) {
+      decisionHandler(.allow)
+    } else {
+      decisionHandler(.cancel)
     }
+  }
+
+  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    guard message.name == "CampusBridge",
+          message.frameInfo.isMainFrame,
+          message.frameInfo.securityOrigin.host == "127.0.0.1",
+          let body = message.body as? String else {
+      return
+    }
+    channel.invokeMethod("onEvent", arguments: body)
   }
 
   func view() -> UIView {
@@ -186,6 +212,10 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
   }
 
   deinit {
+    channel.setMethodCallHandler(nullHandler)
+    webView.navigationDelegate = nil
     webView.configuration.userContentController.removeScriptMessageHandler(forName: "CampusBridge")
   }
+
+  private let nullHandler: FlutterMethodCallHandler? = nil
 }

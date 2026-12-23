@@ -55,8 +55,16 @@ class _CampusAppState extends State<CampusApp> {
         selectedColor: p.accentSoft,
         side: BorderSide(color: p.solidCardBorder),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        labelStyle: TextStyle(fontSize: 14.5, color: p.muted, fontWeight: FontWeight.w500),
-        secondaryLabelStyle: TextStyle(fontSize: 14.5, color: p.ink, fontWeight: FontWeight.w700),
+        labelStyle: TextStyle(
+          fontSize: 14.5,
+          color: p.muted,
+          fontWeight: FontWeight.w500,
+        ),
+        secondaryLabelStyle: TextStyle(
+          fontSize: 14.5,
+          color: p.ink,
+          fontWeight: FontWeight.w700,
+        ),
         checkmarkColor: p.ink,
       ),
       sliderTheme: SliderThemeData(
@@ -85,8 +93,10 @@ class _CampusAppState extends State<CampusApp> {
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: p.inputFill,
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 12,
+        ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(13),
           borderSide: BorderSide(color: p.glassBorder),
@@ -129,7 +139,6 @@ class Campus extends StatefulWidget {
   State<Campus> createState() => _Campus();
 }
 
-// 6 full-screen pages (navigation & heatmap are floating frosted-glass popovers over the 3D scene)
 const pages = ['建筑目录', '我的课表', '教室资源', '预约管理', '设施报修', '公告'];
 const icons = [
   Icons.apartment_rounded,
@@ -140,15 +149,44 @@ const icons = [
   Icons.campaign_outlined,
 ];
 
-String day(DateTime d) => d.toIso8601String().substring(0, 10);
+String safeStr(dynamic v) => v?.toString() ?? '';
+int safeInt(dynamic v, [int fallback = 0]) => v is int
+    ? v
+    : (v is num ? v.round() : (int.tryParse(v?.toString() ?? '') ?? fallback));
+double safeDouble(dynamic v, [double fallback = 0]) =>
+    v is num ? v.toDouble() : (double.tryParse(v?.toString() ?? '') ?? fallback);
+
+String day(DateTime d) =>
+    '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
 String clock(int m) =>
     '${(m ~/ 60).toString().padLeft(2, '0')}:${(m % 60).toString().padLeft(2, '0')}';
+
+String formatTimestamp(dynamic raw) {
+  final s = safeStr(raw).trim();
+  if (s.isEmpty) return '';
+  final dt = DateTime.tryParse(s);
+  if (dt != null) {
+    final local = dt.toUtc().add(const Duration(hours: 8));
+    return '${day(local)} ${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
+  }
+  final cleaned = s.replaceFirst('T', ' ');
+  return cleaned.length > 16 ? cleaned.substring(0, 16) : cleaned;
+}
+
 String roleLabel(String? r) => switch (r) {
   'admin' => '管理员',
   'teacher' => '教师',
   'student' => '学生',
+  'disabled' => '已停用',
   _ => '访客',
 };
+
+int _initialSlotStart() {
+  final now = DateTime.now();
+  final m = ((now.hour * 60 + now.minute + 29) ~/ 30) * 30;
+  return m.clamp(480, 1350);
+}
 
 class _Campus extends State<Campus> with TickerProviderStateMixin {
   void updateView(VoidCallback update) {
@@ -169,10 +207,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       routeA = 'main',
       routeB = 'arts';
   int page = 0,
+      _targetPage = 0,
       heatTab = 0,
       hour = DateTime.now().hour,
-      start = 540,
-      end = 660,
+      start = _initialSlotStart(),
+      end = (_initialSlotStart() + 90).clamp(30, 1440),
       capacity = 0,
       floor = 0,
       focus = 0,
@@ -186,7 +225,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       settingsOpen = false,
       onlyFree = false,
       sidebarOpen = true,
-      uiHovering = false;
+      uiHovering = false,
+      syncStale = false,
+      _returnToPortraitSettings = false,
+      _wasNarrow = false,
+      _promptedForcePassword = false;
   double navButtonY = 230;
   Timer? timer, syncTimer;
   int requestVersion = 0;
@@ -194,8 +237,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   late final AnimationController reveal = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 620),
-    reverseDuration: const Duration(milliseconds: 420),
+    duration: const Duration(milliseconds: 560),
+    reverseDuration: const Duration(milliseconds: 380),
     value: 0,
   );
   late final AnimationController navCtrl = AnimationController(
@@ -221,22 +264,42 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   Offset revealCenter = Offset.zero;
 
-  List<RowData> rows(String k) => List<RowData>.from(data?[k] ?? []);
+  List<RowData> rows(String k) {
+    final raw = data?[k];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((m) => Map<String, dynamic>.from(m))
+        .toList();
+  }
+
   bool get signed => data?['user'] != null;
   bool get admin => data?['admin'] == true;
   bool get teacher => data?['teacher'] == true;
-  String get currentRole => (data?['role'] as String?) ?? '';
+  bool get mustChangePassword => signed && data?['mustChangePassword'] == true;
+  String get currentRole => safeStr(data?['role']);
+
+  DateTime get campusNow {
+    final raw = safeStr(data?['serverTime']);
+    final parsed = DateTime.tryParse(raw);
+    if (parsed != null) {
+      return parsed.toUtc().add(const Duration(hours: 8));
+    }
+    return DateTime.now();
+  }
+
+  DateTime get campusToday {
+    final n = campusNow;
+    return DateTime(n.year, n.month, n.day);
+  }
 
   List<int> get visiblePageIndices {
     if (!signed || currentRole.isEmpty) {
-      // 访客：建筑目录(0)、教室资源(2)、公告(5)（看不见设施报修、课表、预约；可见校园导航与人流热力）
       return const [0, 2, 5];
     }
     if (admin) {
-      // 管理员：建筑目录(0)、教室管理(2)、预约审核(3)、报修工单(4)、公告管理(5)
       return const [0, 2, 3, 4, 5];
     }
-    // 学生与教师：建筑目录(0)、课表(1)、教室资源(2)、我的预约(3)、设施报修(4)、公告(5)
     return const [0, 1, 2, 3, 4, 5];
   }
 
@@ -257,13 +320,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   String className(String id) {
     if (id.isEmpty) return '未分配班级';
     final c = classes.firstWhere((c) => c['id'] == id, orElse: () => {});
-    return c['name'] ?? id;
+    return safeStr(c['name']).isNotEmpty ? safeStr(c['name']) : id;
   }
 
   String get userRealOrAccount {
     final user = data?['user'] as String?;
     if (user == null) return '访客';
-    final real = (data?['realName'] as String?) ?? '';
+    final real = safeStr(data?['realName']);
     return real.isNotEmpty ? real : user;
   }
 
@@ -276,10 +339,16 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   List<RowData> get rooms => rows('rooms');
   RowData building(String id) =>
       buildings.firstWhere((b) => b['id'] == id, orElse: () => {});
-  String buildingName(String id) => building(id)['name'] ?? id;
+  String buildingName(String id) {
+    final n = safeStr(building(id)['name']);
+    return n.isNotEmpty ? n : id;
+  }
+
   String roomName(String id) {
     final r = rooms.firstWhere((r) => r['id'] == id, orElse: () => {});
-    return r.isEmpty ? '整栋建筑' : '${buildingName(r['building'])} · ${r['name']}';
+    return r.isEmpty
+        ? '整栋建筑'
+        : '${buildingName(safeStr(r['building']))} · ${safeStr(r['name'])}';
   }
 
   bool get isScenePaused =>
@@ -303,7 +372,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    for (final ctrl in [reveal, navCtrl, heatCtrl]) {
+    for (final ctrl in [reveal, navCtrl, heatCtrl, settingsCtrl]) {
       ctrl.addStatusListener((_) {
         if (mounted) setState(() {});
       });
@@ -330,18 +399,37 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     try {
       final fresh = await api.state();
       if (mounted && version == requestVersion) {
+        final needsForcedPwd =
+            fresh['user'] != null && fresh['mustChangePassword'] == true;
         setState(() {
           data = fresh;
           error = '';
+          syncStale = false;
+          if (!needsForcedPwd) _promptedForcePassword = false;
           if (page != 0 && !visiblePageIndices.contains(page - 1)) {
             page = 0;
+            _targetPage = 0;
             reveal.value = 0;
           }
         });
+        if (needsForcedPwd && !_promptedForcePassword) {
+          _promptedForcePassword = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && mustChangePassword) {
+              changePassword(forced: true);
+            }
+          });
+        }
       }
-    } catch (e) {
+    } catch (_) {
       if (mounted && version == requestVersion) {
-        setState(() => error = '校园服务连接失败');
+        setState(() {
+          if (data == null) {
+            error = '校园服务连接失败';
+          } else {
+            syncStale = true;
+          }
+        });
       }
     }
   }
@@ -365,7 +453,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
   }
 
-  /// Portrait mode visible main pages (Announcement index 5 is merged into Settings secondary menu!)
   List<int> get portraitPageIndices =>
       visiblePageIndices.where((i) => i != 5).toList();
 
@@ -381,11 +468,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     _ => pageTitle(i),
   };
 
+  // --- Strictly Mutually Exclusive Floating Popovers (N4) ---
   void toggleSettingsPopover() {
     if (settingsOpen) {
       closeSettingsPopover();
     } else {
       closeNavPopover();
+      closeHeatPopover();
       closeProfilePopover();
       setState(() => settingsOpen = true);
       settingsCtrl.forward(from: 0);
@@ -405,23 +494,39 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
   }
 
-  void go(int p, {Offset? from}) {
+  /// Race-safe page navigation (M1) + Portrait Settings return chain (N9).
+  void go(int p, {Offset? from, bool fromPortraitSettings = false}) {
     if (from != null) revealCenter = from;
     if (p != 0) {
+      _returnToPortraitSettings = fromPortraitSettings;
       closeNavPopover();
+      closeHeatPopover();
       closeProfilePopover();
       closeSettingsPopover();
     }
-    if (p == page) return;
+    if (p == _targetPage && (p != 0 || !reveal.isAnimating)) return;
+    _targetPage = p;
     if (p == 0) {
+      final shouldRestoreSettings = _returnToPortraitSettings;
+      _returnToPortraitSettings = false;
       reveal.reverse().whenComplete(() {
-        if (mounted) setState(() => page = 0);
+        if (mounted &&
+            _targetPage == 0 &&
+            reveal.status == AnimationStatus.dismissed) {
+          setState(() => page = 0);
+          if (shouldRestoreSettings && _wasNarrow) {
+            toggleSettingsPopover();
+          }
+        }
       });
     } else if (page == 0) {
       setState(() => page = p);
       reveal.forward(from: 0);
     } else {
       setState(() => page = p);
+      if (reveal.status != AnimationStatus.completed) {
+        reveal.forward();
+      }
     }
   }
 
@@ -430,6 +535,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     if (navOpen) {
       closeNavPopover();
     } else {
+      closeHeatPopover();
       closeProfilePopover();
       closeSettingsPopover();
       if (page != 0) go(0);
@@ -440,16 +546,25 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   void closeNavPopover() {
     if (!navOpen) return;
-    navCtrl.reverse().whenComplete(() {
-      if (mounted && navCtrl.status == AnimationStatus.dismissed) {
-        setState(() => navOpen = false);
-      }
-    });
+    if (navCtrl.value > 0) {
+      navCtrl.reverse().whenComplete(() {
+        if (mounted && navCtrl.status == AnimationStatus.dismissed) {
+          setState(() => navOpen = false);
+        }
+      });
+    } else {
+      setState(() => navOpen = false);
+    }
   }
 
   void startNavigation() {
     if (routeA == routeB) {
       message('起点与终点不能相同');
+      return;
+    }
+    final pts = currentRoutePoints();
+    if (pts.isEmpty) {
+      message('未找到可行校内步行路线');
       return;
     }
     setState(() {
@@ -462,18 +577,28 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     setState(() => navigating = false);
   }
 
-  void toggleHeat() {
-    closeProfilePopover();
-    closeSettingsPopover();
-    if (heat) {
-      timer?.cancel();
-      timer = null;
+  void closeHeatPopover() {
+    if (!heat) return;
+    timer?.cancel();
+    timer = null;
+    if (heatCtrl.value > 0) {
       heatCtrl.reverse().whenComplete(() {
         if (mounted && heatCtrl.status == AnimationStatus.dismissed) {
           setState(() => heat = false);
         }
       });
     } else {
+      setState(() => heat = false);
+    }
+  }
+
+  void toggleHeat() {
+    if (heat) {
+      closeHeatPopover();
+    } else {
+      closeNavPopover();
+      closeProfilePopover();
+      closeSettingsPopover();
       if (page != 0) go(0);
       setState(() => heat = true);
       heatCtrl.forward(from: 0);
@@ -493,6 +618,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       closeProfilePopover();
     } else {
       closeNavPopover();
+      closeHeatPopover();
+      closeSettingsPopover();
       setState(() => profileOpen = true);
       profileCtrl.forward(from: 0);
     }
@@ -519,6 +646,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   }
 
   int people(RowData b, int h) {
+    final kind = safeStr(b['kind']);
+    final bx = safeDouble(b['x']);
     final peak =
         {
           '教学': 10,
@@ -527,25 +656,40 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           '运动': 17,
           '文体': 16,
           '交通': 8,
-        }[b['kind']] ??
+        }[kind] ??
         14;
     return (50 +
-            (b['x'] + 430) * .14 +
+            (bx + 430) * .14 +
             520 * math.exp(-math.pow((h - peak) / 3.1, 2)))
         .round();
   }
 
   String status(RowData r, DateTime d, int a, int e) {
-    if (rows('maintenance').any(
-      (x) =>
+    final slotDt = DateTime(d.year, d.month, d.day).add(Duration(minutes: a));
+    if (rows('maintenance').any((x) {
+      final match =
           x['building'] == r['building'] &&
-          (x['room'] == '' || x['room'] == r['id']),
-    )) {
+          (safeStr(x['room']).isEmpty || x['room'] == r['id']);
+      if (!match) return false;
+      final rawExp = safeStr(x['expectedEnd']).trim();
+      if (rawExp.isEmpty) return true;
+      final parsed = DateTime.tryParse(rawExp);
+      if (parsed == null) return true;
+      final expCampus = parsed.toUtc().add(const Duration(hours: 8));
+      final expWall = DateTime(
+        expCampus.year,
+        expCampus.month,
+        expCampus.day,
+        expCampus.hour,
+        expCampus.minute,
+      );
+      return slotDt.isBefore(expWall);
+    })) {
       return '维护中';
     }
     bool overlap(RowData x) =>
-        x['room'] == r['id'] && x['start'] < e && x['end'] > a;
-    if (rows('courses').any((x) => x['day'] == d.weekday && overlap(x))) {
+        x['room'] == r['id'] && safeInt(x['start']) < e && safeInt(x['end']) > a;
+    if (rows('courses').any((x) => safeInt(x['day']) == d.weekday && overlap(x))) {
       return '上课';
     }
     if (rows('busy').any((x) => x['date'] == day(d) && overlap(x))) {
@@ -560,6 +704,53 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     _ => pal.busyColor,
   };
 
+  /// Computes building-level real-time occupancy from the exact same `status()` source of truth as the classroom list (P1.3).
+  Map<String, dynamic> buildingSceneData(RowData b) {
+    final bid = safeStr(b['id']);
+    final bRooms = rooms.where((r) => r['building'] == bid).toList();
+    final evalDate = heat ? campusToday : date;
+    final evalStart = heat ? hour * 60 : start;
+    final evalEnd = heat ? math.min(1440, hour * 60 + 60) : end;
+
+    int inClass = 0, booked = 0, maint = 0, free = 0;
+    for (final r in bRooms) {
+      switch (status(r, evalDate, evalStart, evalEnd)) {
+        case '维护中':
+          maint++;
+        case '上课':
+          inClass++;
+        case '已预约':
+          booked++;
+        default:
+          free++;
+      }
+    }
+    final total = bRooms.length;
+    final String occState;
+    if (maint > 0 && (maint == total || rows('maintenance').any((m) => m['building'] == bid && safeStr(m['room']).isEmpty))) {
+      occState = '维护中';
+    } else if (inClass > 0) {
+      occState = '上课';
+    } else if (booked > 0) {
+      occState = '已预约';
+    } else if (maint > 0) {
+      occState = '维护中';
+    } else if (total > 0) {
+      occState = '空闲';
+    } else {
+      occState = '';
+    }
+    return {
+      ...b,
+      'people': people(b, hour),
+      'occState': occState,
+      'totalRooms': total,
+      'busyRooms': inClass + booked,
+      'maintRooms': maint,
+      'freeRooms': free,
+    };
+  }
+
   List<List<double>> currentRoutePoints() => CampusNavigator.findRoute(
     routeA,
     routeB,
@@ -567,64 +758,113 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     building(routeB),
   );
 
+  bool get _canSystemPop =>
+      page == 0 && !settingsOpen && !profileOpen && !navOpen && !heat;
+
+  void _handleSystemBack() {
+    if (settingsOpen) {
+      closeSettingsPopover();
+    } else if (profileOpen) {
+      closeProfilePopover();
+    } else if (navOpen) {
+      closeNavPopover();
+    } else if (heat) {
+      closeHeatPopover();
+    } else if (page != 0) {
+      go(0);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final narrow = size.width < 820 || size.height > size.width * 1.05;
+
+    // Clean up portrait-only secondary menu state when rotating to landscape (N9)
+    if (_wasNarrow && !narrow && settingsOpen) {
+      settingsOpen = false;
+      settingsCtrl.value = 0;
+    }
+    _wasNarrow = narrow;
+
     final maxR = math.sqrt(
       size.width * size.width + size.height * size.height,
     );
-    return Scaffold(
-      key: scaffold,
-      body: Stack(
-        children: [
-          // Keep CampusScene outside reveal AnimatedBuilder so page animations never rebuild or choke WebGL
-          Positioned.fill(
-            key: const ValueKey('campus-3d-scene'),
-            child: RepaintBoundary(child: scene()),
-          ),
-          Positioned.fill(
-            key: const ValueKey('campus-hud-overlay'),
-            child: modelOverlay(narrow, size),
-          ),
-          if (page != 0)
+    return PopScope(
+      canPop: _canSystemPop,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleSystemBack();
+      },
+      child: Scaffold(
+        key: scaffold,
+        body: Stack(
+          children: [
             Positioned.fill(
-              key: const ValueKey('campus-content-reveal'),
-              child: AnimatedBuilder(
-                animation: reveal,
-                builder: (context, _) {
-                  final raw = reveal.value;
-                  final radiusT = Curves.easeOutCubic.transform(raw);
-                  final opacityT =
-                      Curves.easeOut.transform((raw * 1.3).clamp(0.0, 1.0));
-                  // Smoothly transitions from translucent (0.20) to 100% solid opaque (1.0)
-                  final solidAlpha =
-                      lerpDouble(0.20, 1.0, Curves.easeInOutCubic.transform(raw))!;
-                  return IgnorePointer(
-                    ignoring: reveal.status == AnimationStatus.reverse,
-                    child: Opacity(
-                      opacity: opacityT,
-                      child: ClipPath(
-                        clipper: _CircleClipper(revealCenter, radiusT * maxR),
-                        child: PointerInterceptor(
-                          child: contentPage(narrow, solidAlpha),
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
+              key: const ValueKey('campus-3d-scene'),
+              child: RepaintBoundary(child: scene()),
             ),
-        ],
+            Positioned.fill(
+              key: const ValueKey('campus-hud-overlay'),
+              child: modelOverlay(narrow, size),
+            ),
+            if (page != 0)
+              Positioned.fill(
+                key: const ValueKey('campus-content-reveal'),
+                child: AnimatedBuilder(
+                  animation: reveal,
+                  builder: (context, _) {
+                    final raw = reveal.value;
+                    final radiusT = Curves.easeOutCubic.transform(raw);
+                    final opacityT =
+                        Curves.easeOut.transform((raw * 1.3).clamp(0.0, 1.0));
+                    // Translucent Liquid Glass page backdrop (~0.90) letting 3D scene breathe beneath (N1)
+                    final pageAlpha = lerpDouble(
+                      0.24,
+                      0.90,
+                      Curves.easeInOutCubic.transform(raw),
+                    )!;
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        // Absorb ALL pointer hits across the full screen throughout forward & reverse animations (M2)
+                        if (reveal.isAnimating)
+                          Positioned.fill(
+                            child: PointerInterceptor(
+                              child: const AbsorbPointer(
+                                absorbing: true,
+                                child: SizedBox.expand(),
+                              ),
+                            ),
+                          ),
+                        IgnorePointer(
+                          ignoring: reveal.isAnimating,
+                          child: Opacity(
+                            opacity: opacityT,
+                            child: ClipPath(
+                              clipper: _CircleClipper(
+                                revealCenter,
+                                radiusT * maxR,
+                              ),
+                              child: PointerInterceptor(
+                                child: contentPage(narrow, pageAlpha),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
 
   Widget scene() => CampusScene(
     config: {
-      'buildings': [
-        for (final b in buildings) {...b, 'people': people(b, hour)},
-      ],
+      'buildings': [for (final b in buildings) buildingSceneData(b)],
       'selected': selected,
       'hour': hour,
       'heat': heat,
@@ -636,18 +876,26 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     },
     onEvent: (e) {
       if (e['kind'] == 'select') {
-        choose(e['id']);
-        if (page == 0) buildingDetails(building(e['id']));
+        final id = safeStr(e['id']);
+        choose(id);
+        if (page == 0) buildingDetails(building(id));
       }
-      if (e['kind'] == 'layer') setState(() => heat = e['heat']);
+      if (e['kind'] == 'layer') setState(() => heat = e['heat'] == true);
     },
   );
 
   Widget modelOverlay(bool narrow, Size screenSize) {
     final navW = sidebarOpen ? 256.0 : 66.0;
-    // In portrait mode, if logged-in role has >2 main tabs, split Navigation & Heatmap into a compact top-of-dock layer pill so every button always fits 100% on any screen width!
+    final bottomSafe = MediaQuery.paddingOf(context).bottom;
     final splitPortraitMapTools = narrow && portraitPageIndices.length > 2;
-    final portraitPopupBottom = splitPortraitMapTools ? 148.0 : 96.0;
+    // Account for iOS/Android bottom SafeArea inset so popovers never overlap the dock (N8)
+    final portraitPopupBottom =
+        (splitPortraitMapTools ? 148.0 : 96.0) + bottomSafe;
+    final maxPopoverHeight = math.max(
+      220.0,
+      screenSize.height - (narrow ? portraitPopupBottom + 24 : 48),
+    );
+
     return Stack(
       children: [
         // 1. Floating Heat Analysis + Timeline Panel
@@ -670,7 +918,14 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   CurvedAnimation(parent: heatCtrl, curve: Curves.easeOutCubic),
                 ),
                 child: PointerInterceptor(
-                  child: wrapUiPauseRegion(heatOverlayPanel(narrow)),
+                  child: wrapUiPauseRegion(
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: maxPopoverHeight),
+                      child: SingleChildScrollView(
+                        child: heatOverlayPanel(narrow),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -682,12 +937,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             key: const ValueKey('overlay-nav-popover'),
             left: narrow ? 12 : navW + 26,
             right: narrow ? 12 : null,
-            width: narrow ? null : 356,
+            width: narrow ? null : 362,
             top: narrow
                 ? null
                 : (navButtonY - 36).clamp(
                     16.0,
-                    math.max(16.0, screenSize.height - 370),
+                    math.max(16.0, screenSize.height - 380),
                   ),
             bottom: narrow ? portraitPopupBottom : null,
             child: FadeTransition(
@@ -696,21 +951,27 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 curve: Curves.easeOutCubic,
               ),
               child: ScaleTransition(
-                alignment:
-                    narrow ? Alignment.bottomCenter : Alignment.topLeft,
+                alignment: narrow ? Alignment.bottomCenter : Alignment.topLeft,
                 scale: CurvedAnimation(
                   parent: navCtrl,
                   curve: Curves.easeOutBack,
                   reverseCurve: Curves.easeInCubic,
                 ),
                 child: PointerInterceptor(
-                  child: wrapUiPauseRegion(navigationMiniWindow()),
+                  child: wrapUiPauseRegion(
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: maxPopoverHeight),
+                      child: SingleChildScrollView(
+                        child: navigationMiniWindow(),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
           ),
 
-        // 3a. Portrait Settings Secondary Menu (integrates 登录/个人信息 + 校园公告 + 明暗调整)
+        // 3a. Portrait Settings Secondary Menu
         if (settingsOpen && narrow)
           Positioned(
             key: const ValueKey('overlay-portrait-settings'),
@@ -730,7 +991,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   reverseCurve: Curves.easeInCubic,
                 ),
                 child: PointerInterceptor(
-                  child: wrapUiPauseRegion(portraitSettingsSheet()),
+                  child: wrapUiPauseRegion(
+                    portraitSettingsSheet(maxPopoverHeight),
+                  ),
                 ),
               ),
             ),
@@ -741,7 +1004,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           Positioned(
             key: const ValueKey('overlay-profile-popover'),
             left: navW + 26,
-            width: 310,
+            width: 318,
             bottom: 16,
             child: FadeTransition(
               opacity: CurvedAnimation(
@@ -772,14 +1035,16 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         if (navigating && !navOpen)
           Positioned(
             key: const ValueKey('overlay-nav-pill'),
-            top: 16,
+            top: MediaQuery.paddingOf(context).top + 14,
             right: 16,
             child: PointerInterceptor(
               child: wrapUiPauseRegion(
                 Glass(
                   radius: 20,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -806,7 +1071,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
           ),
 
-        // 5. Navigation Dock (Portrait: Guaranteed 100% Fit Non-Scrolling Liquid Glass Capsule + Settings Secondary Menu)
+        // 5. Navigation Dock
         if (narrow)
           Align(
             key: const ValueKey('overlay-bottom-dock'),
@@ -887,7 +1152,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   Widget navDock() {
     final indices = visiblePageIndices;
     return Glass(
-      blurScene: true,
       radius: 24,
       AnimatedSwitcher(
         duration: const Duration(milliseconds: 240),
@@ -920,20 +1184,28 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                         ),
                       ),
                     ),
-                    Divider(height: 12, indent: 12, endIndent: 12, color: pal.line),
+                    Divider(
+                      height: 12,
+                      indent: 12,
+                      endIndent: 12,
+                      color: pal.line,
+                    ),
                     Expanded(
                       child: SingleChildScrollView(
                         child: Column(
                           children: [
                             for (final i in indices)
                               Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 2),
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 2,
+                                ),
                                 child: Builder(
                                   builder: (btnCtx) => IconButton(
                                     tooltip: pageTitle(i),
                                     onPressed: () {
                                       final box =
-                                          btnCtx.findRenderObject() as RenderBox?;
+                                          btnCtx.findRenderObject()
+                                              as RenderBox?;
                                       final pos = box?.localToGlobal(
                                         box.size.center(Offset.zero),
                                       );
@@ -980,7 +1252,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                         ),
                       ),
                     ),
-                    Divider(height: 12, indent: 12, endIndent: 12, color: pal.line),
+                    Divider(
+                      height: 12,
+                      indent: 12,
+                      endIndent: 12,
+                      color: pal.line,
+                    ),
                     IconButton(
                       tooltip: displayName,
                       onPressed: () => toggleProfile(narrow: false),
@@ -1071,7 +1348,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           children: [
             for (final i in visiblePageIndices) navItem(i),
             Divider(height: 18, color: pal.line),
-            // 校园导航（点击从按钮延伸出半透明磨砂小窗口）
             Builder(
               builder: (btnCtx) => _sidebarEntry(
                 icon: Icons.alt_route_rounded,
@@ -1093,7 +1369,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 onTap: () => toggleNavPopover(),
               ),
             ),
-            // 人流热力（合并原人流热力与人流分析）
             _sidebarEntry(
               icon: heat ? Icons.thermostat_rounded : Icons.layers_outlined,
               title: heat ? '人流热力 · 已开启' : '人流热力',
@@ -1163,7 +1438,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     );
   }
 
-  /// Merged Login & Expandable Personal Profile Card inside the left sidebar.
   Widget sidebarAccountSection() {
     return AnimatedSize(
       duration: const Duration(milliseconds: 260),
@@ -1181,8 +1455,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 borderRadius: BorderRadius.circular(14),
                 onTap: () => toggleProfile(narrow: false),
                 child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
                   decoration: BoxDecoration(
                     color: pal.cardFill,
                     borderRadius: BorderRadius.circular(14),
@@ -1194,9 +1470,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                         radius: 17,
                         backgroundColor: pal.accentSoft,
                         child: Icon(
-                          signed
-                              ? Icons.person_rounded
-                              : Icons.login_rounded,
+                          signed ? Icons.person_rounded : Icons.login_rounded,
                           size: 19,
                           color: pal.accent,
                         ),
@@ -1207,12 +1481,18 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                           signed
                               ? '$userRealOrAccount · ${roleLabel(currentRole)}'
                               : '登录 / 注册',
-                          size: 16,
+                          size: 15.5,
                           weight: FontWeight.w700,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
+                      if (mustChangePassword)
+                        Icon(
+                          Icons.warning_amber_rounded,
+                          size: 18,
+                          color: pal.warnColor,
+                        ),
                       if (signed)
                         AnimatedRotation(
                           turns: profileOpen ? 0.5 : 0.0,
@@ -1247,20 +1527,17 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   }
 
   Widget profileDetailsContent({required bool inPopover}) {
-    final realName = (data?['realName'] as String?) ?? '';
-    final user = (data?['user'] as String?) ?? '';
-    final code = (data?['code'] as String?) ?? '';
-    final cid = (data?['classId'] as String?) ?? '';
-    final phone = (data?['phone'] as String?) ?? '';
+    final realName = safeStr(data?['realName']);
+    final user = safeStr(data?['user']);
+    final code = safeStr(data?['code']);
+    final cid = safeStr(data?['classId']);
+    final phone = safeStr(data?['phone']);
 
     Widget infoRow(String k, String v) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
-          SizedBox(
-            width: 60,
-            child: label(k, size: 15, color: pal.muted),
-          ),
+          SizedBox(width: 60, child: label(k, size: 15, color: pal.muted)),
           Expanded(
             child: label(
               v.isEmpty ? '未填写' : v,
@@ -1309,12 +1586,29 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           ),
           Divider(height: 12, color: pal.line),
         ],
+        if (mustChangePassword)
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: pal.warnColor.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: pal.warnColor.withValues(alpha: 0.4)),
+            ),
+            child: label(
+              '当前使用初始密码，请先修改密码',
+              size: 13.5,
+              color: pal.warnColor,
+              weight: FontWeight.w700,
+            ),
+          ),
         infoRow('姓名', realName.isNotEmpty ? realName : user),
         if (currentRole == 'student') ...[
           infoRow('学号', code),
           infoRow('班级', className(cid)),
           infoRow('手机号', phone),
         ] else if (currentRole == 'teacher') ...[
+          infoRow('账号', user),
           infoRow('工号', code),
           infoRow('手机号', phone),
         ] else ...[
@@ -1337,6 +1631,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
             GlassButton(
               compact: true,
+              primary: mustChangePassword,
               icon: Icons.lock_outline_rounded,
               text: '修改密码',
               onPressed: () {
@@ -1347,7 +1642,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             if (admin) ...[
               GlassButton(
                 compact: true,
-                text: '用户权限',
+                text: '用户管理',
                 onPressed: () {
                   if (inPopover) closeProfilePopover();
                   manageRoles();
@@ -1368,8 +1663,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               text: '退出登录',
               onPressed: () async {
                 closeProfilePopover();
-                await submit('logout', {});
-                message('已退出登录');
+                closeSettingsPopover();
+                // Check actual logout result before notifying (N7)
+                if (await submit('logout', {})) {
+                  _promptedForcePassword = false;
+                  message('已退出登录');
+                }
               },
             ),
           ],
@@ -1411,7 +1710,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     ),
   );
 
-  /// Portrait Bottom Dock: Uses Expanded + FittedBox so 100% of items ALWAYS fit simultaneously on any screen width without horizontal scrolling or clipping.
   Widget bottomNav({required bool includeMapTools}) => SizedBox(
     height: 68,
     child: Padding(
@@ -1502,19 +1800,19 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     ),
   );
 
-  /// Portrait Settings Secondary Menu integrating 登录/账户 + 校园公告 + 明暗调整.
-  Widget portraitSettingsSheet() {
-    final annCount = rows('announcements').length;
+  Widget portraitSettingsSheet(double maxHeight) {
+    final annList = rows('announcements');
+    final annCount = annList.length;
     final latestTitle = annCount > 0
-        ? (rows('announcements').first['title'] as String? ?? '查看校园公告')
+        ? (safeStr(annList.first['title']).isNotEmpty
+              ? safeStr(annList.first['title'])
+              : '查看校园公告')
         : '暂无公告';
     return Glass(
       radius: 26,
       padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
       ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.68,
-        ),
+        constraints: BoxConstraints(maxHeight: maxHeight),
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1535,8 +1833,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 ],
               ),
               const SizedBox(height: 10),
-
-              // 1. Account / Login Section
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
@@ -1580,17 +1876,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                       ),
               ),
               const SizedBox(height: 10),
-
-              // 2. Announcements Entry
               Material(
                 color: Colors.transparent,
                 child: InkWell(
                   borderRadius: BorderRadius.circular(18),
                   onTapDown: (d) => revealCenter = d.globalPosition,
-                  onTap: () {
-                    closeSettingsPopover();
-                    go(6);
-                  },
+                  onTap: () => go(6, fromPortraitSettings: true),
                   child: Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 14,
@@ -1635,8 +1926,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 ),
               ),
               const SizedBox(height: 10),
-
-              // 3. Appearance Light / Dark Segmented Switch
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
@@ -1670,8 +1959,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                 },
                                 child: AnimatedContainer(
                                   duration: const Duration(milliseconds: 180),
-                                  padding:
-                                      const EdgeInsets.symmetric(vertical: 9),
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 9,
+                                  ),
                                   decoration: BoxDecoration(
                                     color: widget.darkMode == isDarkOpt
                                         ? pal.solidCardBg
@@ -1695,8 +1985,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                           fontSize: 15,
                                           fontWeight:
                                               widget.darkMode == isDarkOpt
-                                                  ? FontWeight.w700
-                                                  : FontWeight.w500,
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
                                           color: widget.darkMode == isDarkOpt
                                               ? pal.ink
                                               : pal.muted,
@@ -1720,17 +2010,17 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     );
   }
 
-  /// Extended frosted-glass mini-window for Campus Navigation.
   Widget navigationMiniWindow() {
     final choices = {
-      for (final b in buildings) b['id'] as String: b['name'] as String,
+      for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
     };
-    final pts = currentRoutePoints();
+    final samePoint = routeA == routeB;
+    final pts = samePoint ? const <List<double>>[] : currentRoutePoints();
+    final unreachable = !samePoint && pts.isEmpty;
     final meters = CampusNavigator.routeDistanceMeters(pts).round();
     final minutes = math.max(1, (meters / 75).round());
 
     return Glass(
-      blurScene: true,
       radius: 24,
       padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
       Column(
@@ -1746,15 +2036,17 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               ),
               if (navigating)
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
                   decoration: BoxDecoration(
                     color: pal.accentSoft,
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: label(
                     '导航中',
-                    size: 15,
+                    size: 14,
                     color: pal.accent,
                     weight: FontWeight.w700,
                   ),
@@ -1776,14 +2068,22 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     drop('起点', routeA, choices, (s) {
                       setState(() {
                         routeA = s;
-                        if (navigating && routeA != routeB) navFocus++;
+                        if (navigating &&
+                            routeA != routeB &&
+                            currentRoutePoints().isNotEmpty) {
+                          navFocus++;
+                        }
                       });
                     }, expanded: true),
                     const SizedBox(height: 8),
                     drop('终点', routeB, choices, (s) {
                       setState(() {
                         routeB = s;
-                        if (navigating && routeA != routeB) navFocus++;
+                        if (navigating &&
+                            routeA != routeB &&
+                            currentRoutePoints().isNotEmpty) {
+                          navFocus++;
+                        }
                       });
                     }, expanded: true),
                   ],
@@ -1796,7 +2096,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   final tmp = routeA;
                   routeA = routeB;
                   routeB = tmp;
-                  if (navigating && routeA != routeB) navFocus++;
+                  if (navigating &&
+                      routeA != routeB &&
+                      currentRoutePoints().isNotEmpty) {
+                    navFocus++;
+                  }
                 }),
                 icon: Icon(Icons.swap_vert_rounded, color: pal.accent),
               ),
@@ -1812,15 +2116,25 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
             child: Row(
               children: [
-                Icon(Icons.directions_walk_rounded, size: 19, color: pal.accent),
+                Icon(
+                  unreachable
+                      ? Icons.warning_amber_rounded
+                      : Icons.directions_walk_rounded,
+                  size: 19,
+                  color: (samePoint || unreachable)
+                      ? pal.warnColor
+                      : pal.accent,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: label(
-                    routeA == routeB
+                    samePoint
                         ? '请选择不同的起点与终点'
+                        : unreachable
+                        ? '当前起终点之间暂无可达校内步行道路'
                         : '沿校内道路/桥梁 · 约 $meters 米（步行约 $minutes 分钟）',
-                    size: 15,
-                    color: routeA == routeB ? pal.warnColor : pal.ink,
+                    size: 14.5,
+                    color: (samePoint || unreachable) ? pal.warnColor : pal.ink,
                   ),
                 ),
               ],
@@ -1842,7 +2156,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 primary: true,
                 icon: Icons.navigation_rounded,
                 text: navigating ? '重新定位路线' : '开始导航',
-                onPressed: routeA == routeB ? null : startNavigation,
+                onPressed: (samePoint || unreachable) ? null : startNavigation,
               ),
             ],
           ),
@@ -1851,9 +2165,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     );
   }
 
-  /// Merged Frosted-Glass Heatmap + Crowd Analytics Floating Panel.
   Widget heatOverlayPanel(bool narrow) => Glass(
-    blurScene: true,
     radius: 22,
     padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
     AnimatedSize(
@@ -1873,7 +2185,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     runSpacing: 6,
                     children: [
                       for (final (idx, title) in [
-                        (0, '实时概览'),
+                        (0, '概览'),
                         (1, '24h 趋势'),
                         (2, '区域排行'),
                       ])
@@ -1897,7 +2209,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             if (heatTab == 0)
               metricChips()
             else if (heatTab == 1)
@@ -1921,7 +2233,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       for (final h in [0, 6, 12, 18, 23])
-                        label(clock(h * 60), size: 15, color: pal.muted),
+                        label(
+                          clock(h * 60),
+                          size: 14,
+                          color: pal.muted,
+                          tabularFigures: true,
+                        ),
                     ],
                   ),
                 ],
@@ -1935,13 +2252,28 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                       for (final b in ([...buildings]..sort(
                         (a, c) => people(c, hour).compareTo(people(a, hour)),
                       )))
-                        bar(b['name'], people(b, hour), 700, '人'),
+                        bar(safeStr(b['name']), people(b, hour), 700, '人'),
                     ],
                   ),
                 ),
               ),
-            Divider(height: 16, color: pal.line),
+            const SizedBox(height: 8),
           ],
+          // Explicit heatmap simulation legend (P1.3)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                _legendDot(pal.freeColor, '低密 <240人'),
+                _legendDot(pal.warnColor, '中密 240–490人'),
+                _legendDot(pal.busyColor, '高密 >490人'),
+                label('注：人流为按区域时段模拟估算数据，建筑圆点与边框色为真实课表/占用状态', size: 12.5, color: pal.muted),
+              ],
+            ),
+          ),
           Row(
             children: [
               Expanded(child: timeline()),
@@ -1950,7 +2282,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 icon: heatExpanded
                     ? Icons.expand_more_rounded
                     : Icons.insights_rounded,
-                text: heatExpanded ? '收起数据' : '人流数据',
+                text: heatExpanded ? '收起数据' : '模拟详情',
                 onPressed: () => setState(() => heatExpanded = !heatExpanded),
               ),
               const SizedBox(width: 6),
@@ -1967,16 +2299,32 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     ),
   );
 
+  Widget _legendDot(Color color, String text) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Container(
+        width: 9,
+        height: 9,
+        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+      ),
+      const SizedBox(width: 5),
+      label(text, size: 12.5, color: pal.muted),
+    ],
+  );
+
   Widget metricChips() {
-    final now = DateTime.now(), m = now.hour * 60 + now.minute;
-    final free = rooms.where((r) => status(r, now, m, m + 1) == '空闲').length;
+    final evalDate = campusToday;
+    final evalMin = hour * 60;
+    final free = rooms
+        .where((r) => status(r, evalDate, evalMin, math.min(1440, evalMin + 60)) == '空闲')
+        .length;
     final items = [
       (buildings.length, '校园建筑', Icons.apartment_rounded),
-      (rooms.length, '教学教室', Icons.meeting_room_outlined),
-      (free, '当前空闲', Icons.door_sliding_outlined),
+      (rooms.length, '教学与活动室', Icons.meeting_room_outlined),
+      (free, '${clock(evalMin)} 空闲', Icons.door_sliding_outlined),
       (
         buildings.fold<int>(0, (v, b) => v + people(b, hour)),
-        '实时人数',
+        '模拟估算人数',
         Icons.groups_outlined,
       ),
     ];
@@ -1997,9 +2345,14 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               children: [
                 Icon(it.$3, size: 18, color: pal.accent),
                 const SizedBox(width: 8),
-                label('${it.$1}', size: 17, weight: FontWeight.w700),
+                label(
+                  '${it.$1}',
+                  size: 17,
+                  weight: FontWeight.w700,
+                  tabularFigures: true,
+                ),
                 const SizedBox(width: 5),
-                label(it.$2, size: 15, color: pal.muted),
+                label(it.$2, size: 14.5, color: pal.muted),
               ],
             ),
           ),
@@ -2007,9 +2360,59 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     );
   }
 
-  Widget contentPage(bool narrow, double solidAlpha) {
+  /// Displays authoritative data version & last sync timestamp, warning when sync fails (P1.4).
+  Widget dataVersionBar() {
+    final ver = safeInt(data?['version'], 1);
+    final updated = formatTimestamp(data?['updatedAt']);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      decoration: BoxDecoration(
+        color: syncStale
+            ? pal.warnColor.withValues(alpha: 0.15)
+            : pal.cardFill,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: syncStale
+              ? pal.warnColor.withValues(alpha: 0.45)
+              : pal.glassBorder,
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            syncStale ? Icons.cloud_off_rounded : Icons.verified_outlined,
+            size: 17,
+            color: syncStale ? pal.warnColor : pal.muted,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: label(
+              syncStale
+                  ? '网络连接异常，当前展示可能不是最新数据（本地版本 v$ver · $updated）'
+                  : '单一数据源已同步 · 版本 v$ver${updated.isNotEmpty ? ' · 更新于 $updated' : ''}',
+              size: 13.5,
+              color: syncStale ? pal.warnColor : pal.muted,
+              tabularFigures: true,
+            ),
+          ),
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: refresh,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: label('刷新', size: 13.5, weight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget contentPage(bool narrow, double pageAlpha) {
+    final backText = _returnToPortraitSettings ? '返回设置' : '返回场景';
     return ColoredBox(
-      color: pal.solidPageBg.withValues(alpha: solidAlpha),
+      color: pal.solidPageBg.withValues(alpha: pageAlpha),
       child: SafeArea(
         child: Column(
           children: [
@@ -2025,7 +2428,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   GlassButton(
                     compact: true,
                     icon: Icons.arrow_back_rounded,
-                    text: '返回场景',
+                    text: backText,
                     onPressed: () => go(0),
                   ),
                   const SizedBox(width: 14),
@@ -2052,7 +2455,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               ),
             ),
             Expanded(
-              child: data == null || error.isNotEmpty
+              child: data == null
                   ? Center(
                       child: error.isEmpty
                           ? const CircularProgressIndicator()
@@ -2063,38 +2466,30 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                             ),
                     )
                   : AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 260),
+                      duration: const Duration(milliseconds: 240),
                       switchInCurve: Curves.easeOutCubic,
                       switchOutCurve: Curves.easeInCubic,
-                      transitionBuilder: (child, anim) => FadeTransition(
-                        opacity: anim,
-                        child: SlideTransition(
-                          position: Tween<Offset>(
-                            begin: const Offset(0, 0.03),
-                            end: Offset.zero,
-                          ).animate(anim),
-                          child: child,
-                        ),
-                      ),
-                      child: ListView(
-                        key: ValueKey(page),
-                        padding: EdgeInsets.fromLTRB(
-                          narrow ? 12 : 28,
-                          8,
-                          narrow ? 12 : 28,
-                          24,
-                        ),
-                        children: [
-                          switch (page) {
-                            1 => buildingPanel(),
-                            2 => timetablePage(),
-                            3 => resourcePage(),
-                            4 => bookingsPage(),
-                            5 => repairsPage(),
-                            _ => announcementsPage(),
-                          },
-                        ],
-                      ),
+                      child: page == 3
+                          ? resourceScrollView(narrow)
+                          : ListView(
+                              key: ValueKey(page),
+                              padding: EdgeInsets.fromLTRB(
+                                narrow ? 12 : 28,
+                                8,
+                                narrow ? 12 : 28,
+                                24,
+                              ),
+                              children: [
+                                if (page == 2 || syncStale) dataVersionBar(),
+                                switch (page) {
+                                  1 => buildingPanel(),
+                                  2 => timetablePage(),
+                                  4 => bookingsPage(),
+                                  5 => repairsPage(),
+                                  _ => announcementsPage(),
+                                },
+                              ],
+                            ),
                     ),
             ),
           ],
@@ -2125,7 +2520,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     children: [
       IconButton(
         visualDensity: VisualDensity.compact,
-        tooltip: timer == null ? '播放全天人流' : '暂停',
+        tooltip: timer == null ? '播放全天变化' : '暂停',
         onPressed: () {
           if (timer != null) {
             timer!.cancel();
@@ -2144,7 +2539,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           color: pal.accent,
         ),
       ),
-      label(clock(hour * 60), size: 15, weight: FontWeight.w700),
+      label(
+        clock(hour * 60),
+        size: 15,
+        weight: FontWeight.w700,
+        tabularFigures: true,
+      ),
       Expanded(
         child: Slider(
           value: hour.toDouble(),
@@ -2159,13 +2559,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   );
 
   Widget buildingPanel() {
-    final matches = buildings
-        .where(
-          (b) =>
-              b['name'].contains(query) &&
-              (category == '全部' || b['kind'] == category),
-        )
-        .toList();
+    final matches = buildings.where((b) {
+      final n = safeStr(b['name']);
+      final k = safeStr(b['kind']);
+      return n.contains(query) && (category == '全部' || k == category);
+    }).toList();
     return section(
       '建筑目录',
       Column(
@@ -2203,53 +2601,65 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               child: Center(child: label('没有匹配的建筑', color: pal.muted)),
             )
           else
-            ListView.separated(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: matches.length,
-              separatorBuilder: (_, __) => Divider(height: 1, color: pal.line),
-              itemBuilder: (c, i) {
-                final b = matches[i];
-                return ListTile(
-                  contentPadding: const EdgeInsets.symmetric(vertical: 2),
-                  leading: Container(
-                    padding: const EdgeInsets.all(9),
-                    decoration: BoxDecoration(
-                      color: pal.accentSoft,
-                      borderRadius: BorderRadius.circular(13),
-                    ),
-                    child: Icon(switch (b['kind']) {
-                      '餐饮' => Icons.restaurant_outlined,
-                      '生活' => Icons.bed_outlined,
-                      '运动' => Icons.sports_soccer,
-                      _ => Icons.apartment_rounded,
-                    }, color: pal.accent),
+            Column(
+              children: [
+                for (int i = 0; i < matches.length; i++) ...[
+                  if (i > 0) Divider(height: 1, color: pal.line),
+                  Builder(
+                    builder: (_) {
+                      final b = matches[i];
+                      final occ = buildingSceneData(b);
+                      final st = safeStr(occ['occState']);
+                      return ListTile(
+                        contentPadding: const EdgeInsets.symmetric(vertical: 2),
+                        leading: Container(
+                          padding: const EdgeInsets.all(9),
+                          decoration: BoxDecoration(
+                            color: pal.accentSoft,
+                            borderRadius: BorderRadius.circular(13),
+                          ),
+                          child: Icon(
+                            switch (safeStr(b['kind'])) {
+                              '餐饮' => Icons.restaurant_outlined,
+                              '生活' => Icons.bed_outlined,
+                              '运动' => Icons.sports_soccer,
+                              _ => Icons.apartment_rounded,
+                            },
+                            color: pal.accent,
+                          ),
+                        ),
+                        title: label(safeStr(b['name']), weight: FontWeight.w600),
+                        subtitle: label(
+                          '${safeStr(b['kind'])} · ${safeInt(b['floors'])} 层'
+                          '${st.isNotEmpty ? ' · 当前$st（空闲 ${occ['freeRooms']}/${occ['totalRooms']} 间）' : ''}',
+                          size: 14.5,
+                          color: pal.muted,
+                        ),
+                        trailing: Icon(
+                          Icons.chevron_right_rounded,
+                          color: pal.muted,
+                        ),
+                        onTap: () {
+                          choose(safeStr(b['id']), locate: true);
+                          buildingDetails(b);
+                        },
+                      );
+                    },
                   ),
-                  title: label(b['name'], weight: FontWeight.w600),
-                  subtitle: label(
-                    '${b['kind']} · ${b['floors']} 层',
-                    size: 15,
-                    color: pal.muted,
-                  ),
-                  trailing: Icon(Icons.chevron_right_rounded, color: pal.muted),
-                  onTap: () {
-                    choose(b['id'], locate: true);
-                    buildingDetails(b);
-                  },
-                );
-              },
+                ],
+              ],
             ),
         ],
       ),
     );
   }
 
-  /// Animated Frosted-Glass Modal Dialog launcher used across the entire app.
   Future<T?> showGlassModal<T>({
     required Widget Function(BuildContext dialogContext) builder,
+    bool barrierDismissible = true,
   }) => showGeneralDialog<T>(
     context: context,
-    barrierDismissible: true,
+    barrierDismissible: barrierDismissible,
     barrierLabel: '关闭弹窗',
     barrierColor: Colors.black.withValues(alpha: widget.darkMode ? 0.48 : 0.24),
     transitionDuration: const Duration(milliseconds: 280),
@@ -2260,7 +2670,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           child: PointerInterceptor(
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
-              onTap: () => Navigator.of(c).maybePop(),
+              onTap: barrierDismissible
+                  ? () => Navigator.of(c).maybePop()
+                  : null,
               child: const SizedBox.expand(),
             ),
           ),
@@ -2286,12 +2698,35 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   void buildingDetails(RowData b) {
     if (b.isEmpty) return;
+    final occ = buildingSceneData(b);
+    final st = safeStr(occ['occState']);
     showGlassModal(
       builder: (c) => GlassDialog(
-        title: b['name'],
-        content: label(
-          '用途：${b['kind']} · 共 ${b['floors']} 层'
-          '${heat ? '\n${clock(hour * 60)} 实时估算人数：${people(b, hour)} 人' : ''}',
+        title: safeStr(b['name']),
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            label('用途：${safeStr(b['kind'])} · 共 ${safeInt(b['floors'])} 层'),
+            if (st.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              label(
+                '当前房间占用：$st（使用中 ${occ['busyRooms']} 间 · 空闲 ${occ['freeRooms']} 间'
+                '${safeInt(occ['maintRooms']) > 0 ? ' · 维护 ${occ['maintRooms']} 间' : ''}）',
+                size: 14.5,
+                color: statusColor(st),
+                weight: FontWeight.w600,
+              ),
+            ],
+            if (heat) ...[
+              const SizedBox(height: 6),
+              label(
+                '${clock(hour * 60)} 模拟估算人数：${people(b, hour)} 人',
+                size: 14.5,
+                color: pal.muted,
+              ),
+            ],
+          ],
         ),
         actions: [
           GlassButton(
@@ -2299,11 +2734,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             icon: Icons.alt_route_rounded,
             onPressed: () {
               Navigator.pop(c);
+              final bid = safeStr(b['id']);
               setState(() {
-                if (routeA == b['id']) {
-                  routeA = b['id'] == 'main' ? 'home' : 'main';
+                if (routeA == bid) {
+                  routeA = bid == 'main' ? 'home' : 'main';
                 }
-                routeB = b['id'];
+                routeB = bid;
               });
               if (!navOpen) toggleNavPopover();
             },
@@ -2321,7 +2757,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             text: '查看教室',
             onPressed: () {
               Navigator.pop(c);
-              roomBuilding = b['id'];
+              roomBuilding = safeStr(b['id']);
               floor = 0;
               roomQuery = '';
               onlyFree = false;
@@ -2357,107 +2793,91 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         ),
         const SizedBox(width: 10),
         SizedBox(
-          width: 56,
-          child: label('$value $unit', size: 15, color: pal.muted),
+          width: 58,
+          child: label(
+            '$value $unit',
+            size: 14.5,
+            color: pal.muted,
+            tabularFigures: true,
+          ),
         ),
       ],
     ),
   );
 
+  /// Uses PointerInterceptor-backed Liquid Glass picker instead of native DropdownButton (fixes F1 residual & cold-blue background).
   Widget drop(
     String title,
     String value,
     Map<String, String> choices,
     ValueChanged<String> change, {
     bool expanded = false,
-  }) => Semantics(
-    label: title,
-    child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-      decoration: BoxDecoration(
-        color: pal.inputFill,
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: pal.glassBorder),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String>(
-          value: choices.containsKey(value) ? value : null,
-          hint: Text(title),
-          isExpanded: expanded,
-          isDense: false,
-          dropdownColor:
-              widget.darkMode ? const Color(0xf0182433) : const Color(0xf5f5f9fd),
-          borderRadius: BorderRadius.circular(14),
-          items: choices.entries
-              .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
-              .toList(),
-          onChanged: (s) {
-            if (s != null) change(s);
-          },
-        ),
-      ),
-    ),
+  }) => GlassSelectField(
+    title: title,
+    value: value,
+    choices: choices,
+    onChanged: change,
+    expanded: expanded,
   );
-}
-
-class _Trend extends CustomPainter {
-  final List<int> values;
-  final int hour;
-  final Color accent;
-  _Trend(this.values, this.hour, this.accent);
-  @override
-  void paint(Canvas canvas, Size size) {
-    final max = math.max(1, values.reduce(math.max));
-    final points = [
-      for (int i = 0; i < values.length; i++)
-        Offset(
-          i * size.width / (values.length - 1),
-          size.height - 10 - (size.height - 20) * values[i] / max,
-        ),
-    ];
-    final path = Path()..moveTo(points.first.dx, points.first.dy);
-    for (final p in points.skip(1)) {
-      path.lineTo(p.dx, p.dy);
-    }
-    canvas.drawPath(
-      Path.from(path)
-        ..lineTo(size.width, size.height)
-        ..lineTo(0, size.height)
-        ..close(),
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            accent.withValues(alpha: 0.36),
-            accent.withValues(alpha: 0.03),
-          ],
-        ).createShader(Offset.zero & size),
-    );
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = accent
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.8
-        ..strokeJoin = StrokeJoin.round,
-    );
-    canvas.drawCircle(points[hour], 5.5, Paint()..color = accent);
-  }
-
-  @override
-  bool shouldRepaint(_Trend old) =>
-      old.hour != hour || old.accent != accent || old.values != values;
 }
 
 class _CircleClipper extends CustomClipper<Path> {
   final Offset center;
   final double radius;
-  _CircleClipper(this.center, this.radius);
+  const _CircleClipper(this.center, this.radius);
   @override
   Path getClip(Size size) =>
       Path()..addOval(Rect.fromCircle(center: center, radius: radius));
   @override
   bool shouldReclip(_CircleClipper old) =>
       old.center != center || old.radius != radius;
+}
+
+class _Trend extends CustomPainter {
+  final List<int> values;
+  final int active;
+  final Color color;
+  const _Trend(this.values, this.active, this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (values.isEmpty) return;
+    final top = values.reduce(math.max).clamp(1, 999999);
+    Offset pt(int i) => Offset(
+      values.length <= 1 ? 0 : i * size.width / (values.length - 1),
+      size.height - (values[i] / top) * (size.height - 14) - 6,
+    );
+    final line = Path()..moveTo(pt(0).dx, pt(0).dy);
+    for (int i = 1; i < values.length; i++) {
+      line.lineTo(pt(i).dx, pt(i).dy);
+    }
+    final fill = Path.from(line)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+    canvas.drawPath(
+      fill,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [color.withValues(alpha: 0.28), color.withValues(alpha: 0.0)],
+        ).createShader(Offset.zero & size),
+    );
+    canvas.drawPath(
+      line,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.4,
+    );
+    if (active >= 0 && active < values.length) {
+      final p = pt(active);
+      canvas.drawCircle(p, 5, Paint()..color = color);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Trend old) =>
+      old.active != active || old.color != color || old.values.length != values.length;
 }

@@ -8,11 +8,16 @@
     <DatabaseProvider Condition="'$(DatabaseProvider)' == ''">Sqlite</DatabaseProvider>
   </PropertyGroup>
 
+  <Target Name="ValidateDatabaseProvider" BeforeTargets="BeforeBuild">
+    <Error Condition="'$(DatabaseProvider)' != 'Sqlite' and '$(DatabaseProvider)' != 'MySql'"
+           Text="无效的 DatabaseProvider='$(DatabaseProvider)'，仅支持 Sqlite 或 MySql。" />
+  </Target>
+
   <PropertyGroup Condition="'$(DatabaseProvider)' == 'MySql'">
     <DefineConstants>$(DefineConstants);DB_MYSQL</DefineConstants>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(DatabaseProvider)' != 'MySql'">
+  <PropertyGroup Condition="'$(DatabaseProvider)' == 'Sqlite'">
     <DefineConstants>$(DefineConstants);DB_SQLITE</DefineConstants>
   </PropertyGroup>
 
@@ -21,7 +26,7 @@
     <Compile Remove="SqliteDatabase.cs" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(DatabaseProvider)' != 'MySql'">
+  <ItemGroup Condition="'$(DatabaseProvider)' == 'Sqlite'">
     <Compile Remove="MySqlDatabase.cs" />
   </ItemGroup>
 </Project>

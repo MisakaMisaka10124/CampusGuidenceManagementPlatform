@@ -88,6 +88,7 @@ class CampusNavigator {
 
   static Uint8List? _grid;
   static Float32List? _clearancePenalty;
+  static final Map<String, List<List<double>>> _routeCache = {};
 
   static Uint8List _ensureGrid() {
     if (_grid != null) return _grid!;
@@ -101,7 +102,6 @@ class CampusNavigator {
       }
     }
     _grid = g;
-    // 2-ring (8m radius) clearance penalty so routes stay right in the middle of roads
     final pen = Float32List(_nx * _nz);
     for (int z = 0; z < _nz; z++) {
       for (int x = 0; x < _nx; x++) {
@@ -112,7 +112,8 @@ class CampusNavigator {
           for (int dx = -2; dx <= 2; dx++) {
             if (dx == 0 && dz == 0) continue;
             final nx = x + dx, nz = z + dz;
-            final blocked = nx < 0 || nx >= _nx || nz < 0 || nz >= _nz || g[nz * _nx + nx] == 0;
+            final blocked =
+                nx < 0 || nx >= _nx || nz < 0 || nz >= _nz || g[nz * _nx + nx] == 0;
             if (blocked) {
               p += (dx.abs() <= 1 && dz.abs() <= 1) ? 0.28 : 0.08;
             }
@@ -129,9 +130,12 @@ class CampusNavigator {
       x >= 0 && x < _nx && z >= 0 && z < _nz && _ensureGrid()[z * _nx + x] > 0;
 
   static bool _worldWalkable(double wx, double wz) {
-    final ix = ((wx - _gx0) / _step).round();
-    final iz = ((wz - _gz0) / _step).round();
-    return _walkable(ix, iz);
+    final fx = (wx - _gx0) / _step;
+    final fz = (wz - _gz0) / _step;
+    return _walkable(fx.floor(), fz.floor()) &&
+        _walkable(fx.ceil(), fz.floor()) &&
+        _walkable(fx.floor(), fz.ceil()) &&
+        _walkable(fx.ceil(), fz.ceil());
   }
 
   static double _heightAt(int x, int z) {
@@ -159,7 +163,6 @@ class CampusNavigator {
     return (bestX, bestZ);
   }
 
-  /// Strict 4-neighbor-safe corridor line-of-sight check: never cuts corners or walls.
   static bool _lineOfSight(int x0, int z0, int x1, int z1) {
     final pen = _clearancePenalty!;
     final dist = math.sqrt((x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0));
@@ -190,14 +193,19 @@ class CampusNavigator {
     Map<String, dynamic> toB,
   ) {
     if (fromId == toId || fromB.isEmpty || toB.isEmpty) return const [];
-    _ensureGrid();
-    final pen = _clearancePenalty!;
 
     final startAnchor = _entrances[fromId] ??
         [(fromB['x'] as num).toDouble(), (fromB['z'] as num).toDouble()];
     final endAnchor = _entrances[toId] ??
         [(toB['x'] as num).toDouble(), (toB['z'] as num).toDouble()];
 
+    final cacheKey =
+        '$fromId->$toId@${startAnchor[0].toStringAsFixed(1)},${startAnchor[1].toStringAsFixed(1)}->${endAnchor[0].toStringAsFixed(1)},${endAnchor[1].toStringAsFixed(1)}';
+    final cached = _routeCache[cacheKey];
+    if (cached != null) return cached;
+
+    _ensureGrid();
+    final pen = _clearancePenalty!;
     final (sx, sz) = _nearestWalkable(startAnchor[0], startAnchor[1]);
     final (gx, gz) = _nearestWalkable(endAnchor[0], endAnchor[1]);
     final startIdx = sz * _nx + sx;
@@ -219,8 +227,12 @@ class CampusNavigator {
       while (i > 0) {
         final p = (i - 1) >> 1;
         if (heapF[p] <= heapF[i]) break;
-        final tn = heapNodes[p]; heapNodes[p] = heapNodes[i]; heapNodes[i] = tn;
-        final tf = heapF[p]; heapF[p] = heapF[i]; heapF[i] = tf;
+        final tn = heapNodes[p];
+        heapNodes[p] = heapNodes[i];
+        heapNodes[i] = tn;
+        final tf = heapF[p];
+        heapF[p] = heapF[i];
+        heapF[i] = tf;
         i = p;
       }
     }
@@ -240,8 +252,12 @@ class CampusNavigator {
           if (l < n && heapF[l] < heapF[best]) best = l;
           if (r < n && heapF[r] < heapF[best]) best = r;
           if (best == i) break;
-          final tn = heapNodes[i]; heapNodes[i] = heapNodes[best]; heapNodes[best] = tn;
-          final tf = heapF[i]; heapF[i] = heapF[best]; heapF[best] = tf;
+          final tn = heapNodes[i];
+          heapNodes[i] = heapNodes[best];
+          heapNodes[best] = tn;
+          final tf = heapF[i];
+          heapF[i] = heapF[best];
+          heapF[best] = tf;
           i = best;
         }
       }
@@ -249,8 +265,14 @@ class CampusNavigator {
     }
 
     const dirs = [
-      (-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
-      (-1, -1, 1.4142), (1, -1, 1.4142), (-1, 1, 1.4142), (1, 1, 1.4142),
+      (-1, 0, 1.0),
+      (1, 0, 1.0),
+      (0, -1, 1.0),
+      (0, 1, 1.0),
+      (-1, -1, 1.4142),
+      (1, -1, 1.4142),
+      (-1, 1, 1.4142),
+      (1, 1, 1.4142),
     ];
 
     while (heapNodes.isNotEmpty) {
@@ -262,7 +284,9 @@ class CampusNavigator {
       for (final (dx, dz, stepCost) in dirs) {
         final nx = cx + dx, nz = cz + dz;
         if (!_walkable(nx, nz)) continue;
-        if (dx != 0 && dz != 0 && (!_walkable(cx + dx, cz) || !_walkable(cx, cz + dz))) {
+        if (dx != 0 &&
+            dz != 0 &&
+            (!_walkable(cx + dx, cz) || !_walkable(cx, cz + dz))) {
           continue;
         }
         final nIdx = nz * _nx + nx;
@@ -276,11 +300,10 @@ class CampusNavigator {
       }
     }
 
+    // Never fall back to a straight line cutting across buildings or rivers (N10)
     if (parent[goalIdx] == -1 && startIdx != goalIdx) {
-      return [
-        [startAnchor[0], 1.2, startAnchor[1]],
-        [endAnchor[0], 1.2, endAnchor[1]],
-      ];
+      _routeCache[cacheKey] = const [];
+      return const [];
     }
 
     final cells = <(int, int)>[];
@@ -292,7 +315,6 @@ class CampusNavigator {
     }
     final ordered = cells.reversed.toList();
 
-    // Conservative string pulling (max 6 cells = 24m) with 4-cell corridor safety
     final simplified = <(int, int)>[ordered.first];
     int anchor = 0;
     while (anchor < ordered.length - 1) {
@@ -318,7 +340,7 @@ class CampusNavigator {
         [_gx0 + ix * _step, _heightAt(ix, iz), _gz0 + iz * _step],
     ];
 
-    // Walkability-verified gentle corner rounding (never cuts across non-walkable corners)
+    // Verify full corner chord walkability (start, midpoint, and end of bevel) so corners never clip obstacles
     if (pts.length >= 3) {
       final smooth = <List<double>>[pts.first];
       for (int i = 0; i < pts.length - 1; i++) {
@@ -329,7 +351,13 @@ class CampusNavigator {
         if (segLen > 8.0) {
           final p1x = a[0] * 0.75 + b[0] * 0.25, p1z = a[2] * 0.75 + b[2] * 0.25;
           final p2x = a[0] * 0.25 + b[0] * 0.75, p2z = a[2] * 0.25 + b[2] * 0.75;
-          if (_worldWalkable(p1x, p1z) && _worldWalkable(p2x, p2z)) {
+          bool bevelSafe = _worldWalkable(p1x, p1z) && _worldWalkable(p2x, p2z);
+          if (bevelSafe && smooth.length > 1) {
+            final prev = smooth.last;
+            final midX = (prev[0] + p1x) * 0.5, midZ = (prev[2] + p1z) * 0.5;
+            if (!_worldWalkable(midX, midZ)) bevelSafe = false;
+          }
+          if (bevelSafe) {
             smooth.add([p1x, a[1] * 0.75 + b[1] * 0.25, p1z]);
             smooth.add([p2x, a[1] * 0.25 + b[1] * 0.75, p2z]);
           } else {
@@ -342,6 +370,9 @@ class CampusNavigator {
       smooth.add(pts.last);
       pts = smooth;
     }
+
+    if (_routeCache.length >= 256) _routeCache.clear();
+    _routeCache[cacheKey] = pts;
     return pts;
   }
 

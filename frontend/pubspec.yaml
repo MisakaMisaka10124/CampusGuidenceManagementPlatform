@@ -20,6 +20,7 @@ flutter:
     - web/scene-assets/campus.bin.gz
     - web/scene-assets/materials.jpg
     - web/scene-assets/skybox.jpg
+    - web/scene-assets/campus.webp
   fonts:
     - family: Campus Sans
       fonts:

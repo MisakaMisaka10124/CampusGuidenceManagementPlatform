@@ -3,12 +3,14 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'session_native.dart' show resolveCampusStorageDir;
+
 /// On iOS, activates Apple's official OS-level UIGlassEffect (Liquid Glass) platform view.
 /// On Android, uses our custom multi-layer Flutter refractive Liquid Glass widget.
 bool get useAppleNativeLiquidGlass => Platform.isIOS;
 
 File get _themeFile =>
-    File('${Directory.systemTemp.path}/campus_atlas_dark_mode.flag');
+    File('${resolveCampusStorageDir().path}/campus_atlas_dark_mode.flag');
 
 bool loadSavedDarkMode() {
   try {
@@ -21,7 +23,7 @@ bool loadSavedDarkMode() {
 
 void saveDarkMode(bool dark) {
   try {
-    _themeFile.writeAsStringSync(dark ? '1' : '0');
+    _themeFile.writeAsStringSync(dark ? '1' : '0', flush: true);
   } catch (_) {}
 }
 

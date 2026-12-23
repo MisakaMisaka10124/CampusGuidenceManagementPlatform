@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -48,16 +49,27 @@ class AndroidSceneWebView(
     private val channel = MethodChannel(messenger, "cn.campusatlas/scene_webview_$viewId")
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private fun isAllowedLoopbackUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrEmpty()) return false
+        return rawUrl.startsWith("http://127.0.0.1:")
+    }
+
     init {
         webView.setBackgroundColor(Color.TRANSPARENT)
         webView.isVerticalScrollBarEnabled = false
         webView.isHorizontalScrollBarEnabled = false
         webView.overScrollMode = View.OVER_SCROLL_NEVER
-        webView.webViewClient = WebViewClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val target = request?.url?.toString()
+                return !isAllowedLoopbackUrl(target)
+            }
+        }
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             allowFileAccess = false
+            allowContentAccess = false
             cacheMode = WebSettings.LOAD_NO_CACHE
             mediaPlaybackRequiresUserGesture = false
         }
@@ -65,7 +77,9 @@ class AndroidSceneWebView(
             @JavascriptInterface
             fun postMessage(msg: String) {
                 mainHandler.post {
-                    channel.invokeMethod("onEvent", msg)
+                    if (isAllowedLoopbackUrl(webView.url)) {
+                        channel.invokeMethod("onEvent", msg)
+                    }
                 }
             }
         }, "CampusBridge")
@@ -74,12 +88,12 @@ class AndroidSceneWebView(
             when (call.method) {
                 "loadUrl" -> {
                     val url = call.arguments as? String
-                    if (!url.isNullOrEmpty()) webView.loadUrl(url)
+                    if (isAllowedLoopbackUrl(url)) webView.loadUrl(url!!)
                     result.success(null)
                 }
                 "sendConfig" -> {
                     val jsonStr = call.arguments as? String
-                    if (!jsonStr.isNullOrEmpty()) {
+                    if (!jsonStr.isNullOrEmpty() && isAllowedLoopbackUrl(webView.url)) {
                         val wrapped = JSONArray().put(jsonStr).toString()
                         webView.evaluateJavascript(
                             "if(window.receiveCampusConfig){window.receiveCampusConfig(($wrapped)[0]);}",
@@ -94,8 +108,8 @@ class AndroidSceneWebView(
 
         val params = args as? Map<*, *>
         val initialUrl = params?.get("url") as? String
-        if (!initialUrl.isNullOrEmpty()) {
-            webView.loadUrl(initialUrl)
+        if (isAllowedLoopbackUrl(initialUrl)) {
+            webView.loadUrl(initialUrl!!)
         }
     }
 
@@ -103,6 +117,8 @@ class AndroidSceneWebView(
 
     override fun dispose() {
         channel.setMethodCallHandler(null)
+        webView.stopLoading()
+        webView.removeJavascriptInterface("CampusBridge")
         webView.destroy()
     }
 }

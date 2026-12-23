@@ -19,19 +19,22 @@ cd ..
 dotnet run --project backend/Campus.csproj --urls http://localhost:5180
 ```
 
-浏览器打开 http://localhost:5180 。首次启动会创建 `backend/data/campus.db`，管理员账号为 `admin`，初始密码会打印在终端。也可以在首次启动前设置 `CAMPUS_ADMIN_PASSWORD` 指定管理员密码。普通用户可以在登录窗口选择注册。
+浏览器打开 http://localhost:5180 。首次启动会创建 `backend/data/campus.db`，管理员账号 `admin` 及演示教师/学生账号（`teacher01`、`student01`）均会随机生成初始密码并在终端打印一次，首次登录强制要求修改密码。也可以在首次启动前设置不少于 8 位的 `CAMPUS_ADMIN_PASSWORD` 指定管理员初始密码。学生可在登录窗口自助注册；教师账号由管理员统一创建开通。
 
-开发与验证使用 Flutter 3.x 和 .NET 10。设置 `CAMPUS_DATA` 可更改 SQLite 数据库及会话密钥目录。
+开发与验证使用 Flutter 3.x 和 .NET 10：
+- 设置 `CAMPUS_DATA` 可更改数据库及会话密钥目录。
+- 生产环境（`ASPNETCORE_ENVIRONMENT=Production`）或设置 `CAMPUS_REQUIRE_HTTPS=true` 时默认启用 HTTPS 重定向、HSTS 与 `Secure` 会话 Cookie；若在内网纯 HTTP 反向代理后调试，可设置 `CAMPUS_ALLOW_HTTP=true` 关闭强制 HTTPS。
+- 前后端分离调试（如 `flutter run -d chrome`）时，Development 环境自动放行本地 `localhost`/`127.0.0.1` 跨域请求，也可通过 `CAMPUS_CORS_ORIGINS` 指定白名单域名。
 
 ### 编译期切换 SQLite / MySQL 后端
 
-后端通过 `backend/database.props` 在编译期选择数据库实现（测试环境默认 `Sqlite`，正式上线可切 `MySql`）：
+后端通过 `backend/database.props` 在编译期选择单实例数据库实现（测试环境默认 `Sqlite`，上线可切 `MySql`，连接串通过环境变量 `CAMPUS_MYSQL_CONNECTION` 注入，不写入仓库配置）：
 
 ```sh
 # 测试环境（默认编译 SQLite 后端，无需额外参数）
 dotnet build backend/Campus.csproj
 
-# 正式上线（编译期切换为 MySQL 后端，连接串配置在 backend/appsettings.json 或环境变量 CAMPUS_MYSQL_CONNECTION）
+# 切换为 MySQL 后端（连接池化单实例部署，通过环境变量 CAMPUS_MYSQL_CONNECTION 注入连接串）
 dotnet build backend/Campus.csproj -p:DatabaseProvider=MySql
 ```
 

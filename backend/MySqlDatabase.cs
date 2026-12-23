@@ -2,25 +2,35 @@ using System.Data;
 using MySqlConnector;
 
 // Compile-time MySQL backend (enabled when DatabaseProvider=MySql in backend/database.props).
+// Uses MySqlDataSource connection pooling per transaction so idle connections never drop with 500.
 sealed class MySqlDatabase : ICampusDatabase {
-    readonly MySqlConnection connection;
-    MySqlTransaction? currentTx;
+    readonly MySqlDataSource dataSource;
+    MySqlConnection? activeConn;
+    MySqlTransaction? activeTx;
 
     public MySqlDatabase(string connectionString) {
         if (string.IsNullOrWhiteSpace(connectionString))
-            throw new InvalidOperationException("未配置 MySQL 连接字符串（请设置 CAMPUS_MYSQL_CONNECTION 或 appsettings.json 中的 ConnectionStrings:MySql）");
-        connection = new MySqlConnection(connectionString);
-        connection.Open();
+            throw new InvalidOperationException("未配置 MySQL 连接字符串（请通过环境变量 CAMPUS_MYSQL_CONNECTION 注入）");
+        dataSource = new MySqlDataSourceBuilder(connectionString).Build();
     }
 
     public void Dispose() {
-        currentTx?.Dispose();
-        connection.Dispose();
+        activeTx?.Dispose();
+        activeConn?.Dispose();
+        dataSource.Dispose();
     }
 
-    void EnsureOpen() {
-        if (connection.State != ConnectionState.Open) connection.Open();
+    bool HasColumn(string table, string column) {
+        using var cmd = RequireConnection().CreateCommand();
+        cmd.Transaction = activeTx;
+        cmd.CommandText = "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = @t AND COLUMN_NAME = @c";
+        cmd.Parameters.AddWithValue("@t", table);
+        cmd.Parameters.AddWithValue("@c", column);
+        return Convert.ToInt32(cmd.ExecuteScalar()) > 0;
     }
+
+    MySqlConnection RequireConnection() =>
+        activeConn ?? throw new InvalidOperationException("数据库操作必须在事务内执行");
 
     public void EnsureSchema() {
         Transaction(true, () => {
@@ -28,19 +38,26 @@ sealed class MySqlDatabase : ICampusDatabase {
                 CREATE TABLE IF NOT EXISTS Users (
                     Name VARCHAR(64) PRIMARY KEY,
                     Role VARCHAR(32) NOT NULL,
-                    RealName VARCHAR(128) NOT NULL,
+                    RealName VARCHAR(300) NOT NULL,
                     Code VARCHAR(64) NOT NULL,
                     ClassId VARCHAR(64) NOT NULL,
                     Phone VARCHAR(32) NOT NULL DEFAULT '',
                     Salt VARCHAR(128) NOT NULL,
-                    Hash VARCHAR(128) NOT NULL
+                    Hash VARCHAR(128) NOT NULL,
+                    SessionVersion INT NOT NULL DEFAULT 1,
+                    MustChangePassword INT NOT NULL DEFAULT 0,
+                    UNIQUE KEY UQ_Users_Code (Code)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
+            if (!HasColumn("Users", "Phone")) Execute("ALTER TABLE Users ADD COLUMN Phone VARCHAR(32) NOT NULL DEFAULT ''");
+            if (!HasColumn("Users", "SessionVersion")) Execute("ALTER TABLE Users ADD COLUMN SessionVersion INT NOT NULL DEFAULT 1");
+            if (!HasColumn("Users", "MustChangePassword")) Execute("ALTER TABLE Users ADD COLUMN MustChangePassword INT NOT NULL DEFAULT 0");
+
             Execute("""
                 CREATE TABLE IF NOT EXISTS Buildings (
                     Id VARCHAR(64) PRIMARY KEY,
-                    Name VARCHAR(128) NOT NULL,
-                    Kind VARCHAR(64) NOT NULL,
+                    Name VARCHAR(300) NOT NULL,
+                    Kind VARCHAR(300) NOT NULL,
                     Floors INT NOT NULL,
                     X DOUBLE NOT NULL,
                     Z DOUBLE NOT NULL
@@ -51,9 +68,9 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Id VARCHAR(64) PRIMARY KEY,
                     Building VARCHAR(64) NOT NULL,
                     Floor INT NOT NULL,
-                    Name VARCHAR(64) NOT NULL,
+                    Name VARCHAR(300) NOT NULL,
                     Capacity INT NOT NULL,
-                    Kind VARCHAR(64) NOT NULL,
+                    Kind VARCHAR(300) NOT NULL,
                     Equipment VARCHAR(300) NOT NULL,
                     UNIQUE KEY UQ_Building_Room (Building, Name),
                     CONSTRAINT FK_Rooms_Buildings FOREIGN KEY (Building) REFERENCES Buildings(Id)
@@ -62,9 +79,9 @@ sealed class MySqlDatabase : ICampusDatabase {
             Execute("""
                 CREATE TABLE IF NOT EXISTS Classes (
                     Id VARCHAR(64) PRIMARY KEY,
-                    Name VARCHAR(128) NOT NULL,
-                    Grade VARCHAR(64) NOT NULL,
-                    Department VARCHAR(128) NOT NULL
+                    Name VARCHAR(300) NOT NULL,
+                    Grade VARCHAR(300) NOT NULL,
+                    Department VARCHAR(300) NOT NULL
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             Execute("""
@@ -76,11 +93,14 @@ sealed class MySqlDatabase : ICampusDatabase {
                     End INT NOT NULL,
                     Name VARCHAR(300) NOT NULL,
                     ClassId VARCHAR(64) NOT NULL,
+                    TeacherId VARCHAR(64) NOT NULL DEFAULT '',
                     Teacher VARCHAR(300) NOT NULL,
                     KEY IDX_CourseSlots (Room, Day, Start, End),
                     CONSTRAINT FK_Courses_Rooms FOREIGN KEY (Room) REFERENCES Rooms(Id)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
+            if (!HasColumn("Courses", "TeacherId")) Execute("ALTER TABLE Courses ADD COLUMN TeacherId VARCHAR(64) NOT NULL DEFAULT ''");
+
             Execute("""
                 CREATE TABLE IF NOT EXISTS Bookings (
                     Id VARCHAR(64) PRIMARY KEY,
@@ -91,11 +111,14 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Purpose VARCHAR(300) NOT NULL,
                     Owner VARCHAR(64) NOT NULL,
                     Status VARCHAR(32) NOT NULL,
+                    Created VARCHAR(64) NOT NULL DEFAULT '2026-01-01T00:00:00+08:00',
                     KEY IDX_BookingSlots (Room, Date, Start, End),
                     CONSTRAINT FK_Bookings_Rooms FOREIGN KEY (Room) REFERENCES Rooms(Id),
                     CONSTRAINT FK_Bookings_Users FOREIGN KEY (Owner) REFERENCES Users(Name)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
+            if (!HasColumn("Bookings", "Created")) Execute("ALTER TABLE Bookings ADD COLUMN Created VARCHAR(64) NOT NULL DEFAULT '2026-01-01T00:00:00+08:00'");
+
             Execute("""
                 CREATE TABLE IF NOT EXISTS Repairs (
                     Id VARCHAR(64) PRIMARY KEY,
@@ -105,10 +128,13 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Owner VARCHAR(64) NOT NULL,
                     Created VARCHAR(64) NOT NULL,
                     Status VARCHAR(32) NOT NULL,
+                    ExpectedEnd VARCHAR(64) NOT NULL DEFAULT '',
                     CONSTRAINT FK_Repairs_Buildings FOREIGN KEY (Building) REFERENCES Buildings(Id),
                     CONSTRAINT FK_Repairs_Users FOREIGN KEY (Owner) REFERENCES Users(Name)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
+            if (!HasColumn("Repairs", "ExpectedEnd")) Execute("ALTER TABLE Repairs ADD COLUMN ExpectedEnd VARCHAR(64) NOT NULL DEFAULT ''");
+
             Execute("""
                 CREATE TABLE IF NOT EXISTS Announcements (
                     Id VARCHAR(64) PRIMARY KEY,
@@ -118,30 +144,44 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Created VARCHAR(64) NOT NULL
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS Meta (
+                    `Key` VARCHAR(64) PRIMARY KEY,
+                    `Value` VARCHAR(300) NOT NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
             return true;
         });
     }
 
     public T Transaction<T>(bool write, Func<T> operation) {
-        EnsureOpen();
-        using var tx = connection.BeginTransaction(write ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead);
-        currentTx = tx;
+        if (activeConn != null) return operation();
+        using var conn = dataSource.OpenConnection();
+        using var tx = conn.BeginTransaction(write ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead);
+        activeConn = conn;
+        activeTx = tx;
         try {
             var result = operation();
             tx.Commit();
             return result;
+        } catch (MySqlException ex) when (ex.ErrorCode is MySqlErrorCode.DuplicateKeyEntry or MySqlErrorCode.NoReferencedRow2 or MySqlErrorCode.RowIsReferenced2) {
+            try { tx.Rollback(); } catch { }
+            throw new ConflictDataException($"数据库唯一键或外键约束冲突：{ex.Message}");
+        } catch (MySqlException ex) when (ex.ErrorCode is MySqlErrorCode.DataTooLong) {
+            try { tx.Rollback(); } catch { }
+            throw new InvalidDataException("输入字段长度超出数据库限制");
         } catch {
-            tx.Rollback();
+            try { tx.Rollback(); } catch { }
             throw;
         } finally {
-            currentTx = null;
+            activeTx = null;
+            activeConn = null;
         }
     }
 
     MySqlCommand Prepare(string sql, object?[] args) {
-        EnsureOpen();
-        var cmd = connection.CreateCommand();
-        cmd.Transaction = currentTx;
+        var cmd = RequireConnection().CreateCommand();
+        cmd.Transaction = activeTx;
         cmd.CommandText = sql;
         for (int i = 0; i < args.Length; i++) {
             cmd.Parameters.AddWithValue($"@p{i}", RecordMapping<object>.Serialize(args[i]));
@@ -150,18 +190,24 @@ sealed class MySqlDatabase : ICampusDatabase {
     }
 
     public void Execute(string sql, params object?[] args) {
-        using var cmd = Prepare(sql, args);
-        cmd.ExecuteNonQuery();
+        try {
+            using var cmd = Prepare(sql, args);
+            cmd.ExecuteNonQuery();
+        } catch (MySqlException ex) when (ex.ErrorCode is MySqlErrorCode.DuplicateKeyEntry or MySqlErrorCode.NoReferencedRow2 or MySqlErrorCode.RowIsReferenced2) {
+            throw new ConflictDataException($"数据库唯一键或外键约束冲突：{ex.Message}");
+        } catch (MySqlException ex) when (ex.ErrorCode is MySqlErrorCode.DataTooLong) {
+            throw new InvalidDataException("输入字段长度超出数据库限制");
+        }
     }
 
     public List<T> Rows<T>(string table) {
-        EnsureOpen();
         var rows = new List<T>();
         var fields = RecordMapping<T>.Fields;
         var cols = string.Join(",", fields.Select(f => $"`{f.Name}`"));
-        using var cmd = connection.CreateCommand();
-        cmd.Transaction = currentTx;
-        cmd.CommandText = $"SELECT {cols} FROM `{table}`";
+        var primaryKey = fields[0].Name;
+        using var cmd = RequireConnection().CreateCommand();
+        cmd.Transaction = activeTx;
+        cmd.CommandText = $"SELECT {cols} FROM `{table}` ORDER BY `{primaryKey}`";
         using var reader = cmd.ExecuteReader();
         while (reader.Read()) {
             var values = new object[fields.Length];

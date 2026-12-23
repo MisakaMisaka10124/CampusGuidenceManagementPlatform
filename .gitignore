@@ -7,9 +7,15 @@ frontend/android/.gradle/
 frontend/android/local.properties
 backend/bin/
 backend/obj/
+data/
+**/data/
 backend/data/
+*.db
 *.db-shm
 *.db-wal
+.env
+.env.*
+*.env
 
 # Source 3D models & raw exports (too large for git; regenerate with scripts/build_scene.py)
 model/
