@@ -4,6 +4,27 @@
 
 ---
 
+## [Stage 4 / Batch 4 智能化只读知识库与 Batch 5 企业级运营保障] 2026-12-23 (`D1, D4, D5, D6, T-AI1 ~ T-AI5, E1 ~ E7`)
+
+### 物理隔离纯只读 AI 知识库与教务智能助手（`D1, D4, D5, D6`）
+- **物理隔离只读引擎（`backend/ReadOnlyKnowledgeService.cs`）**：彻底与 `Store` / `ICampusDatabase` 解耦，仅消费经脱敏投影的 `CampusReadOnlySnapshot`（严格剥离 `Salt`、`Hash`、`Phone`、`SessionVersion`、`ApiKeys`、`PhotoData`），内置危险 SQL/提示词注入拦截、本地规则引擎及可选 OpenAI 兼容/Gemini HTTP 润色（4.5s 超时自动降级，API Key 经 `IDataProtector` 加密存储且永不回传前端）。
+- **自然语言查询与可解释找房推荐（`D5, T-AI1 ~ T-AI3`）**：新增 `POST /api/ai/query`（每次调用写入审计日志并受动态频率限制）与 `POST /api/ai/recommend-rooms`，支持自然语言找空教室/查教师授课并联动 3D 定位与一键预约，推荐结果附带多因子打分依据。
+- **排课四类冲突检测与调课助手（`D1, T-AI4`）**：新增 `POST /api/ai/course-conflicts`，检测教室/教师/班级/设备四类冲突并自动生成最多 3 套零冲突换教室或换时段方案，支持管理员课表页一键应用。
+- **异常预警与学期利用率洞察（`D4, D6, T-AI5`）**：新增 `GET /api/ai/insights`，自动识别连续零使用教室、高峰空房告急与超期未完工工单，输出空间利用率优化建议与基于课表估算的日活参考（显式标注非硬件传感器采集）。
+
+### 企业级运营保障与治理中心（`E1 ~ E7`）
+- **双库 Schema 同步扩展**：SQLite 与 MySQL 同步新增 `Users.Permissions`、`AuditLogs`（含时间索引）、`SemesterArchives`、`ApiKeys` 表，并将 MySQL `Meta.Value` 拓宽为 `TEXT` 以承载加密配置。
+- **统计报表与 CSV 导出（`E1`）**：新增 `GET /api/admin/analytics` 与 `GET /api/admin/analytics/export`（UTF-8 BOM CSV），覆盖各建筑教学周利用率、预约通过率、报修分类统计与满意度均分。
+- **全链路操作与问答审计（`E2`）**：新增 `GET /api/admin/audit`（支持关键词/动作/操作人检索，保留最近 2000 条），在写接口与智能问答接口统一埋点记录 NTP 时间与变更前后快照。
+- **细粒度 RBAC 权限矩阵（`E3`）**：扩展 `dept_admin`（院系管理员）、`maintainer`（维修专员）、`observer`（只读观察员）预设角色与 10 项可叠加权限令牌，新增 `POST /api/admin/user/permissions` 并联动 `/api/admin/booking`、`/api/admin/repair`、`/api/admin/course` 与管理工作台视图。
+- **SQLite WAL 安全在线快照与事务回滚（`E4`）**：`ICampusDatabase` / `SqliteDatabase` 实现 `VACUUM INTO` 在线热快照，新增 `/api/admin/backups`、`/api/admin/backup`、`/api/admin/backup/download/{name}`（路径穿越防护）与 `/api/admin/backup/restore`；批量导入课表/用户、学期归档与回滚前均自动创建保护快照。
+- **学期归档与新学期初始化（`E5`）**：新增 `GET /api/admin/archives` 与 `POST /api/admin/semester/archive`（强制二次确认 + 自动前置快照），封存学期汇总并支持初始化新学期参数、可选清空课表预约与班级年级自动递进。
+- **开放同步接口与 SSO 占位（`E6`）**：新增 `/api/admin/api-keys`、`/api/admin/api-key`、`/api/admin/api-key/delete` 与 `GET /api/open/sync/snapshot`（`X-API-Key` 经 SHA-256 哈希 + `CryptographicOperations.FixedTimeEquals` 校验，按 `read:all`/`read:schedule`/`read:facilities` 授权），并提供 `GET /api/sso/status` 与 `POST /api/sso/callback` 标准占位接口。
+- **动态运营配置中心（`E7`）**：新增 `GET/POST /api/admin/config`，支持动态调整预约提前天数、单人待审配额、待审超时释放时长、公告字数上限、AI 问答每分钟限流与外部 LLM 开关/模型/加密密钥。
+- **前端 Liquid Glass 工作台升级**：HUD 顶栏新增「智能问答」入口（三标签页：智能问答 / 可解释找房推荐 / 异常预警与优化建议）；管理员课表页新增「冲突检测与调课」弹窗；管理工作台新增「智能教务与企业级运维中心」，涵盖全部 `E1–E7` 磨砂弹窗。
+
+---
+
 ## [Stage 3 / Batch 4 非 AI 增强与遗留闭环] 2026-12-23 (`C4, C5, C6, A3, A8, B7, B8`)
 
 ### 三维数字孪生场景增强（`v=13`）

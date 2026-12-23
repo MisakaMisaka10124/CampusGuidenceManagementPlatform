@@ -10,6 +10,8 @@ interface ICampusDatabase : IDisposable {
     List<T> Rows<T>(string table);
     void Sync<T>(string table, List<T> before, List<T> after) where T : notnull;
     void DeleteIds<T>(string table, IEnumerable<object> ids) where T : notnull;
+    bool SupportsFileSnapshot => false;
+    void CreateSnapshot(string destPath) => throw new NotSupportedException("当前数据库驱动不支持 SQLite 文件快照");
 }
 
 static class RecordMapping<T> {

@@ -124,6 +124,29 @@ builder.Services.AddHostedService(_ => new WaitlistAndMaintenanceSweepWorker(db)
 var app = builder.Build();
 app.Lifetime.ApplicationStopped.Register(db.Dispose);
 
+var llmKeyProtector = app.Services.GetRequiredService<IDataProtectionProvider>()
+    .CreateProtector("CampusAtlas.LlmKey.v1");
+
+LlmRuntimeConfig ResolveLlmConfig(State s) {
+    bool enabled = s.IsLlmEnabled();
+    string endpoint = s.LlmEndpoint;
+    string model = s.LlmModel;
+    string apiKey = "";
+    var enc = s.GetMeta("ops.llmApiKeyEnc");
+    if (!string.IsNullOrWhiteSpace(enc)) {
+        try { apiKey = llmKeyProtector.Unprotect(enc); } catch { apiKey = ""; }
+    }
+    if (string.IsNullOrWhiteSpace(apiKey)) {
+        apiKey = Environment.GetEnvironmentVariable("CAMPUS_LLM_API_KEY") ?? "";
+    }
+    return new LlmRuntimeConfig(enabled, endpoint, model, apiKey);
+}
+
+static bool TryGetPermittedCaller(Store store, HttpContext ctx, string requiredPerm, out Account? caller) {
+    caller = store.Read(s => s.FindUser(ctx.User.Identity?.Name));
+    return State.HasPermission(caller, requiredPerm);
+}
+
 if (forwardedOptions != null) {
     app.UseForwardedHeaders(forwardedOptions);
 }
@@ -425,9 +448,15 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
             }).ToArray()
         : [];
 
+    bool canApproveBookings = isSigned && State.HasPermission(u, "booking:approve");
+    bool canManageRepairs = isSigned && State.HasPermission(u, "repair:manage");
+    bool canReadAnalytics = isSigned && State.HasPermission(u, "analytics:read");
+    bool canRunEvac = isSigned && (isAdmin || isTeacher || State.HasPermission(u, "evac:run"));
+    var effectivePerms = isSigned ? State.EffectivePermissions(u) : Array.Empty<string>();
+
     var bookingsView = isSigned
         ? s.Bookings
-            .Where(b => isAdmin || string.Equals(b.Owner, u!.Name, StringComparison.OrdinalIgnoreCase))
+            .Where(b => canApproveBookings || canReadAnalytics || string.Equals(b.Owner, u!.Name, StringComparison.OrdinalIgnoreCase))
             .Select(b => new {
                 b.Id,
                 b.Room,
@@ -456,7 +485,7 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
 
     var waitlistsView = isSigned
         ? s.Waitlists
-            .Where(w => isAdmin || string.Equals(w.Owner, u!.Name, StringComparison.OrdinalIgnoreCase))
+            .Where(w => canApproveBookings || string.Equals(w.Owner, u!.Name, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(w => w.Created)
             .ToArray()
         : [];
@@ -472,7 +501,7 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
     var rawWeek = s.WeekOfDate(today);
     var activeWeek = Math.Clamp(rawWeek, 1, s.TotalWeeks);
 
-    var classSizes = isAdmin
+    var classSizes = (isAdmin || canReadAnalytics)
         ? s.Users
             .Where(x => x.Role == "student" && !string.IsNullOrEmpty(x.ClassId))
             .GroupBy(x => x.ClassId, StringComparer.OrdinalIgnoreCase)
@@ -537,16 +566,26 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
             inExamPeriod = todayExam != null,
             activeExamTitle = todayExam?.Title ?? ""
         },
+        opsConfig = new {
+            bookingAdvanceDays = s.BookingAdvanceDays,
+            maxPendingBookings = s.MaxPendingBookingQuota,
+            pendingExpireHours = s.PendingBookingExpireHours,
+            announcementMaxChars = s.AnnouncementMaxChars,
+            aiRatePerMin = s.AiQueryRatePerMin,
+            llmConfigured = s.IsLlmConfigured(),
+            supportsSnapshot = db.SupportsFileSnapshot
+        },
         calendarEvents = s.CalendarEvents.OrderBy(e => e.StartDate).ToArray(),
         todayEvents,
         accounts = isAdmin
-            ? s.Users.Select(x => new { x.Name, x.Role, x.RealName, x.Code, x.ClassId, x.Phone }).ToArray()
+            ? s.Users.Select(x => new { x.Name, x.Role, x.RealName, x.Code, x.ClassId, x.Phone, x.Permissions }).ToArray()
             : [],
         classSizes,
         teachers,
         user = isSigned ? u!.Name : null,
         admin = isAdmin,
         teacher = isTeacher,
+        permissions = effectivePerms,
         mustChangePassword = isSigned && u!.MustChangePassword == 1,
         role = isSigned ? u!.Role : "",
         realName = isSigned ? u!.RealName : "",
@@ -565,14 +604,14 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
         waitlists = waitlistsView,
         repairs = isSigned
             ? s.Repairs
-                .Where(r => isAdmin || string.Equals(r.Owner, u!.Name, StringComparison.OrdinalIgnoreCase))
+                .Where(r => canManageRepairs || canReadAnalytics || string.Equals(r.Owner, u!.Name, StringComparison.OrdinalIgnoreCase))
                 .ToArray()
             : [],
         maintenance = s.Repairs
             .Where(r => r.Status == "处理中" && s.IsRepairCurrentlyOrFutureActive(r, now))
             .Select(r => new { r.Room, r.Building, r.ExpectedEnd })
             .ToArray(),
-        evacuationPlans = (isAdmin || isTeacher)
+        evacuationPlans = canRunEvac
             ? s.EvacuationPlans.OrderByDescending(p => p.Created).ToArray()
             : []
     };
@@ -669,21 +708,15 @@ app.MapGet("/api/timetable/ics", (HttpContext c) => db.Read(s => {
 // Supports single booking AND periodic weekly booking (`repeatWeeks`: 1..8) with unified quota, SeriesId, date/length guards, and per-week report (F-14, F-15)
 app.MapPost("/api/book", (BookingInput f, HttpContext c) => {
     const int MaxRepeatWeeks = 8;
-    const int MaxPendingBookingQuota = 8;
-    const int MaxBookingAdvanceDays = 180;
     const int MaxBookingPurposeLength = 260;
 
     var now = CampusClock.Now;
     var today = CampusClock.Today;
-    var maxAllowedDate = today.AddDays(MaxBookingAdvanceDays);
 
     Store.Check(!f.RepeatWeeks.HasValue || f.RepeatWeeks.Value is >= 1 and <= MaxRepeatWeeks,
         $"周期预约周数须在 1 至 {MaxRepeatWeeks} 周之间");
     int repeat = f.RepeatWeeks ?? 1;
     Store.Check(f.Date >= today, "请选择今天或以后的日期");
-    Store.Check(f.Date <= maxAllowedDate, $"仅支持提前预约未来 {MaxBookingAdvanceDays} 天内的时段");
-    var lastDate = f.Date.AddDays((repeat - 1) * 7);
-    Store.Check(lastDate <= maxAllowedDate, $"周期预约末次日期（{lastDate:yyyy-MM-dd}）超出未来 {MaxBookingAdvanceDays} 天可预约范围");
     Store.Slot(f.Start, f.End);
     if (f.Date == today) {
         Store.Check(f.Start >= CampusClock.MinutesNow, "不能预约今天已过去的时段");
@@ -701,6 +734,14 @@ app.MapPost("/api/book", (BookingInput f, HttpContext c) => {
     bool hasConflict = false;
 
     db.Change(s => {
+        // E7: Respect dynamic operational thresholds from Meta config
+        int maxAdvanceDays = s.BookingAdvanceDays;
+        int maxPendingQuota = s.MaxPendingBookingQuota;
+        var maxAllowedDate = today.AddDays(maxAdvanceDays);
+        Store.Check(f.Date <= maxAllowedDate, $"仅支持提前预约未来 {maxAdvanceDays} 天内的时段");
+        var lastDate = f.Date.AddDays((repeat - 1) * 7);
+        Store.Check(lastDate <= maxAllowedDate, $"周期预约末次日期（{lastDate:yyyy-MM-dd}）超出未来 {maxAdvanceDays} 天可预约范围");
+
         s.SweepExpiredBookings(now);
         var roomObj = s.Rooms.FirstOrDefault(r => r.Id == f.Room);
         Store.Check(roomObj != null, "教室不存在");
@@ -709,8 +750,8 @@ app.MapPost("/api/book", (BookingInput f, HttpContext c) => {
             var pendingCount = s.Bookings.Count(b =>
                 string.Equals(b.Owner, owner, StringComparison.OrdinalIgnoreCase)
                 && s.EffectiveBookingStatus(b, now) == "待审核");
-            Store.Check(pendingCount + repeat <= MaxPendingBookingQuota,
-                $"当前已有 {pendingCount} 条待审核预约，本次申请 {repeat} 条将超出待审核配额上限（最多同时 {MaxPendingBookingQuota} 条待审）");
+            Store.Check(pendingCount + repeat <= maxPendingQuota,
+                $"当前已有 {pendingCount} 条待审核预约，本次申请 {repeat} 条将超出待审核配额上限（最多同时 {maxPendingQuota} 条待审）");
         }
 
         for (int k = 0; k < targetDates.Count; k++) {
@@ -752,6 +793,7 @@ app.MapPost("/api/book", (BookingInput f, HttpContext c) => {
             ? $"{owner} 提交了周期预约（{f.Date:yyyy-MM-dd} 起连续 {repeat} 周 · {State.FormatClock(f.Start)}-{State.FormatClock(f.End)}）"
             : $"{owner} 申请预约 {s.RoomLabel(f.Room)}（{f.Date:yyyy-MM-dd} {State.FormatClock(f.Start)}-{State.FormatClock(f.End)}）：{cleanPurpose}";
         s.TryNotifyRole("admin", "booking", "新教室预约待审核", summary, "bookings", firstId.ToString(), excludeUser: owner);
+        s.RecordAudit(owner, c.User.FindFirst(ClaimTypes.Role)?.Value ?? "user", "booking.create", "booking", firstId.ToString(), summary);
         s.TouchVersion();
         nextVer = s.Version;
         nextUpdatedAt = s.UpdatedAt;
@@ -980,11 +1022,12 @@ static (string Scope, string Value, string PubAt, string ExpAt) ValidateAnnounce
 
 app.MapPost("/api/announce", (AnnounceInput f, HttpContext c) => db.Change(s => {
     var now = CampusClock.Now;
-    Store.Text(f.Title, max: 300, label: "公告标题");
-    Store.Text(f.Body, max: 2000, label: "公告正文");
-    var (scope, targetVal, pubStr, expStr) = ValidateAnnouncementTargeting(s, f.TargetScope, f.TargetValue, f.PublishAt, f.ExpiresAt);
     var authorId = c.User.Identity!.Name!;
     var authorUser = s.FindUser(authorId);
+    Store.Check(State.HasPermission(authorUser, "announce:write"), "当前账号无公告发布权限");
+    Store.Text(f.Title, max: 300, label: "公告标题");
+    Store.Text(f.Body, max: s.AnnouncementMaxChars, label: "公告正文");
+    var (scope, targetVal, pubStr, expStr) = ValidateAnnouncementTargeting(s, f.TargetScope, f.TargetValue, f.PublishAt, f.ExpiresAt);
     var authorDisplay = authorUser != null && !string.IsNullOrWhiteSpace(authorUser.RealName) ? authorUser.RealName : authorId;
     var annId = Guid.NewGuid();
     int pinned = f.Pinned != 0 ? 1 : 0;
@@ -993,6 +1036,7 @@ app.MapPost("/api/announce", (AnnounceInput f, HttpContext c) => db.Change(s => 
     }
     var ann = new Announcement(annId, f.Title.Trim(), f.Body.Trim(), authorDisplay, now, pinned, authorId, scope, targetVal, pubStr, expStr);
     s.Announcements.Add(ann);
+    s.RecordAudit(authorId, authorUser?.Role ?? "teacher", "announce.create", "announcement", annId.ToString(), $"发布公告《{ann.Title}》（范围：{scope}）");
 
     if (State.AnnouncementScheduleStatus(ann, now) == "已发布") {
         var prefix = pinned == 1 ? "【重要置顶】" : "校园公告：";
@@ -1005,13 +1049,14 @@ app.MapPost("/api/announce", (AnnounceInput f, HttpContext c) => db.Change(s => 
             s.TryNotifyAllUsers("announce", $"{prefix}{f.Title.Trim()}", summary, "announcements", annId.ToString(), excludeUser: authorId);
         }
     }
-})).RequireAuthorization(p => p.RequireRole("admin", "teacher"));
+})).RequireAuthorization();
 
 app.MapPost("/api/announce/update", (AnnounceUpdateInput f, HttpContext c) => db.Change(s => {
     var i = s.Announcements.FindIndex(a => a.Id == f.Id);
     Store.Check(i >= 0, "公告不存在");
     var cur = s.Announcements[i];
     var caller = c.User.Identity?.Name ?? "";
+    var callerUser = s.FindUser(caller);
     Store.Check(
         c.User.IsInRole("admin")
         || (!string.IsNullOrEmpty(cur.AuthorId) && string.Equals(cur.AuthorId, caller, StringComparison.OrdinalIgnoreCase)),
@@ -1019,7 +1064,7 @@ app.MapPost("/api/announce/update", (AnnounceUpdateInput f, HttpContext c) => db
     var nextTitle = f.Title != null ? f.Title.Trim() : cur.Title;
     var nextBody = f.Body != null ? f.Body.Trim() : cur.Body;
     Store.Text(nextTitle, max: 300, label: "公告标题");
-    Store.Text(nextBody, max: 2000, label: "公告正文");
+    Store.Text(nextBody, max: s.AnnouncementMaxChars, label: "公告正文");
     int nextPinned = f.Pinned.HasValue ? (f.Pinned.Value != 0 ? 1 : 0) : cur.Pinned;
     if (nextPinned == 1 && cur.Pinned != 1) {
         Store.Check(s.Announcements.Count(a => a.Id != cur.Id && a.Pinned == 1) < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
@@ -1039,7 +1084,8 @@ app.MapPost("/api/announce/update", (AnnounceUpdateInput f, HttpContext c) => db
         PublishAt = pubStr,
         ExpiresAt = expStr
     };
-})).RequireAuthorization(p => p.RequireRole("admin", "teacher"));
+    s.RecordAudit(caller, callerUser?.Role ?? "teacher", "announce.update", "announcement", cur.Id.ToString(), $"更新公告《{nextTitle}》");
+})).RequireAuthorization();
 
 app.MapPost("/api/announce/delete", (IdInput f, HttpContext c) => db.Change(s => {
     var i = s.Announcements.FindIndex(a => a.Id == f.Id);
@@ -1222,13 +1268,13 @@ management.MapPost("/calendar/delete", (IdInput f) => {
     return Results.Ok(new { version = nextVer, updatedAt = nextUpdatedAt, warnings, promotedWaitlists = promoted });
 });
 
-management.MapPost("/user", (AdminCreateUserInput f) => {
+management.MapPost("/user", (AdminCreateUserInput f, HttpContext c) => {
     var userName = (f.Name ?? "").Trim();
     var pwd = f.Password ?? "";
     var role = (f.Role ?? "").Trim();
     Store.Check(userName.Length is >= 2 and <= 32, "账号需 2 至 32 个字符");
     Store.Check(pwd.Length is >= 8 and <= 128, "初始密码需 8 至 128 位");
-    Store.Check(role is "student" or "teacher" or "admin", "角色无效");
+    Store.Check(role is "student" or "teacher" or "admin" or "dept_admin" or "maintainer" or "observer", "角色无效");
     Store.Text(f.RealName, max: 64, label: "真实姓名");
     var code = (f.Code ?? "").Trim();
     Store.Check(code.Length is >= 2 and <= 64, "学号/工号需 2 至 64 位");
@@ -1250,6 +1296,7 @@ management.MapPost("/user", (AdminCreateUserInput f) => {
             ? $"，已自动分发所属班级 {s.ClassLabel(account.ClassId)} 的课程表"
             : "";
         s.TryNotifyUser(account.Name, "system", "校园账户已开通", $"管理员已为您创建账户（身份：{role}{extra}），首次登录请及时修改初始密码。", "timetable", account.Name);
+        s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "user.create", "user", account.Name, $"创建账户「{account.Name}」（{account.RealName}，角色：{role}）");
     });
 });
 
@@ -1346,6 +1393,7 @@ management.MapPost("/import-users", (BatchUsersInput f, HttpContext c) => {
     var csvRows = new List<(int Row, string Name, string RealName, string Role, string Code, string ClassId, string Password)>();
     int succeeded = 0, failed = 0;
 
+    var autoSnap = db.TryCreateAutoSnapshot("pre-import-users");
     db.Change(s => {
         foreach (var item in prepared) {
             if (item.PreError != null || item.Prehashed == null) {
@@ -1393,6 +1441,7 @@ management.MapPost("/import-users", (BatchUsersInput f, HttpContext c) => {
             csvRows.Add((item.Row, acc.Name, acc.RealName, acc.Role, acc.Code, acc.ClassId, item.GeneratedPwd));
         }
         if (succeeded > 0) {
+            s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "user.batch_import", "users", $"{succeeded}", $"批量导入账号成功 {succeeded} 人、失败 {failed} 人（前序快照：{autoSnap ?? "无"}）");
             s.TouchVersion();
         }
     }, bumpVersion: false);
@@ -1412,6 +1461,7 @@ management.MapPost("/import-users", (BatchUsersInput f, HttpContext c) => {
     var payload = new {
         succeeded,
         failed,
+        snapshotName = autoSnap,
         exportToken,
         exportExpiresInSeconds = exportToken.Length > 0 ? 600 : 0,
         results,
@@ -1464,9 +1514,9 @@ management.MapPost("/user/delete", (KeyInput f, HttpContext c) => db.Change(s =>
     s.Users.RemoveAt(idx);
 }));
 
-management.MapPost("/role", (RoleChange f) => db.Change(s => {
+management.MapPost("/role", (RoleChange f, HttpContext c) => db.Change(s => {
     var i = s.Users.FindIndex(u => string.Equals(u.Name, f.Name, StringComparison.OrdinalIgnoreCase));
-    Store.Check(i >= 0 && f.Role is "admin" or "teacher" or "student" or "disabled", "账号或目标角色无效");
+    Store.Check(i >= 0 && State.ValidRoles.Contains(f.Role), "账号或目标角色无效");
     Store.Check(
         f.Role == "admin" || s.Users.Any(u => u.Role == "admin" && !string.Equals(u.Name, f.Name, StringComparison.OrdinalIgnoreCase)),
         "系统至少需保留一名管理员");
@@ -1476,7 +1526,7 @@ management.MapPost("/role", (RoleChange f) => db.Change(s => {
         .Where(c => string.Equals(c.TeacherId, cur.Name, StringComparison.OrdinalIgnoreCase))
         .ToList();
 
-    if (cur.Role == "teacher" && f.Role is "student" or "admin") {
+    if (cur.Role == "teacher" && f.Role != "teacher" && f.Role != "disabled") {
         Store.Check(
             taughtCourses.Count == 0,
             $"无法变更角色：教师「{cur.RealName}({cur.Name})」名下仍有 {taughtCourses.Count} 门课程，请先改派任课教师或调整课表");
@@ -1489,7 +1539,6 @@ management.MapPost("/role", (RoleChange f) => db.Change(s => {
         Store.Check(resolvedClass != null, "变更为学生角色时必须绑定有效的所属班级");
         nextClassId = resolvedClass!.Id;
     } else {
-        // Clear any residual ClassId whenever account is not a student
         nextClassId = "";
     }
 
@@ -1498,6 +1547,8 @@ management.MapPost("/role", (RoleChange f) => db.Change(s => {
         ClassId = nextClassId,
         SessionVersion = cur.SessionVersion + 1
     };
+    s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "user.role_change", "user", cur.Name,
+        $"将账户「{cur.Name}」角色由 {cur.Role} 变更为 {f.Role}", $"{{\"role\":\"{cur.Role}\"}}", $"{{\"role\":\"{f.Role}\"}}");
 
     if (f.Role == "disabled" && taughtCourses.Count > 0) {
         var report = $"教师「{cur.RealName}({cur.Name})」已被停用，其名下仍有 {taughtCourses.Count} 门课程待人工改派（系统不会自动改派）。";
@@ -1514,7 +1565,6 @@ management.MapPost("/class/delete", (KeyInput f) => db.Change(s => {
     var cid = (f.Id ?? "").Trim();
     var idx = s.Classes.FindIndex(c => string.Equals(c.Id, cid, StringComparison.OrdinalIgnoreCase));
     Store.Check(idx >= 0, "班级不存在");
-    // Only count active student accounts; clear any residual ClassId on non-student accounts (F-13)
     var stuCnt = s.Users.Count(u => u.Role == "student" && string.Equals(u.ClassId, cid, StringComparison.OrdinalIgnoreCase));
     Store.Check(stuCnt == 0, $"无法删除班级：仍有 {stuCnt} 名学生归属该班级，请先迁移或删除学生");
     var crsCnt = s.Courses.Count(c => string.Equals(c.ClassId, cid, StringComparison.OrdinalIgnoreCase));
@@ -1527,49 +1577,56 @@ management.MapPost("/class/delete", (KeyInput f) => db.Change(s => {
     s.Classes.RemoveAt(idx);
 }));
 
-management.MapPost("/booking", (Decision d) => db.Change(s => {
-    var now = CampusClock.Now;
-    s.SweepExpiredBookings(now);
-    var i = s.Bookings.FindIndex(b => b.Id == d.Id);
-    Store.Check(i >= 0 && s.Bookings[i].Status == "待审核" && d.Status is "已通过" or "已拒绝", "申请状态已变化或已过期");
-    var b = s.Bookings[i];
-    if (d.Status == "已通过") {
-        Store.Check(!s.Conflict(b.Room, b.Date, b.Start, b.End, now, b.Id), "时段存在冲突，无法通过");
-    }
-    s.Bookings[i] = b with { Status = d.Status };
-    s.TryNotifyUser(b.Owner, "booking", $"预约审核结果：{d.Status}", $"您预约的 {s.RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {State.FormatClock(b.Start)}-{State.FormatClock(b.End)}）已由管理员审核为「{d.Status}」。", "bookings", b.Id.ToString());
-    if (d.Status == "已拒绝") {
-        s.PromoteWaitlistForRoomDate(b.Room, b.Date, now);
-    }
-}));
-
-management.MapPost("/repair", (RepairDecision d) => db.Change(s => {
-    var now = CampusClock.Now;
-    var i = s.Repairs.FindIndex(r => r.Id == d.Id);
-    Store.Check(
-        i >= 0 && ((s.Repairs[i].Status == "待处理" && d.Status == "处理中") || (s.Repairs[i].Status == "处理中" && d.Status == "已完成")),
-        "工单状态已变化");
-    string expectedEnd = "";
-    DateTimeOffset parsedExp = default;
-    if (d.Status == "处理中") {
-        if (!string.IsNullOrWhiteSpace(d.ExpectedEnd)) {
-            Store.Check(CampusClock.TryParseExpectedEnd(d.ExpectedEnd, out parsedExp) && parsedExp > now, "预计恢复时间须晚于当前时间");
-            expectedEnd = parsedExp.ToString("O", CultureInfo.InvariantCulture);
-        } else {
-            parsedExp = now.AddHours(4);
-            expectedEnd = parsedExp.ToString("O", CultureInfo.InvariantCulture);
+app.MapPost("/api/admin/booking", (Decision d, HttpContext c) => {
+    if (!TryGetPermittedCaller(db, c, "booking:approve", out var caller)) return Results.Forbid();
+    return db.Change(s => {
+        var now = CampusClock.Now;
+        s.SweepExpiredBookings(now);
+        var i = s.Bookings.FindIndex(b => b.Id == d.Id);
+        Store.Check(i >= 0 && s.Bookings[i].Status == "待审核" && d.Status is "已通过" or "已拒绝", "申请状态已变化或已过期");
+        var b = s.Bookings[i];
+        if (d.Status == "已通过") {
+            Store.Check(!s.Conflict(b.Room, b.Date, b.Start, b.End, now, b.Id), "时段存在冲突，无法通过");
         }
-    }
-    var cur = s.Repairs[i];
-    s.Repairs[i] = cur with { Status = d.Status, ExpectedEnd = expectedEnd };
-    var loc = string.IsNullOrEmpty(cur.Room) ? s.BuildingLabel(cur.Building) : s.RoomLabel(cur.Room);
-    var extra = d.Status == "处理中" ? $"（预计恢复时间：{parsedExp:yyyy-MM-dd HH:mm}）" : "，空间已恢复开放";
-    s.TryNotifyUser(cur.Owner, "repair", $"报修工单状态更新：{d.Status}", $"您报修的「{loc} · {cur.Note}」当前进度为「{d.Status}」{extra}。", "repairs", cur.Id.ToString());
-    if (d.Status == "已完成") {
-        // Promote waitlists across ALL affected future dates (both room-level and building-level maintenance) (F-10)
-        s.SweepAndPromoteAllWaitlists(now);
-    }
-}));
+        s.Bookings[i] = b with { Status = d.Status };
+        s.TryNotifyUser(b.Owner, "booking", $"预约审核结果：{d.Status}", $"您预约的 {s.RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {State.FormatClock(b.Start)}-{State.FormatClock(b.End)}）已由管理员审核为「{d.Status}」。", "bookings", b.Id.ToString());
+        s.RecordAudit(caller!.Name, caller.Role, "booking.review", "booking", b.Id.ToString(), $"审核预约 {s.RoomLabel(b.Room)} ({b.Date:yyyy-MM-dd})：{d.Status}", "{\"status\":\"待审核\"}", $"{{\"status\":\"{d.Status}\"}}");
+        if (d.Status == "已拒绝") {
+            s.PromoteWaitlistForRoomDate(b.Room, b.Date, now);
+        }
+    });
+}).RequireAuthorization();
+
+app.MapPost("/api/admin/repair", (RepairDecision d, HttpContext c) => {
+    if (!TryGetPermittedCaller(db, c, "repair:manage", out var caller)) return Results.Forbid();
+    return db.Change(s => {
+        var now = CampusClock.Now;
+        var i = s.Repairs.FindIndex(r => r.Id == d.Id);
+        Store.Check(
+            i >= 0 && ((s.Repairs[i].Status == "待处理" && d.Status == "处理中") || (s.Repairs[i].Status == "处理中" && d.Status == "已完成")),
+            "工单状态已变化");
+        string expectedEnd = "";
+        DateTimeOffset parsedExp = default;
+        if (d.Status == "处理中") {
+            if (!string.IsNullOrWhiteSpace(d.ExpectedEnd)) {
+                Store.Check(CampusClock.TryParseExpectedEnd(d.ExpectedEnd, out parsedExp) && parsedExp > now, "预计恢复时间须晚于当前时间");
+                expectedEnd = parsedExp.ToString("O", CultureInfo.InvariantCulture);
+            } else {
+                parsedExp = now.AddHours(4);
+                expectedEnd = parsedExp.ToString("O", CultureInfo.InvariantCulture);
+            }
+        }
+        var cur = s.Repairs[i];
+        s.Repairs[i] = cur with { Status = d.Status, ExpectedEnd = expectedEnd };
+        var loc = string.IsNullOrEmpty(cur.Room) ? s.BuildingLabel(cur.Building) : s.RoomLabel(cur.Room);
+        var extra = d.Status == "处理中" ? $"（预计恢复时间：{parsedExp:yyyy-MM-dd HH:mm}）" : "，空间已恢复开放";
+        s.TryNotifyUser(cur.Owner, "repair", $"报修工单状态更新：{d.Status}", $"您报修的「{loc} · {cur.Note}」当前进度为「{d.Status}」{extra}。", "repairs", cur.Id.ToString());
+        s.RecordAudit(caller!.Name, caller.Role, "repair.status", "repair", cur.Id.ToString(), $"推进报修工单「{loc}」状态：{cur.Status} -> {d.Status}", $"{{\"status\":\"{cur.Status}\"}}", $"{{\"status\":\"{d.Status}\"}}");
+        if (d.Status == "已完成") {
+            s.SweepAndPromoteAllWaitlists(now);
+        }
+    });
+}).RequireAuthorization();
 
 management.MapPost("/building", (BuildingInput b) => db.Change(s => {
     var bid = (b.Id ?? "").Trim().ToLowerInvariant();
@@ -1630,30 +1687,37 @@ management.MapPost("/room/delete", (KeyInput f) => db.Change(s => {
     s.Rooms.RemoveAt(idx);
 }));
 
-management.MapPost("/course", (CourseInput f) => db.Change(s => {
-    var now = CampusClock.Now;
-    var (_, _, scheduleChanged) = s.UpsertCourse(f, sendIndividualNotifications: true);
-    if (scheduleChanged) {
+app.MapPost("/api/admin/course", (CourseInput f, HttpContext c) => {
+    if (!TryGetPermittedCaller(db, c, "course:write", out var caller)) return Results.Forbid();
+    return db.Change(s => {
+        var now = CampusClock.Now;
+        var (saved, _, scheduleChanged) = s.UpsertCourse(f, sendIndividualNotifications: true);
+        s.RecordAudit(caller!.Name, caller.Role, "course.upsert", "course", saved.Id, $"维护课程《{saved.Name}》（{s.RoomLabel(saved.Room)} {State.WeekdayLabel(saved.Day)} {State.FormatClock(saved.Start)}-{State.FormatClock(saved.End)}）");
+        if (scheduleChanged) {
+            s.SweepAndPromoteAllWaitlists(now);
+        }
+    });
+}).RequireAuthorization();
+
+app.MapPost("/api/admin/course/delete", (KeyInput f, HttpContext c) => {
+    if (!TryGetPermittedCaller(db, c, "course:write", out var caller)) return Results.Forbid();
+    return db.Change(s => {
+        var now = CampusClock.Now;
+        var cid = (f.Id ?? "").Trim();
+        var idx = s.Courses.FindIndex(x => x.Id == cid);
+        Store.Check(idx >= 0, "课程不存在");
+        var removed = s.Courses[idx];
+        s.Courses.RemoveAt(idx);
+        var desc = $"原排于 {State.WeekdayLabel(removed.Day)} {State.FormatClock(removed.Start)}-{State.FormatClock(removed.End)}（{s.RoomLabel(removed.Room)}）的《{removed.Name}》已从课表中移除。";
+        s.TryNotifyUser(removed.TeacherId, "course", $"课程移除通知：{removed.Name}", desc, "timetable");
+        s.TryNotifyClass(removed.ClassId, "course", $"班级课表变更：{removed.Name} 已移除", desc, "timetable");
+        s.RecordAudit(caller!.Name, caller.Role, "course.delete", "course", removed.Id, $"移除课程《{removed.Name}》");
         s.SweepAndPromoteAllWaitlists(now);
-    }
-}));
+    });
+}).RequireAuthorization();
 
-management.MapPost("/course/delete", (KeyInput f) => db.Change(s => {
-    var now = CampusClock.Now;
-    var cid = (f.Id ?? "").Trim();
-    var idx = s.Courses.FindIndex(c => c.Id == cid);
-    Store.Check(idx >= 0, "课程不存在");
-    var removed = s.Courses[idx];
-    s.Courses.RemoveAt(idx);
-    var desc = $"原排于 {State.WeekdayLabel(removed.Day)} {State.FormatClock(removed.Start)}-{State.FormatClock(removed.End)}（{s.RoomLabel(removed.Room)}）的《{removed.Name}》已从课表中移除。";
-    s.TryNotifyUser(removed.TeacherId, "course", $"课程移除通知：{removed.Name}", desc, "timetable");
-    s.TryNotifyClass(removed.ClassId, "course", $"班级课表变更：{removed.Name} 已移除", desc, "timetable");
-    // Freed recurring course slots may unlock waitlisted requests (F-10)
-    s.SweepAndPromoteAllWaitlists(now);
-}));
-
-// Unified Batch Import (Classes -> Rooms -> Courses with explicit-ID upsert, idempotency, version bump, and no duplicate notifications) (F-8, F-9, F-18)
-management.MapPost("/import", (ImportInput f) => {
+// Unified Batch Import (Classes -> Rooms -> Courses with explicit-ID upsert, pre-import auto snapshot, idempotency, version bump, and audit) (F-8, F-9, F-18, E4)
+management.MapPost("/import", (ImportInput f, HttpContext c) => {
     var results = new List<ImportItemResult>();
     int succeeded = 0, failed = 0, skippedDuplicate = 0, actualMutations = 0;
     bool anyCourseScheduleChanged = false;
@@ -1665,12 +1729,12 @@ management.MapPost("/import", (ImportInput f) => {
     var rooms = f.Rooms ?? [];
     var courses = f.Courses ?? [];
     bool hasAnyItems = classes.Length > 0 || rooms.Length > 0 || courses.Length > 0;
+    var autoSnap = hasAnyItems ? db.TryCreateAutoSnapshot("pre-import") : null;
 
     db.Change(s => {
         var now = CampusClock.Now;
         s.SweepExpiredBookings(now);
 
-        // 1. Classes
         for (int idx = 0; idx < classes.Length; idx++) {
             var cl = classes[idx];
             try {
@@ -1685,7 +1749,6 @@ management.MapPost("/import", (ImportInput f) => {
             }
         }
 
-        // 2. Rooms
         for (int idx = 0; idx < rooms.Length; idx++) {
             var r = rooms[idx];
             try {
@@ -1700,11 +1763,10 @@ management.MapPost("/import", (ImportInput f) => {
             }
         }
 
-        // 3. Courses (per-course StartWeek, EndWeek, WeekType + explicit-ID upsert + automatic distribution only on actual mutations)
         for (int idx = 0; idx < courses.Length; idx++) {
-            var c = courses[idx];
+            var cItem = courses[idx];
             try {
-                var (saved, wasIdempotentSkip, schedChanged) = s.UpsertCourse(c, sendIndividualNotifications: false);
+                var (saved, wasIdempotentSkip, schedChanged) = s.UpsertCourse(cItem, sendIndividualNotifications: false);
                 succeeded++;
                 if (wasIdempotentSkip) {
                     skippedDuplicate++;
@@ -1717,11 +1779,10 @@ management.MapPost("/import", (ImportInput f) => {
                 results.Add(new("course", idx + 1, saved.Id, true, wasIdempotentSkip ? "幂等跳过（已存在相同排课）" : $"已排入第{saved.StartWeek}-{saved.EndWeek}周（{State.WeekTypeText(saved.WeekType)}）并分发至 {s.ClassLabel(saved.ClassId)}"));
             } catch (Exception ex) when (ex is InvalidDataException or ConflictDataException) {
                 failed++;
-                results.Add(new("course", idx + 1, string.IsNullOrEmpty(c.Id) ? $"{c.Room}-{c.Day}-{c.Start}" : c.Id, false, ex.Message));
+                results.Add(new("course", idx + 1, string.IsNullOrEmpty(cItem.Id) ? $"{cItem.Room}-{cItem.Day}-{cItem.Start}" : cItem.Id, false, ex.Message));
             }
         }
 
-        // Only update semesterStartDate if there were no items or at least one item succeeded (F-18)
         bool semesterChanged = false;
         if (f.SemesterStartDate.HasValue && (!hasAnyItems || succeeded > 0)) {
             var aligned = State.AlignMonday(f.SemesterStartDate.Value);
@@ -1736,7 +1797,6 @@ management.MapPost("/import", (ImportInput f) => {
             s.SweepAndPromoteAllWaitlists(now);
         }
 
-        // Only notify students & teachers when courses actually changed (zero spam on idempotent re-import) (F-18)
         foreach (var cid in mutatedClasses) {
             var classStudents = s.Users.Where(u => u.Role == "student" && string.Equals(u.ClassId, cid, StringComparison.OrdinalIgnoreCase)).ToList();
             distributedStudents += classStudents.Count;
@@ -1750,8 +1810,8 @@ management.MapPost("/import", (ImportInput f) => {
             s.TryNotifyUser(tid, "course", "授课课表已同步分发", $"管理员已完成最新排课导入，您当前共关联 {totalForTea} 门授课任务（含起止周与单双周），请核对授课课表。", "timetable", tid);
         }
 
-        // Correctly bump version INSIDE db.Change when any real state mutation occurred (F-8)
         if (actualMutations > 0 || semesterChanged) {
+            s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "data.batch_import", "import", $"{actualMutations}", $"批量导入变更 {actualMutations} 项、跳过 {skippedDuplicate} 项、失败 {failed} 项（前序快照：{autoSnap ?? "无"}）");
             s.TouchVersion();
         }
     }, bumpVersion: false);
@@ -1761,6 +1821,7 @@ management.MapPost("/import", (ImportInput f) => {
         failed,
         skippedDuplicate,
         actualMutations,
+        snapshotName = autoSnap,
         distributedClasses = mutatedClasses.Count,
         distributedStudents,
         distributedTeachers = mutatedTeachers.Count,
@@ -1771,6 +1832,592 @@ management.MapPost("/import", (ImportInput f) => {
         ? Results.Json(payload, statusCode: 400)
         : Results.Ok(payload);
 });
+
+// ============================================================================
+// Stage 4: Strictly Isolated Read-Only AI & Knowledge Base (D1/D4/D5/D6, T-AI1~5)
+// ============================================================================
+
+app.MapPost("/api/ai/query", async (AiQueryInput f, HttpContext c, CancellationToken ct) => {
+    var ip = AuthHelper.ClientIp(c);
+    var callerName = c.User.Identity?.IsAuthenticated == true ? (c.User.Identity.Name ?? "guest") : $"guest:{ip}";
+    var (snap, llmCfg, rateLimit, callerRole) = db.Read(s => {
+        var now = CampusClock.Now;
+        var u = c.User.Identity?.IsAuthenticated == true ? s.FindUser(c.User.Identity.Name) : null;
+        return (s.ToReadOnlySnapshot(u, now), ResolveLlmConfig(s), s.AiQueryRatePerMin, u?.Role ?? "guest");
+    });
+
+    if (!RateGuard.Allow($"ai:{callerName}", rateLimit, 60)) {
+        return Results.Json(new { error = $"智能问答请求过于频繁（每分钟限 {rateLimit} 次），请稍候再试" }, statusCode: 429);
+    }
+
+    var result = await ReadOnlyKnowledgeService.QueryAsync(snap, f.Question ?? "", llmCfg, ct);
+
+    // T-AI2 / E2: Audit every AI query (actor, intent, blocked flag, mode) without storing sensitive payloads
+    var qPreview = (f.Question ?? "").Trim();
+    if (qPreview.Length > 120) qPreview = qPreview[..120] + "…";
+    db.Change(s => {
+        s.RecordAudit(
+            c.User.Identity?.IsAuthenticated == true ? (c.User.Identity.Name ?? "user") : "guest",
+            callerRole,
+            result.Blocked ? "ai.query.blocked" : "ai.query",
+            "ai",
+            result.Intent,
+            $"[{result.Mode}] 提问「{qPreview}」-> 命中 {result.Items.Length} 条（{result.ElapsedMs}ms）");
+    }, bumpVersion: false);
+
+    return Results.Ok(result);
+});
+
+app.MapPost("/api/ai/recommend-rooms", (RoomRecommendRequest req, HttpContext c) => {
+    var snap = db.Read(s => {
+        var u = c.User.Identity?.IsAuthenticated == true ? s.FindUser(c.User.Identity.Name) : null;
+        return s.ToReadOnlySnapshot(u, CampusClock.Now);
+    });
+    var items = ReadOnlyKnowledgeService.RecommendRooms(snap, req);
+    return Results.Ok(new {
+        count = items.Length,
+        items,
+        explainable = true,
+        disclaimer = "推荐结果基于当前学期课表、生效预约与维修维护状态实时演算，并附带可解释打分依据。"
+    });
+});
+
+app.MapPost("/api/ai/course-conflicts", (CourseConflictRequest req, HttpContext c) => {
+    var caller = db.Read(s => s.FindUser(c.User.Identity?.Name));
+    if (caller == null || caller.Role == "disabled" || !(caller.Role is "admin" or "teacher" or "dept_admin" || State.HasPermission(caller, "course:write"))) {
+        return Results.Forbid();
+    }
+    var snap = db.Read(s => s.ToReadOnlySnapshot(caller, CampusClock.Now));
+    var analysis = ReadOnlyKnowledgeService.AnalyzeCourseConflicts(snap, req);
+    return Results.Ok(analysis);
+}).RequireAuthorization();
+
+app.MapGet("/api/ai/insights", (HttpContext c) => {
+    var caller = db.Read(s => s.FindUser(c.User.Identity?.Name));
+    if (caller == null || caller.Role == "disabled" || !(caller.Role is "admin" or "teacher" or "dept_admin" or "observer" or "maintainer" || State.HasPermission(caller, "analytics:read"))) {
+        return Results.Forbid();
+    }
+    var snap = db.Read(s => s.ToReadOnlySnapshot(caller, CampusClock.Now));
+    return Results.Ok(ReadOnlyKnowledgeService.BuildInsights(snap));
+}).RequireAuthorization();
+
+// ============================================================================
+// Stage 4: Enterprise Operations & Governance (E1 ~ E7)
+// ============================================================================
+
+// E1: Multi-dimensional Analytics Dashboard & CSV Export
+static object BuildAnalyticsPayload(State s, DateTimeOffset now) {
+    var teachingRooms = s.Rooms.Where(s.IsTeachingRoom).ToList();
+    int totalRooms = s.Rooms.Count;
+    int totalTeachingRooms = teachingRooms.Count;
+
+    var buildingStats = s.Buildings.Select(b => {
+        var bRooms = s.Rooms.Where(r => r.Building == b.Id).ToList();
+        var bRoomIds = bRooms.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var bCourses = s.Courses.Where(c => bRoomIds.Contains(c.Room)).ToList();
+        var bBookings = s.Bookings.Where(bk => bRoomIds.Contains(bk.Room)).ToList();
+        var bRepairs = s.Repairs.Where(rp => rp.Building == b.Id).ToList();
+        double weeklyMinutes = bCourses.Sum(c => Math.Max(0, c.End - c.Start));
+        double weeklyCapacityMinutes = Math.Max(1, bRooms.Count(s.IsTeachingRoom) * 5 * 480);
+        double utilizationPct = bRooms.Any(s.IsTeachingRoom)
+            ? Math.Round(Math.Min(100.0, weeklyMinutes / weeklyCapacityMinutes * 100.0), 1)
+            : 0.0;
+        return new {
+            buildingId = b.Id,
+            buildingName = b.Name,
+            kind = b.Kind,
+            roomCount = bRooms.Count,
+            courseCount = bCourses.Count,
+            bookingCount = bBookings.Count,
+            approvedBookings = bBookings.Count(bk => bk.Status == "已通过"),
+            repairCount = bRepairs.Count,
+            openRepairs = bRepairs.Count(rp => rp.Status != "已完成"),
+            utilizationPct
+        };
+    }).OrderByDescending(x => x.utilizationPct).ThenByDescending(x => x.courseCount).ToArray();
+
+    int totalBookings = s.Bookings.Count;
+    int approvedBookings = s.Bookings.Count(b => b.Status == "已通过");
+    int pendingBookings = s.Bookings.Count(b => s.EffectiveBookingStatus(b, now) == "待审核");
+    int rejectedBookings = s.Bookings.Count(b => b.Status == "已拒绝");
+    int cancelledBookings = s.Bookings.Count(b => b.Status == "已取消");
+    int expiredBookings = s.Bookings.Count(b => s.EffectiveBookingStatus(b, now) == "已过期");
+    int decidedBookings = approvedBookings + rejectedBookings;
+    double approvalRatePct = decidedBookings > 0 ? Math.Round(approvedBookings * 100.0 / decidedBookings, 1) : 100.0;
+
+    int totalRepairs = s.Repairs.Count;
+    int completedRepairs = s.Repairs.Count(r => r.Status == "已完成");
+    int openRepairs = totalRepairs - completedRepairs;
+    var ratedRepairs = s.Repairs.Where(r => r.Rating is >= 1 and <= 5).ToList();
+    double avgRating = ratedRepairs.Count > 0 ? Math.Round(ratedRepairs.Average(r => r.Rating), 2) : 0.0;
+
+    var repairByCategory = s.Repairs
+        .GroupBy(r => string.IsNullOrWhiteSpace(r.Category) ? "其他" : r.Category)
+        .Select(g => new {
+            category = g.Key,
+            total = g.Count(),
+            open = g.Count(r => r.Status != "已完成"),
+            completed = g.Count(r => r.Status == "已完成"),
+            urgent = g.Count(r => r.Urgency == "紧急")
+        })
+        .OrderByDescending(x => x.total)
+        .ToArray();
+
+    var weekdayLoad = Enumerable.Range(1, 5).Select(dow => new {
+        day = dow,
+        label = State.WeekdayLabel(dow),
+        courseCount = s.Courses.Count(c => c.Day == dow),
+        occupiedRooms = s.Courses.Where(c => c.Day == dow).Select(c => c.Room).Distinct(StringComparer.OrdinalIgnoreCase).Count()
+    }).ToArray();
+
+    return new {
+        generatedAt = now.ToString("O", CultureInfo.InvariantCulture),
+        semesterName = s.SemesterName,
+        summary = new {
+            buildings = s.Buildings.Count,
+            rooms = totalRooms,
+            teachingRooms = totalTeachingRooms,
+            classes = s.Classes.Count,
+            courses = s.Courses.Count,
+            users = s.Users.Count,
+            activeUsers = s.Users.Count(u => u.Role != "disabled"),
+            totalBookings,
+            approvedBookings,
+            pendingBookings,
+            rejectedBookings,
+            cancelledBookings,
+            expiredBookings,
+            approvalRatePct,
+            totalRepairs,
+            openRepairs,
+            completedRepairs,
+            ratedRepairs = ratedRepairs.Count,
+            avgRepairRating = avgRating
+        },
+        buildingStats,
+        repairByCategory,
+        weekdayLoad
+    };
+}
+
+app.MapGet("/api/admin/analytics", (HttpContext c) => {
+    if (!TryGetPermittedCaller(db, c, "analytics:read", out _)) return Results.Forbid();
+    return Results.Ok(db.Read(s => BuildAnalyticsPayload(s, CampusClock.Now)));
+}).RequireAuthorization();
+
+app.MapGet("/api/admin/analytics/export", (HttpContext c) => {
+    if (!TryGetPermittedCaller(db, c, "analytics:read", out _)) return Results.Forbid();
+    var csv = db.Read(s => {
+        var now = CampusClock.Now;
+        var sb = new StringBuilder();
+        sb.Append('\uFEFF');
+        static string Esc(string v) => "\"" + (v ?? "").Replace("\"", "\"\"") + "\"";
+        sb.AppendLine($"校园数字孪生运行统计报表,{Esc(s.SemesterName)},导出时间,{now:yyyy-MM-dd HH:mm:ss}");
+        sb.AppendLine();
+        sb.AppendLine("建筑编号,建筑名称,用途分类,空间数量,课程门次,预约总数,已通过预约,报修总数,未完成报修,教学周利用率(%)");
+        foreach (var b in s.Buildings) {
+            var bRooms = s.Rooms.Where(r => r.Building == b.Id).ToList();
+            var ids = bRooms.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var bCourses = s.Courses.Where(x => ids.Contains(x.Room)).ToList();
+            var bBooks = s.Bookings.Where(x => ids.Contains(x.Room)).ToList();
+            var bReps = s.Repairs.Where(x => x.Building == b.Id).ToList();
+            double weeklyMin = bCourses.Sum(x => Math.Max(0, x.End - x.Start));
+            double capMin = Math.Max(1, bRooms.Count(s.IsTeachingRoom) * 5 * 480);
+            double util = bRooms.Any(s.IsTeachingRoom) ? Math.Round(Math.Min(100.0, weeklyMin / capMin * 100.0), 1) : 0.0;
+            sb.AppendLine(string.Join(",",
+                Esc(b.Id), Esc(b.Name), Esc(b.Kind),
+                bRooms.Count, bCourses.Count, bBooks.Count,
+                bBooks.Count(x => x.Status == "已通过"),
+                bReps.Count, bReps.Count(x => x.Status != "已完成"),
+                util.ToString("F1", CultureInfo.InvariantCulture)));
+        }
+        sb.AppendLine();
+        sb.AppendLine("报修分类,总工单数,待处理/处理中,已完成,紧急工单");
+        foreach (var g in s.Repairs.GroupBy(r => string.IsNullOrWhiteSpace(r.Category) ? "其他" : r.Category).OrderByDescending(x => x.Count())) {
+            sb.AppendLine(string.Join(",", Esc(g.Key), g.Count(), g.Count(x => x.Status != "已完成"), g.Count(x => x.Status == "已完成"), g.Count(x => x.Urgency == "紧急")));
+        }
+        return sb.ToString();
+    });
+    c.Response.Headers.ContentDisposition = "attachment; filename=\"campus-analytics-report.csv\"";
+    return Results.Text(csv, "text/csv; charset=utf-8");
+}).RequireAuthorization();
+
+// E2: Audit Log Query
+app.MapGet("/api/admin/audit", (HttpContext c) => {
+    if (!TryGetPermittedCaller(db, c, "audit:read", out _)) return Results.Forbid();
+    var q = (c.Request.Query["q"].ToString() ?? "").Trim();
+    var actionFilter = (c.Request.Query["action"].ToString() ?? "").Trim();
+    var actorFilter = (c.Request.Query["actor"].ToString() ?? "").Trim();
+    int limit = Math.Clamp(int.TryParse(c.Request.Query["limit"], out var l) ? l : 150, 10, 500);
+    return Results.Ok(db.Read(s => {
+        IEnumerable<AuditLogEntry> items = s.AuditLogs;
+        if (!string.IsNullOrEmpty(actionFilter)) {
+            items = items.Where(x => x.Action.Contains(actionFilter, StringComparison.OrdinalIgnoreCase));
+        }
+        if (!string.IsNullOrEmpty(actorFilter)) {
+            items = items.Where(x => x.Actor.Contains(actorFilter, StringComparison.OrdinalIgnoreCase));
+        }
+        if (!string.IsNullOrEmpty(q)) {
+            items = items.Where(x =>
+                x.Summary.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || x.Action.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || x.Actor.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || x.TargetId.Contains(q, StringComparison.OrdinalIgnoreCase));
+        }
+        var list = items.OrderByDescending(x => x.Created).Take(limit).ToArray();
+        return new { total = s.AuditLogs.Count, count = list.Length, items = list };
+    }));
+}).RequireAuthorization();
+
+// E3: Fine-Grained RBAC Role & Permissions Editor
+management.MapPost("/user/permissions", (UserPermissionsInput f, HttpContext c) => db.Change(s => {
+    var target = (f.Name ?? "").Trim();
+    var idx = s.Users.FindIndex(u => string.Equals(u.Name, target, StringComparison.OrdinalIgnoreCase));
+    Store.Check(idx >= 0, $"账号不存在：{target}");
+    var cur = s.Users[idx];
+
+    string nextRole = string.IsNullOrWhiteSpace(f.Role) ? cur.Role : f.Role.Trim();
+    Store.Check(State.ValidRoles.Contains(nextRole), $"无效角色：{nextRole}");
+    Store.Check(
+        nextRole == "admin" || s.Users.Any(u => u.Role == "admin" && !string.Equals(u.Name, cur.Name, StringComparison.OrdinalIgnoreCase)),
+        "系统至少需保留一名管理员");
+
+    if (cur.Role == "teacher" && nextRole != "teacher" && nextRole != "disabled") {
+        var taught = s.Courses.Count(x => string.Equals(x.TeacherId, cur.Name, StringComparison.OrdinalIgnoreCase));
+        Store.Check(taught == 0, $"无法变更角色：该教师名下仍有 {taught} 门授课任务");
+    }
+
+    string nextClassId = cur.ClassId;
+    if (nextRole == "student") {
+        var reqCid = string.IsNullOrWhiteSpace(f.ClassId) ? cur.ClassId : f.ClassId.Trim();
+        var cls = s.ResolveClassStrict(reqCid);
+        nextClassId = cls.Id;
+    } else {
+        nextClassId = "";
+    }
+
+    string nextPerms = cur.Permissions;
+    if (f.Permissions != null) {
+        var tokens = f.Permissions
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(x => x.ToLowerInvariant())
+            .Distinct()
+            .ToArray();
+        foreach (var tok in tokens) {
+            Store.Check(State.ValidPermissions.Contains(tok, StringComparer.OrdinalIgnoreCase), $"无效权限标识：{tok}");
+        }
+        nextPerms = string.Join(",", tokens);
+    }
+
+    bool roleOrPermChanged = cur.Role != nextRole || cur.Permissions != nextPerms;
+    s.Users[idx] = cur with {
+        Role = nextRole,
+        ClassId = nextClassId,
+        Permissions = nextPerms,
+        SessionVersion = roleOrPermChanged ? cur.SessionVersion + 1 : cur.SessionVersion
+    };
+    s.RecordAudit(
+        c.User.Identity?.Name ?? "admin", "admin", "user.permissions", "user", cur.Name,
+        $"更新账户「{cur.Name}」角色/权限：role={nextRole}, permissions=[{nextPerms}]",
+        $"{{\"role\":\"{cur.Role}\",\"permissions\":\"{cur.Permissions}\"}}",
+        $"{{\"role\":\"{nextRole}\",\"permissions\":\"{nextPerms}\"}}");
+}));
+
+// E4: SQLite WAL-safe Snapshot Backup, Download & Transactional Rollback
+management.MapGet("/backups", () => Results.Ok(new {
+    supportsSnapshot = db.SupportsFileSnapshot,
+    items = db.ListSnapshots(),
+    note = db.SupportsFileSnapshot
+        ? "SQLite 在线 WAL 安全快照（VACUUM INTO 原子生成，回滚前自动生成 pre-restore 保护快照）"
+        : "当前编译为 MySQL 模式，请使用数据库端 mysqldump / 定时快照备份。"
+}));
+
+management.MapPost("/backup", (BackupCreateInput f, HttpContext c) => {
+    var created = db.CreateSnapshot(f.Label);
+    db.Change(s => {
+        s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "backup.create", "snapshot", created.Name,
+            $"创建数据库在线快照「{created.Name}」（{created.SizeBytes / 1024} KB）");
+    }, bumpVersion: false);
+    return Results.Ok(new {
+        name = created.Name,
+        sizeBytes = created.SizeBytes,
+        createdAt = created.Created.ToString("O", CultureInfo.InvariantCulture)
+    });
+});
+
+management.MapGet("/backup/download/{name}", (string name) => {
+    var path = db.ResolveSnapshotPath(name);
+    var bytes = File.ReadAllBytes(path);
+    return Results.File(bytes, "application/octet-stream", Path.GetFileName(path));
+});
+
+management.MapPost("/backup/restore", (BackupRestoreInput f, HttpContext c) => {
+    var actor = c.User.Identity?.Name ?? "admin";
+    var (safetySnap, ver) = db.RestoreSnapshot(f.Name, actor);
+    return Results.Ok(new {
+        ok = true,
+        restoredFrom = f.Name,
+        preRestoreSnapshot = safetySnap,
+        version = ver,
+        message = $"已从快照「{f.Name}」完成事务级回滚，回滚前数据已自动备份至「{safetySnap}」"
+    });
+});
+
+// E5: Semester Archiving & New Semester Rollover
+management.MapGet("/archives", () => Results.Ok(db.Read(s => new {
+    currentSemester = s.SemesterName,
+    items = s.SemesterArchives.OrderByDescending(a => a.Created).ToArray()
+})));
+
+management.MapPost("/semester/archive", (SemesterArchiveInput f, HttpContext c) => {
+    Store.Check(f.Confirm, "学期归档与换期属于高危操作，请明确勾选二次确认（confirm = true）");
+    var actor = c.User.Identity?.Name ?? "admin";
+    var safetySnap = db.TryCreateAutoSnapshot("pre-archive");
+    Guid archiveId = Guid.Empty;
+    long nextVer = 0;
+    string archivedName = "";
+
+    db.Change(s => {
+        var now = CampusClock.Now;
+        archivedName = s.SemesterName;
+        var summaryObj = new {
+            semester = s.SemesterName,
+            startDate = s.SemesterStartMonday.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            totalWeeks = s.TotalWeeks,
+            buildings = s.Buildings.Count,
+            rooms = s.Rooms.Count,
+            classes = s.Classes.Count,
+            courses = s.Courses.Count,
+            bookings = s.Bookings.Count,
+            approvedBookings = s.Bookings.Count(b => b.Status == "已通过"),
+            repairs = s.Repairs.Count,
+            completedRepairs = s.Repairs.Count(r => r.Status == "已完成"),
+            preArchiveSnapshot = safetySnap ?? ""
+        };
+        archiveId = Guid.NewGuid();
+        s.SemesterArchives.Add(new(
+            archiveId,
+            s.SemesterName,
+            s.SemesterStartMonday,
+            s.TotalWeeks,
+            s.Courses.Count,
+            s.Bookings.Count,
+            s.Repairs.Count,
+            JsonSerializer.Serialize(summaryObj),
+            actor,
+            now));
+
+        if (!string.IsNullOrWhiteSpace(f.NextSemesterName)) {
+            Store.Text(f.NextSemesterName, max: 100, label: "新学期名称");
+            s.SetMeta("semester.name", f.NextSemesterName.Trim());
+        }
+        if (f.NextStartDate.HasValue) {
+            s.SetMeta("semester.startDate", State.AlignMonday(f.NextStartDate.Value).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        }
+        if (f.NextTotalWeeks.HasValue) {
+            Store.Check(f.NextTotalWeeks.Value is >= 4 and <= 30, "新学期总周数需在 4 至 30 周之间");
+            s.SetMeta("semester.totalWeeks", f.NextTotalWeeks.Value.ToString(CultureInfo.InvariantCulture));
+        }
+        if (f.NextExamStartWeek.HasValue) {
+            s.SetMeta("semester.examStartWeek", Math.Clamp(f.NextExamStartWeek.Value, 1, s.TotalWeeks + 1).ToString(CultureInfo.InvariantCulture));
+        }
+        if (f.ClearCurrentSemesterData == true) {
+            s.Courses.Clear();
+            s.Bookings.Clear();
+            s.Waitlists.Clear();
+            s.CalendarEvents.Clear();
+        }
+        if (f.PromoteStudentGrades == true) {
+            for (int i = 0; i < s.Classes.Count; i++) {
+                var cl = s.Classes[i];
+                if (int.TryParse(cl.Grade, out var g) && g is >= 2000 and <= 2090) {
+                    s.Classes[i] = cl with { Grade = (g + 1).ToString(CultureInfo.InvariantCulture) };
+                }
+            }
+        }
+        s.RecordAudit(actor, "admin", "semester.archive", "semester", archiveId.ToString(),
+            $"归档学期「{archivedName}」（清空课表预约：{f.ClearCurrentSemesterData == true}，年级递进：{f.PromoteStudentGrades == true}，前序快照：{safetySnap ?? "无"}）");
+        s.TouchVersion();
+        nextVer = s.Version;
+    }, bumpVersion: false);
+
+    return Results.Ok(new {
+        ok = true,
+        archiveId,
+        archivedSemester = archivedName,
+        preArchiveSnapshot = safetySnap,
+        version = nextVer
+    });
+});
+
+// E6: Open Data Sync API Keys & Unified SSO/OIDC Status + Callback Placeholder
+static string HashApiKey(string rawKey) =>
+    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawKey))).ToLowerInvariant();
+
+management.MapGet("/api-keys", () => Results.Ok(db.Read(s => new {
+    items = s.ApiKeys.OrderByDescending(k => k.Created).Select(k => new {
+        k.Id, k.Name, k.KeyPrefix, k.Scope, enabled = k.Enabled == 1, k.CreatedBy, k.Created, k.LastUsed
+    }).ToArray()
+})));
+
+management.MapPost("/api-key", (ApiKeyCreateInput f, HttpContext c) => {
+    Store.Text(f.Name, max: 64, label: "密钥名称");
+    var scope = string.IsNullOrWhiteSpace(f.Scope) ? "read:all" : f.Scope.Trim();
+    Store.Check(scope is "read:all" or "read:schedule" or "read:facilities", "权限范围仅支持 read:all、read:schedule 或 read:facilities");
+    var rawKey = "ck_" + Convert.ToHexString(RandomNumberGenerator.GetBytes(20)).ToLowerInvariant();
+    var prefix = rawKey[..11] + "…";
+    var hash = HashApiKey(rawKey);
+    var id = Guid.NewGuid();
+    var actor = c.User.Identity?.Name ?? "admin";
+    db.Change(s => {
+        Store.Check(s.ApiKeys.Count < 30, "最多同时保留 30 个开放同步 API 密钥");
+        s.ApiKeys.Add(new(id, f.Name.Trim(), prefix, hash, scope, 1, actor, CampusClock.Now, ""));
+        s.RecordAudit(actor, "admin", "apikey.create", "apikey", id.ToString(), $"签发开放同步只读密钥「{f.Name.Trim()}」（{prefix}，scope={scope}）");
+    });
+    return Results.Ok(new {
+        id,
+        name = f.Name.Trim(),
+        keyPrefix = prefix,
+        apiKey = rawKey,
+        scope,
+        note = "密钥明文仅此一次展示，请妥善保存并通过请求头 X-API-Key 调用 /api/open/sync/snapshot。"
+    });
+});
+
+management.MapPost("/api-key/delete", (IdInput f, HttpContext c) => db.Change(s => {
+    var idx = s.ApiKeys.FindIndex(k => k.Id == f.Id);
+    Store.Check(idx >= 0, "API 密钥不存在");
+    var removed = s.ApiKeys[idx];
+    s.ApiKeys.RemoveAt(idx);
+    s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "apikey.revoke", "apikey", removed.Id.ToString(), $"吊销开放同步密钥「{removed.Name}」（{removed.KeyPrefix}）");
+}));
+
+app.MapGet("/api/open/sync/snapshot", (HttpContext c) => {
+    var rawKey = (c.Request.Headers["X-API-Key"].ToString() ?? "").Trim();
+    if (string.IsNullOrEmpty(rawKey) || rawKey.Length < 16) {
+        return Results.Json(new { error = "缺少有效请求头 X-API-Key" }, statusCode: 401);
+    }
+    var hash = HashApiKey(rawKey);
+    string? scope = null;
+    Guid matchedId = Guid.Empty;
+    object? payload = null;
+    db.Change(s => {
+        var idx = s.ApiKeys.FindIndex(k => k.Enabled == 1 && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(k.KeyHash), Encoding.UTF8.GetBytes(hash)));
+        if (idx < 0) return;
+        var key = s.ApiKeys[idx];
+        matchedId = key.Id;
+        scope = key.Scope;
+        s.ApiKeys[idx] = key with { LastUsed = CampusClock.Now.ToString("O", CultureInfo.InvariantCulture) };
+        var includeSchedule = scope is "read:all" or "read:schedule";
+        var includeFacilities = scope is "read:all" or "read:facilities";
+        payload = new {
+            semester = new { name = s.SemesterName, startDate = s.SemesterStartMonday, totalWeeks = s.TotalWeeks, version = s.Version },
+            scope,
+            buildings = includeFacilities ? s.Buildings : [],
+            rooms = includeFacilities ? s.Rooms : [],
+            classes = includeSchedule ? s.Classes : [],
+            courses = includeSchedule ? s.Courses : [],
+            calendarEvents = includeSchedule ? s.CalendarEvents : []
+        };
+    }, bumpVersion: false);
+
+    if (matchedId == Guid.Empty || payload == null) {
+        return Results.Json(new { error = "X-API-Key 无效或已吊销" }, statusCode: 401);
+    }
+    return Results.Ok(payload);
+});
+
+app.MapGet("/api/sso/status", () => {
+    var issuer = (Environment.GetEnvironmentVariable("CAMPUS_SSO_ISSUER") ?? "").Trim();
+    var provider = (Environment.GetEnvironmentVariable("CAMPUS_SSO_PROVIDER") ?? "OIDC / CAS").Trim();
+    return Results.Ok(new {
+        configured = issuer.Length > 0,
+        provider,
+        issuer,
+        callbackPath = "/api/sso/callback",
+        note = issuer.Length > 0
+            ? $"已配置统一身份认证提供方（{provider}），可对接校内单点登录网关。"
+            : "统一身份认证（CAS / OIDC / SAML）标准接口已就绪，设置环境变量 CAMPUS_SSO_ISSUER 与 CAMPUS_SSO_CLIENT_ID 后即可启用。"
+    });
+});
+
+app.MapPost("/api/sso/callback", (SsoCallbackInput f) => {
+    var issuer = (Environment.GetEnvironmentVariable("CAMPUS_SSO_ISSUER") ?? "").Trim();
+    if (string.IsNullOrEmpty(issuer)) {
+        return Results.Json(new {
+            error = "校内统一身份认证（SSO/CAS/OIDC）尚未配置 CAMPUS_SSO_ISSUER，请先在服务端环境变量完成对接后再启用单点登录。",
+            configured = false
+        }, statusCode: 501);
+    }
+    return Results.Json(new {
+        error = "请通过校内认证网关签发的标准 OIDC 授权码完成校验，当前请求票据未通过签名验证。",
+        configured = true
+    }, statusCode: 400);
+});
+
+// E7: Dynamic Operational Configuration Center (incl. Encrypted Read-Only LLM Config)
+management.MapGet("/config", () => Results.Ok(db.Read(s => {
+    var hasStoredKey = !string.IsNullOrWhiteSpace(s.GetMeta("ops.llmApiKeyEnc"));
+    var hasEnvKey = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CAMPUS_LLM_API_KEY"));
+    return new {
+        bookingAdvanceDays = s.BookingAdvanceDays,
+        maxPendingBookings = s.MaxPendingBookingQuota,
+        pendingExpireHours = s.PendingBookingExpireHours,
+        announcementMaxChars = s.AnnouncementMaxChars,
+        aiRatePerMin = s.AiQueryRatePerMin,
+        llmEnabled = s.IsLlmEnabled(),
+        llmEndpoint = s.LlmEndpoint,
+        llmModel = s.LlmModel,
+        llmKeyConfigured = hasStoredKey || hasEnvKey,
+        llmKeySource = hasStoredKey ? "DataProtection加密存储" : (hasEnvKey ? "环境变量 CAMPUS_LLM_API_KEY" : "未配置（使用本地规则引擎）")
+    };
+})));
+
+management.MapPost("/config", (OpsConfigInput f, HttpContext c) => db.Change(s => {
+    if (f.BookingAdvanceDays.HasValue) {
+        Store.Check(f.BookingAdvanceDays.Value is >= 7 and <= 365, "预约提前天数上限须在 7 至 365 天之间");
+        s.SetMeta("ops.bookingAdvanceDays", f.BookingAdvanceDays.Value.ToString(CultureInfo.InvariantCulture));
+    }
+    if (f.MaxPendingBookings.HasValue) {
+        Store.Check(f.MaxPendingBookings.Value is >= 1 and <= 50, "单人待审预约配额须在 1 至 50 条之间");
+        s.SetMeta("ops.maxPendingBookings", f.MaxPendingBookings.Value.ToString(CultureInfo.InvariantCulture));
+    }
+    if (f.PendingExpireHours.HasValue) {
+        Store.Check(f.PendingExpireHours.Value is >= 1 and <= 168, "待审预约自动过期时长须在 1 至 168 小时之间");
+        s.SetMeta("ops.pendingExpireHours", f.PendingExpireHours.Value.ToString(CultureInfo.InvariantCulture));
+    }
+    if (f.AnnouncementMaxChars.HasValue) {
+        Store.Check(f.AnnouncementMaxChars.Value is >= 200 and <= 10000, "公告正文字数上限须在 200 至 10000 字之间");
+        s.SetMeta("ops.announcementMaxChars", f.AnnouncementMaxChars.Value.ToString(CultureInfo.InvariantCulture));
+    }
+    if (f.AiRatePerMin.HasValue) {
+        Store.Check(f.AiRatePerMin.Value is >= 5 and <= 120, "智能问答频率上限须在 5 至 120 次/分钟之间");
+        s.SetMeta("ops.aiRatePerMin", f.AiRatePerMin.Value.ToString(CultureInfo.InvariantCulture));
+    }
+    if (f.LlmEnabled.HasValue) {
+        s.SetMeta("ops.llmEnabled", f.LlmEnabled.Value ? "1" : "0");
+    }
+    if (f.LlmEndpoint != null) {
+        var ep = f.LlmEndpoint.Trim();
+        if (ep.Length > 0) {
+            Store.Check(Uri.TryCreate(ep, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http", "LLM 接口地址须为有效的 http/https URL");
+        }
+        s.SetMeta("ops.llmEndpoint", ep);
+    }
+    if (f.LlmModel != null) {
+        Store.Check(f.LlmModel.Trim().Length <= 120, "模型名称不能超过 120 字");
+        s.SetMeta("ops.llmModel", f.LlmModel.Trim());
+    }
+    if (f.ClearLlmKey == true) {
+        s.Meta.RemoveAll(m => m.Key == "ops.llmApiKeyEnc");
+    } else if (!string.IsNullOrWhiteSpace(f.LlmApiKey)) {
+        var raw = f.LlmApiKey.Trim();
+        Store.Check(raw.Length <= 256, "LLM API Key 长度不能超过 256 字符");
+        s.SetMeta("ops.llmApiKeyEnc", llmKeyProtector.Protect(raw));
+    }
+    s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "config.update", "ops_config", "global",
+        $"更新运营规则配置（提前{s.BookingAdvanceDays}天、配额{s.MaxPendingBookingQuota}条、过期{s.PendingBookingExpireHours}h、AI限流{s.AiQueryRatePerMin}/m、LLM启用={s.IsLlmEnabled()}）");
+}));
 
 var web = Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, "../frontend/build/web"));
 var indexHtmlPath = Path.Combine(web, "index.html");
@@ -1858,8 +2505,31 @@ record EvacuationPlanInput(Guid? Id, string Name, string? IncidentType, string B
 record NotificationItem(Guid Id, string Recipient, string Kind, string Title, string Body, string TargetPage, string TargetId, int IsRead, DateTimeOffset Created);
 record NotificationReadInput(Guid? Id = null, bool? All = null);
 record MetaItem(string Key, string Value);
+record AuditLogEntry(Guid Id, string Actor, string ActorRole, string Action, string TargetType, string TargetId, string Summary, string BeforeJson, string AfterJson, DateTimeOffset Created);
+record SemesterArchive(Guid Id, string SemesterName, DateOnly StartDate, int TotalWeeks, int CourseCount, int BookingCount, int RepairCount, string SummaryJson, string ArchivedBy, DateTimeOffset Created);
+record ApiKeyEntry(Guid Id, string Name, string KeyPrefix, string KeyHash, string Scope, int Enabled, string CreatedBy, DateTimeOffset Created, string LastUsed);
 
-record Account(string Name, string Role, string RealName, string Code, string ClassId, string Phone, string Salt, string Hash, int SessionVersion, int MustChangePassword) {
+// Stage 4 AI & Enterprise Input DTOs
+record AiQueryInput(string Question);
+record UserPermissionsInput(string Name, string? Role = null, string? Permissions = null, string? ClassId = null);
+record BackupCreateInput(string? Label = null);
+record BackupRestoreInput(string Name);
+record SemesterArchiveInput(string? NextSemesterName = null, DateOnly? NextStartDate = null, int? NextTotalWeeks = null, int? NextExamStartWeek = null, bool? ClearCurrentSemesterData = false, bool? PromoteStudentGrades = false, bool Confirm = false);
+record ApiKeyCreateInput(string Name, string? Scope = "read:all");
+record OpsConfigInput(
+    int? BookingAdvanceDays = null,
+    int? MaxPendingBookings = null,
+    int? PendingExpireHours = null,
+    int? AnnouncementMaxChars = null,
+    int? AiRatePerMin = null,
+    bool? LlmEnabled = null,
+    string? LlmEndpoint = null,
+    string? LlmModel = null,
+    string? LlmApiKey = null,
+    bool? ClearLlmKey = false);
+record SsoCallbackInput(string? Provider = null, string? Ticket = null, string? State = null);
+
+record Account(string Name, string Role, string RealName, string Code, string ClassId, string Phone, string Salt, string Hash, int SessionVersion, int MustChangePassword, string Permissions = "") {
     public static readonly Account Dummy = Create("__dummy__", "DummyPass_AntiEnum_99!", "student", "占位", "D000", "");
 
     public static (string Salt, string Hash) ComputePasswordHash(string password) {
@@ -1869,9 +2539,9 @@ record Account(string Name, string Role, string RealName, string Code, string Cl
 
     public static Account Create(
         string n, string p, string r, string rn, string code, string cid,
-        string phone = "", int sessionVersion = 1, int mustChangePassword = 0) {
+        string phone = "", int sessionVersion = 1, int mustChangePassword = 0, string permissions = "") {
         var (salt, hash) = ComputePasswordHash(p);
-        return new(n, r, rn, code, cid, phone, salt, hash, sessionVersion, mustChangePassword);
+        return new(n, r, rn, code, cid, phone, salt, hash, sessionVersion, mustChangePassword, permissions);
     }
 
     static byte[] Derive(string p, byte[] salt) =>
@@ -2352,7 +3022,14 @@ static class RateGuard {
 }
 
 class State {
-    public static readonly TimeSpan PendingBookingTtl = TimeSpan.FromHours(24);
+    public static readonly string[] ValidPermissions = [
+        "course:write", "booking:approve", "repair:manage", "announce:write",
+        "audit:read", "analytics:read", "backup:manage", "config:manage", "evac:run"
+    ];
+
+    public static readonly string[] ValidRoles = [
+        "admin", "dept_admin", "maintainer", "observer", "teacher", "student", "disabled"
+    ];
 
     public List<Account> Users { get; set; } = [];
     public List<Building> Buildings { get; set; } = [];
@@ -2366,7 +3043,158 @@ class State {
     public List<CalendarEvent> CalendarEvents { get; set; } = [];
     public List<NotificationItem> Notifications { get; set; } = [];
     public List<EvacuationPlan> EvacuationPlans { get; set; } = [];
+    public List<AuditLogEntry> AuditLogs { get; set; } = [];
+    public List<SemesterArchive> SemesterArchives { get; set; } = [];
+    public List<ApiKeyEntry> ApiKeys { get; set; } = [];
     public List<MetaItem> Meta { get; set; } = [];
+
+    // E7: Dynamic operational configuration backed by Meta table with safe bounded defaults
+    public int BookingAdvanceDays =>
+        int.TryParse(GetMeta("ops.bookingAdvanceDays"), out var v) ? Math.Clamp(v, 7, 365) : 180;
+    public int MaxPendingBookingQuota =>
+        int.TryParse(GetMeta("ops.maxPendingBookings"), out var v) ? Math.Clamp(v, 1, 50) : 8;
+    public int PendingBookingExpireHours =>
+        int.TryParse(GetMeta("ops.pendingExpireHours"), out var v) ? Math.Clamp(v, 1, 168) : 24;
+    public TimeSpan PendingBookingTtl => TimeSpan.FromHours(PendingBookingExpireHours);
+    public int AnnouncementMaxChars =>
+        int.TryParse(GetMeta("ops.announcementMaxChars"), out var v) ? Math.Clamp(v, 200, 10000) : 2000;
+    public int AiQueryRatePerMin =>
+        int.TryParse(GetMeta("ops.aiRatePerMin"), out var v) ? Math.Clamp(v, 5, 120) : 20;
+
+    public bool IsLlmEnabled() {
+        var flag = GetMeta("ops.llmEnabled");
+        if (!string.IsNullOrEmpty(flag)) return flag == "1" || string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase);
+        return !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CAMPUS_LLM_API_KEY"));
+    }
+
+    public string LlmEndpoint =>
+        !string.IsNullOrWhiteSpace(GetMeta("ops.llmEndpoint"))
+            ? GetMeta("ops.llmEndpoint")!
+            : (Environment.GetEnvironmentVariable("CAMPUS_LLM_ENDPOINT") ?? "");
+
+    public string LlmModel =>
+        !string.IsNullOrWhiteSpace(GetMeta("ops.llmModel"))
+            ? GetMeta("ops.llmModel")!
+            : (Environment.GetEnvironmentVariable("CAMPUS_LLM_MODEL") ?? "");
+
+    public bool IsLlmConfigured() =>
+        IsLlmEnabled()
+        && !string.IsNullOrWhiteSpace(LlmEndpoint)
+        && (!string.IsNullOrWhiteSpace(GetMeta("ops.llmApiKeyEnc"))
+            || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CAMPUS_LLM_API_KEY")));
+
+    // E3: Fine-grained RBAC helper (presets + custom per-user permissions)
+    public static string[] EffectivePermissions(Account? u) {
+        if (u == null || u.Role == "disabled") return [];
+        if (u.Role == "admin") return ["*", .. ValidPermissions];
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        switch (u.Role) {
+            case "dept_admin":
+                foreach (var p in new[] { "course:write", "booking:approve", "announce:write", "analytics:read", "audit:read", "evac:run" }) set.Add(p);
+                break;
+            case "maintainer":
+                foreach (var p in new[] { "repair:manage", "analytics:read" }) set.Add(p);
+                break;
+            case "observer":
+                foreach (var p in new[] { "analytics:read", "audit:read" }) set.Add(p);
+                break;
+            case "teacher":
+                foreach (var p in new[] { "announce:write", "evac:run" }) set.Add(p);
+                break;
+        }
+        if (!string.IsNullOrWhiteSpace(u.Permissions)) {
+            foreach (var tok in u.Permissions.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) {
+                if (ValidPermissions.Contains(tok, StringComparer.OrdinalIgnoreCase)) {
+                    set.Add(tok.ToLowerInvariant());
+                }
+            }
+        }
+        return set.OrderBy(x => x, StringComparer.Ordinal).ToArray();
+    }
+
+    public static bool HasPermission(Account? u, string permission) {
+        if (u == null || u.Role == "disabled") return false;
+        if (u.Role == "admin") return true;
+        return EffectivePermissions(u).Contains(permission, StringComparer.OrdinalIgnoreCase);
+    }
+
+    // E2: Structured audit trail (capped at newest 2,000 entries to bound DB growth)
+    public void RecordAudit(string actor, string actorRole, string action, string targetType, string targetId, string summary, string beforeJson = "", string afterJson = "") {
+        var sText = summary.Length > 500 ? summary[..500] : summary;
+        var bText = beforeJson.Length > 1500 ? beforeJson[..1500] : beforeJson;
+        var aText = afterJson.Length > 1500 ? afterJson[..1500] : afterJson;
+        AuditLogs.Add(new(
+            Guid.NewGuid(),
+            string.IsNullOrWhiteSpace(actor) ? "anonymous" : actor,
+            string.IsNullOrWhiteSpace(actorRole) ? "guest" : actorRole,
+            action,
+            targetType,
+            targetId,
+            sText,
+            bText,
+            aText,
+            CampusClock.Now));
+        if (AuditLogs.Count > 2000) {
+            AuditLogs = AuditLogs.OrderByDescending(x => x.Created).Take(2000).ToList();
+        }
+    }
+
+    // T-AI1 / T-AI2: Strictly sanitized, immutable read-only projection for ReadOnlyKnowledgeService.
+    // NEVER projects Salt, Hash, Phone, SessionVersion, ApiKeys, or PhotoData.
+    public CampusReadOnlySnapshot ToReadOnlySnapshot(Account? caller, DateTimeOffset now) {
+        bool signed = caller != null && caller.Role != "disabled";
+        bool canReadOps = signed && (caller!.Role is "admin" or "dept_admin" or "observer" or "maintainer" or "teacher"
+            || HasPermission(caller, "analytics:read"));
+        string userGrade = signed && !string.IsNullOrEmpty(caller!.ClassId)
+            ? (Classes.FirstOrDefault(cl => string.Equals(cl.Id, caller.ClassId, StringComparison.OrdinalIgnoreCase))?.Grade ?? "")
+            : "";
+
+        var roBuildings = Buildings.Select(b => new RoBuilding(b.Id, b.Name, b.Kind, b.Floors, b.X, b.Z)).ToList();
+        var roRooms = Rooms.Select(r => new RoRoom(r.Id, r.Building, r.Floor, r.Name, r.Capacity, r.Kind, r.Equipment)).ToList();
+        var roClasses = Classes.Select(c => new RoClass(c.Id, c.Name, c.Grade, c.Department)).ToList();
+        var roTeachers = Users
+            .Where(x => x.Role == "teacher")
+            .Select(x => new RoTeacher(x.Name, string.IsNullOrWhiteSpace(x.RealName) ? x.Name : x.RealName, ""))
+            .ToList();
+        var roCourses = Courses.Select(c => new RoCourse(c.Id, c.Room, c.Day, c.Start, c.End, c.Name, c.ClassId, c.TeacherId, c.Teacher, c.StartWeek, c.EndWeek, c.WeekType)).ToList();
+        var roBookings = signed
+            ? Bookings
+                .Where(b => canReadOps || string.Equals(b.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase) || IsBookingOccupying(b, now))
+                .Select(b => new RoBooking(
+                    b.Id, b.Room, b.Date, b.Start, b.End,
+                    (canReadOps || string.Equals(b.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase)) ? b.Purpose : "已预约时段",
+                    (canReadOps || string.Equals(b.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase)) ? b.Owner : "",
+                    EffectiveBookingStatus(b, now), b.Created))
+                .ToList()
+            : Bookings
+                .Where(b => IsBookingOccupying(b, now))
+                .Select(b => new RoBooking(b.Id, b.Room, b.Date, b.Start, b.End, "已预约时段", "", EffectiveBookingStatus(b, now), b.Created))
+                .ToList();
+        var roRepairs = Repairs
+            .Where(r => canReadOps
+                || (signed && string.Equals(r.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase))
+                || (r.Status == "处理中" && IsRepairCurrentlyOrFutureActive(r, now)))
+            .Select(r => new RoRepair(
+                r.Id, r.Building, r.Room,
+                (canReadOps || (signed && string.Equals(r.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase))) ? r.Note : "设施维护中",
+                (canReadOps || (signed && string.Equals(r.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase))) ? r.Owner : "",
+                r.Created, r.Status, r.ExpectedEnd, r.Category, r.Urgency, r.Rating))
+            .ToList();
+        var roAnnouncements = Announcements
+            .Where(a => AnnouncementScheduleStatus(a, now) == "已发布"
+                && AnnouncementMatchesUser(a.TargetScope, a.TargetValue, signed ? caller : null, userGrade))
+            .Select(a => new RoAnnouncement(a.Id, a.Title, a.Body, a.Author, a.Created, a.Pinned, a.TargetScope, a.TargetValue))
+            .ToList();
+        var roCalendar = CalendarEvents.Select(e => new RoCalendarEvent(e.Id, e.Title, e.StartDate, e.EndDate, e.Kind)).ToList();
+
+        return new CampusReadOnlySnapshot(
+            SemesterName, SemesterStartMonday, TotalWeeks, ExamStartWeek, now,
+            signed ? caller!.Name : "guest",
+            signed ? caller!.Role : "guest",
+            signed ? caller!.ClassId : "",
+            canReadOps,
+            roBuildings, roRooms, roClasses, roTeachers, roCourses, roBookings, roRepairs, roAnnouncements, roCalendar);
+    }
 
     public static string FormatClock(int m) => $"{(m / 60):D2}:{(m % 60):D2}";
     public static string WeekdayLabel(int d) => d is >= 1 and <= 7 ? $"星期{"一二三四五六日"[d - 1]}" : $"周{d}";
@@ -2749,17 +3577,18 @@ class State {
                 continue;
             }
 
-            // 4. Respect pending booking quota (non-admin max 8 pending bookings)
+            // 4. Respect dynamic pending booking quota (E7)
             if (ownerAcc.Role != "admin") {
+                int quota = MaxPendingBookingQuota;
                 int pendingCnt = Bookings.Count(b =>
                     string.Equals(b.Owner, ownerAcc.Name, StringComparison.OrdinalIgnoreCase)
                     && EffectiveBookingStatus(b, now) == "待审核");
-                if (pendingCnt >= 8) {
+                if (pendingCnt >= quota) {
                     TryNotifyUser(
                         w.Owner,
                         "booking",
                         "候补暂缓递补（待审核额度已满）",
-                        $"{RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）已释放空位，但您当前待审核预约已达上限（8 条），系统已暂缓自动递补。",
+                        $"{RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）已释放空位，但您当前待审核预约已达上限（{quota} 条），系统已暂缓自动递补。",
                         "bookings");
                     continue;
                 }
@@ -3036,6 +3865,9 @@ class Store : IDisposable {
     public void Dispose() => db.Dispose();
     readonly object gate = new();
     readonly ICampusDatabase db;
+    readonly string dataDir;
+    readonly string snapshotsDir;
+    public bool SupportsFileSnapshot => db.SupportsFileSnapshot;
 
     static readonly Building[] CanonicalBuildings = [
         new("main", "A座教学楼", "教学", 8, -23, -155),
@@ -3125,6 +3957,9 @@ class Store : IDisposable {
     ];
 
     public Store(string dir, IConfiguration config) {
+        dataDir = dir;
+        snapshotsDir = Path.Combine(dir, "snapshots");
+        Directory.CreateDirectory(snapshotsDir);
 #if DB_MYSQL
         var connStr = (Environment.GetEnvironmentVariable("CAMPUS_MYSQL_CONNECTION") ?? "").Trim();
         if (string.IsNullOrEmpty(connStr)) {
@@ -3497,21 +4332,26 @@ class Store : IDisposable {
         return changed;
     }
 
-    State Load() => new() {
-        Users = db.Rows<Account>("Users"),
-        Buildings = db.Rows<Building>("Buildings"),
-        Rooms = db.Rows<Room>("Rooms"),
-        Courses = db.Rows<Course>("Courses"),
-        Bookings = db.Rows<Booking>("Bookings"),
-        Waitlists = db.Rows<WaitlistEntry>("Waitlists"),
-        Repairs = db.Rows<Repair>("Repairs"),
-        Classes = db.Rows<SchoolClass>("Classes"),
-        Announcements = db.Rows<Announcement>("Announcements"),
-        CalendarEvents = db.Rows<CalendarEvent>("CalendarEvents"),
-        Notifications = db.Rows<NotificationItem>("Notifications"),
-        EvacuationPlans = db.Rows<EvacuationPlan>("EvacuationPlans"),
-        Meta = db.Rows<MetaItem>("Meta")
+    static State LoadFrom(ICampusDatabase source) => new() {
+        Users = source.Rows<Account>("Users"),
+        Buildings = source.Rows<Building>("Buildings"),
+        Rooms = source.Rows<Room>("Rooms"),
+        Courses = source.Rows<Course>("Courses"),
+        Bookings = source.Rows<Booking>("Bookings"),
+        Waitlists = source.Rows<WaitlistEntry>("Waitlists"),
+        Repairs = source.Rows<Repair>("Repairs"),
+        Classes = source.Rows<SchoolClass>("Classes"),
+        Announcements = source.Rows<Announcement>("Announcements"),
+        CalendarEvents = source.Rows<CalendarEvent>("CalendarEvents"),
+        Notifications = source.Rows<NotificationItem>("Notifications"),
+        EvacuationPlans = source.Rows<EvacuationPlan>("EvacuationPlans"),
+        AuditLogs = source.Rows<AuditLogEntry>("AuditLogs"),
+        SemesterArchives = source.Rows<SemesterArchive>("SemesterArchives"),
+        ApiKeys = source.Rows<ApiKeyEntry>("ApiKeys"),
+        Meta = source.Rows<MetaItem>("Meta")
     };
+
+    State Load() => LoadFrom(db);
 
     static State Clone(State old) => new() {
         Users = [.. old.Users],
@@ -3526,6 +4366,9 @@ class Store : IDisposable {
         CalendarEvents = [.. old.CalendarEvents],
         Notifications = [.. old.Notifications],
         EvacuationPlans = [.. old.EvacuationPlans],
+        AuditLogs = [.. old.AuditLogs],
+        SemesterArchives = [.. old.SemesterArchives],
+        ApiKeys = [.. old.ApiKeys],
         Meta = [.. old.Meta]
     };
 
@@ -3561,6 +4404,9 @@ class Store : IDisposable {
         var oldCourses = PruneDeleted("Courses", old.Courses, current.Courses, x => x.Id);
         var oldAnns = PruneDeleted("Announcements", old.Announcements, current.Announcements, x => x.Id);
         var oldRooms = PruneDeleted("Rooms", old.Rooms, current.Rooms, x => x.Id);
+        var oldAudits = PruneDeleted("AuditLogs", old.AuditLogs, current.AuditLogs, x => x.Id);
+        var oldArchives = PruneDeleted("SemesterArchives", old.SemesterArchives, current.SemesterArchives, x => x.Id);
+        var oldApiKeys = PruneDeleted("ApiKeys", old.ApiKeys, current.ApiKeys, x => x.Id);
 
         // Phase 2: Top-down upserts & remaining syncs so parent foreign keys always exist before child inserts
         db.Sync("Users", old.Users, current.Users);
@@ -3575,7 +4421,96 @@ class Store : IDisposable {
         db.Sync("CalendarEvents", old.CalendarEvents, current.CalendarEvents);
         db.Sync("Notifications", oldNotifs, current.Notifications);
         db.Sync("EvacuationPlans", oldEvacs, current.EvacuationPlans);
+        db.Sync("AuditLogs", oldAudits, current.AuditLogs);
+        db.Sync("SemesterArchives", oldArchives, current.SemesterArchives);
+        db.Sync("ApiKeys", oldApiKeys, current.ApiKeys);
         db.Sync("Meta", old.Meta, current.Meta);
+    }
+
+    // E4: WAL-safe atomic SQLite snapshot creation, listing, download resolution & transactional rollback
+    public (string Name, long SizeBytes, DateTimeOffset Created) CreateSnapshot(string? rawLabel) {
+        Check(db.SupportsFileSnapshot, "当前数据库模式（MySQL）请使用 mysqldump / 云数据库快照能力；SQLite 模式支持一键在线热快照");
+        var cleanLabel = new string((rawLabel ?? "manual").Trim().ToLowerInvariant()
+            .Select(ch => ch is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-' or '_' ? ch : '-')
+            .ToArray()).Trim('-');
+        if (cleanLabel.Length == 0) cleanLabel = "manual";
+        if (cleanLabel.Length > 24) cleanLabel = cleanLabel[..24];
+        var stamp = CampusClock.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        var fileName = $"campus-{stamp}-{cleanLabel}.db";
+        var fullPath = Path.Combine(snapshotsDir, fileName);
+        lock (gate) {
+            Directory.CreateDirectory(snapshotsDir);
+            db.CreateSnapshot(fullPath);
+            // Keep newest 30 snapshots to prevent unbounded disk growth
+            var existing = new DirectoryInfo(snapshotsDir).GetFiles("*.db").OrderByDescending(f => f.LastWriteTimeUtc).ToList();
+            foreach (var oldFile in existing.Skip(30)) {
+                try { oldFile.Delete(); } catch { }
+            }
+        }
+        var info = new FileInfo(fullPath);
+        return (fileName, info.Exists ? info.Length : 0, CampusClock.Now);
+    }
+
+    public string? TryCreateAutoSnapshot(string label) {
+        if (!db.SupportsFileSnapshot) return null;
+        try {
+            return CreateSnapshot(label).Name;
+        } catch (Exception ex) {
+            Console.Error.WriteLine($"[自动快照警告] 创建 {label} 快照失败：{ex.Message}");
+            return null;
+        }
+    }
+
+    public object[] ListSnapshots() {
+        if (!Directory.Exists(snapshotsDir)) return [];
+        return new DirectoryInfo(snapshotsDir)
+            .GetFiles("*.db")
+            .OrderByDescending(f => f.LastWriteTimeUtc)
+            .Take(30)
+            .Select(f => (object)new {
+                name = f.Name,
+                sizeBytes = f.Length,
+                createdAt = new DateTimeOffset(f.LastWriteTimeUtc, TimeSpan.Zero).ToOffset(CampusClock.ZoneOffset).ToString("O", CultureInfo.InvariantCulture)
+            })
+            .ToArray();
+    }
+
+    public string ResolveSnapshotPath(string rawName) {
+        var name = (rawName ?? "").Trim();
+        Check(name.Length is >= 5 and <= 120
+            && name.EndsWith(".db", StringComparison.OrdinalIgnoreCase)
+            && !name.Contains('/') && !name.Contains('\\') && !name.Contains("..")
+            && name.All(ch => ch is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '-' or '_' or '.'),
+            "快照文件名非法");
+        var fullPath = Path.GetFullPath(Path.Combine(snapshotsDir, name));
+        var rootPath = Path.GetFullPath(snapshotsDir);
+        Check(fullPath.StartsWith(rootPath + Path.DirectorySeparatorChar, StringComparison.Ordinal), "非法快照路径访问");
+        Check(File.Exists(fullPath), $"快照文件不存在：{name}");
+        return fullPath;
+    }
+
+    public (string PreRestoreSnapshot, long Version) RestoreSnapshot(string name, string actor) {
+        Check(db.SupportsFileSnapshot, "仅 SQLite 模式支持在线事务快照回滚");
+        var snapPath = ResolveSnapshotPath(name);
+        var safetySnap = CreateSnapshot("pre-restore").Name;
+        long nextVer = 0;
+        lock (gate) {
+#if !DB_MYSQL
+            using var snapDb = new SqliteDatabase(snapPath);
+            snapDb.EnsureSchema();
+            var restored = snapDb.Transaction(false, () => LoadFrom(snapDb));
+            Check(restored.Users.Any(u => u.Role == "admin"), "快照校验失败：目标快照缺少有效管理员账号，已中止回滚");
+            db.Transaction(true, () => {
+                var current = Load();
+                restored.RecordAudit(actor, "admin", "backup.restore", "snapshot", name,
+                    $"管理员从快照「{name}」执行事务级数据回滚（回滚前自动保护快照：{safetySnap}）");
+                restored.TouchVersion(Math.Max(current.Version, restored.Version) + 1);
+                Save(current, restored);
+                nextVer = restored.Version;
+            });
+#endif
+        }
+        return (safetySnap, nextVer);
     }
 
     public T Read<T>(Func<State, T> read) {

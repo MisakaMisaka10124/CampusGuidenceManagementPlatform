@@ -162,7 +162,10 @@ const icons = [
   Icons.space_dashboard_rounded,
 ];
 
-String safeStr(dynamic v) => v?.toString() ?? '';
+String safeStr(dynamic v, [String fallback = '']) {
+  final s = v?.toString() ?? '';
+  return s.isEmpty ? fallback : s;
+}
 int safeInt(dynamic v, [int fallback = 0]) => v is int
     ? v
     : (v is num ? v.round() : (int.tryParse(v?.toString() ?? '') ?? fallback));
@@ -189,6 +192,9 @@ String formatTimestamp(dynamic raw) {
 
 String roleLabel(String? r) => switch (r) {
   'admin' => '管理员',
+  'dept_admin' => '院系管理员',
+  'maintainer' => '维修专员',
+  'observer' => '只读观察员',
   'teacher' => '教师',
   'student' => '学生',
   'disabled' => '已停用',
@@ -517,6 +523,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   bool get teacher => data?['teacher'] == true;
   bool get mustChangePassword => signed && data?['mustChangePassword'] == true;
   String get currentRole => safeStr(data?['role']);
+  List<String> get permissions =>
+      (data?['permissions'] as List? ?? const []).map((e) => e.toString()).toList();
+  bool hasPermission(String perm) =>
+      admin || permissions.contains('*') || permissions.contains(perm);
   int get unreadNotifications => safeInt(data?['unreadNotifications']);
 
   DateTime get campusNow => timeSync.campusNow;
@@ -1926,7 +1936,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             text: narrow ? phaseShort : '$phaseShort · $tempStr',
             onPressed: openAtmosphereModal,
           ),
-          if (admin || teacher) ...[
+          if (admin || teacher || hasPermission('evac:run')) ...[
             const SizedBox(width: 6),
             GlassButton(
               compact: true,
@@ -1936,6 +1946,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               onPressed: openEvacuationDrillModal,
             ),
           ],
+          const SizedBox(width: 6),
+          GlassButton(
+            compact: true,
+            icon: Icons.auto_awesome_outlined,
+            text: narrow ? '问答' : '智能问答',
+            onPressed: openAiAssistantModal,
+          ),
         ],
       ),
     );

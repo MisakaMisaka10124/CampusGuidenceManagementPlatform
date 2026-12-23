@@ -294,7 +294,7 @@ extension Resources on _Campus {
                   '${roleLabel(safeStr(user['role']))}'
                   '${safeStr(user['classId']).isNotEmpty ? ' · ${className(safeStr(user['classId']))}' : ''}'
                   '${safeStr(user['code']).isNotEmpty ? ' · ${safeStr(user['code'])}' : ''}'
-                  '${safeStr(user['phone']).isNotEmpty ? ' · ${safeStr(user['phone'])}' : ''}',
+                  '${safeStr(user['permissions']).isNotEmpty ? ' · 权限:${safeStr(user['permissions'])}' : ''}',
                   size: 13.5,
                   color: pal.muted,
                 ),
@@ -328,7 +328,7 @@ extension Resources on _Campus {
     final targetName = safeStr(chosen['name']);
     final isSelf = targetName.toLowerCase() == safeStr(data?['user']).toLowerCase();
     final classOpts = {
-      '': '不分配（教师/管理员）',
+      '': '不分配（教师/管理员/专员）',
       for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
     };
     final currentClassId = safeStr(chosen['classId']);
@@ -339,6 +339,7 @@ extension Resources on _Campus {
         initial: 'role',
         options: {
           'role': '调整角色、班级归属或启停状态',
+          'permissions': '配置细粒度模块权限（E3 RBAC）',
           'reset_password': '重置登录密码（生成一次性强随机临时密码）',
           if (!isSelf) 'delete': '永久删除该账号（自动校验无关联课程/预约）',
         },
@@ -350,7 +351,10 @@ extension Resources on _Campus {
         options: const {
           'student': '学生',
           'teacher': '教师',
-          'admin': '管理员',
+          'dept_admin': '院系管理员（排课/审预约/看报表）',
+          'maintainer': '维修专员（接单维修/看报表）',
+          'observer': '只读观察员（统计报表/审计日志）',
+          'admin': '系统管理员（全权限）',
           'disabled': '停用账号（立即吊销会话）',
         },
       ),
@@ -363,6 +367,10 @@ extension Resources on _Campus {
       ),
     ]);
     if (f == null) return;
+    if (f['action'] == 'permissions') {
+      await _editUserPermissionsModal(chosen);
+      return;
+    }
     if (f['action'] == 'reset_password') {
       final ok = await confirmAction(
         title: '确认重置用户密码',
@@ -376,7 +384,7 @@ extension Resources on _Campus {
           'name': targetName,
         });
         await refresh();
-        final tempPwd = safeStr(res['tempPassword']);
+        final tempPwd = safeStr(res['temporaryPassword'], safeStr(res['tempPassword']));
         if (!mounted) return;
         await showGlassModal<void>(
           barrierDismissible: false,
@@ -455,6 +463,111 @@ extension Resources on _Campus {
     })) {
       message('用户角色与状态已更新');
     }
+  }
+
+  Future<void> _editUserPermissionsModal(RowData user) async {
+    const allPermLabels = <String, String>{
+      'course:write': '排课与调课管理 (course:write)',
+      'booking:approve': '教室预约审批 (booking:approve)',
+      'repair:manage': '报修工单接单与完工 (repair:manage)',
+      'announce:write': '校园公告发布与管理 (announce:write)',
+      'analytics:read': '统计分析报表与导出 (analytics:read)',
+      'audit:read': '系统与 AI 审计日志查看 (audit:read)',
+      'backup:manage': '数据库快照备份管理 (backup:manage)',
+      'config:manage': '动态运营规则配置 (config:manage)',
+      'evac:run': '应急疏散沙盘推演 (evac:run)',
+    };
+    final targetName = safeStr(user['name']);
+    String pickedRole = safeStr(user['role'], 'student');
+    final selected = safeStr(user['permissions'])
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    bool busy = false;
+
+    await showGlassModal<void>(
+      builder: (ctx) => StatefulBuilder(
+        builder: (c, setModalState) => GlassDialog(
+          maxWidth: 520,
+          title: '细粒度权限配置 · $targetName',
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              label(
+                '角色模板提供默认权限集，下方勾选的附加权限将与角色模板合并生效，保存后会刷新该用户会话版本。',
+                size: 12.5,
+                color: pal.muted,
+              ),
+              const SizedBox(height: 10),
+              GlassSelectField(
+                title: '基础角色模板',
+                value: pickedRole,
+                expanded: true,
+                showLabelCaption: true,
+                choices: const {
+                  'student': '学生',
+                  'teacher': '教师',
+                  'dept_admin': '院系管理员',
+                  'maintainer': '维修专员',
+                  'observer': '只读观察员',
+                  'admin': '系统管理员（全权限）',
+                  'disabled': '停用账号',
+                },
+                onChanged: (v) => setModalState(() => pickedRole = v),
+              ),
+              const SizedBox(height: 10),
+              for (final entry in allPermLabels.entries)
+                CheckboxListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  value: pickedRole == 'admin' || selected.contains(entry.key),
+                  onChanged: pickedRole == 'admin'
+                      ? null
+                      : (v) => setModalState(() {
+                            if (v == true) {
+                              selected.add(entry.key);
+                            } else {
+                              selected.remove(entry.key);
+                            }
+                          }),
+                  title: label(entry.value, size: 13.5),
+                ),
+            ],
+          ),
+          actions: [
+            GlassButton(
+              text: '取消',
+              onPressed: () => Navigator.pop(c),
+            ),
+            GlassButton(
+              primary: true,
+              text: busy ? '保存中…' : '保存权限配置',
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setModalState(() => busy = true);
+                      final ok = await submit('admin/user/permissions', {
+                        'name': targetName,
+                        'role': pickedRole,
+                        'permissions': selected.join(','),
+                        if (pickedRole == 'student' &&
+                            safeStr(user['classId']).isNotEmpty)
+                          'classId': safeStr(user['classId']),
+                      });
+                      if (!c.mounted) return;
+                      setModalState(() => busy = false);
+                      if (ok) {
+                        Navigator.pop(c);
+                        message('已更新「$targetName」的角色与细粒度权限');
+                      }
+                    },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> manageClasses() async {
@@ -715,6 +828,12 @@ extension Resources on _Campus {
                     },
                     fileName: 'campus-timetable-$mode.ics',
                   ),
+                ),
+                GlassButton(
+                  compact: true,
+                  icon: Icons.fact_check_outlined,
+                  text: '冲突检测与调课',
+                  onPressed: openConflictAssistantModal,
                 ),
                 GlassButton(
                   compact: true,

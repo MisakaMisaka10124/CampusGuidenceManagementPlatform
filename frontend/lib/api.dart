@@ -94,6 +94,31 @@ class CampusApi {
     return utf8.decode(r.bodyBytes);
   }
 
+  Future<RowData> getJson(
+    String path, [
+    Map<String, String>? queryParameters,
+  ]) async {
+    final r = await client.get(endpoint(path, queryParameters));
+    RowData decoded = const {};
+    if (r.bodyBytes.isNotEmpty) {
+      try {
+        final raw = jsonDecode(utf8.decode(r.bodyBytes));
+        if (raw is Map<String, dynamic>) decoded = raw;
+      } catch (_) {}
+    }
+    if (r.statusCode >= 400) {
+      final message = (decoded['error'] as String?) ??
+          switch (r.statusCode) {
+            401 => '请先登录',
+            403 => '当前账号无权访问此功能',
+            429 => '请求过于频繁，请稍后再试',
+            _ => '请求失败（HTTP ${r.statusCode}）',
+          };
+      throw ApiException(message, statusCode: r.statusCode, data: decoded);
+    }
+    return decoded;
+  }
+
   Future<RowData> captcha({
     String purpose = 'login',
     String? replaceId,

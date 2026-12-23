@@ -54,7 +54,8 @@ sealed class SqliteDatabase : ICampusDatabase {
                     Salt TEXT NOT NULL,
                     Hash TEXT NOT NULL,
                     SessionVersion INTEGER NOT NULL DEFAULT 1,
-                    MustChangePassword INTEGER NOT NULL DEFAULT 0
+                    MustChangePassword INTEGER NOT NULL DEFAULT 0,
+                    Permissions TEXT NOT NULL DEFAULT ''
                 )
                 """);
             if (!HasColumn("Users", "Phone")) {
@@ -65,6 +66,9 @@ sealed class SqliteDatabase : ICampusDatabase {
             }
             if (!HasColumn("Users", "MustChangePassword")) {
                 Execute("ALTER TABLE Users ADD COLUMN MustChangePassword INTEGER NOT NULL DEFAULT 0");
+            }
+            if (!HasColumn("Users", "Permissions")) {
+                Execute("ALTER TABLE Users ADD COLUMN Permissions TEXT NOT NULL DEFAULT ''");
             }
 
             // Ensure legacy duplicate Code values (if any) are disambiguated before adding unique index
@@ -252,11 +256,60 @@ sealed class SqliteDatabase : ICampusDatabase {
                 )
                 """);
             Execute("CREATE INDEX IF NOT EXISTS IDX_Notifications_Recipient ON Notifications(Recipient, IsRead)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS AuditLogs (
+                    Id TEXT PRIMARY KEY,
+                    Actor TEXT NOT NULL,
+                    ActorRole TEXT NOT NULL,
+                    Action TEXT NOT NULL,
+                    TargetType TEXT NOT NULL,
+                    TargetId TEXT NOT NULL,
+                    Summary TEXT NOT NULL,
+                    BeforeJson TEXT NOT NULL DEFAULT '',
+                    AfterJson TEXT NOT NULL DEFAULT '',
+                    Created TEXT NOT NULL
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_AuditLogs_Created ON AuditLogs(Created)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS SemesterArchives (
+                    Id TEXT PRIMARY KEY,
+                    SemesterName TEXT NOT NULL,
+                    StartDate TEXT NOT NULL,
+                    TotalWeeks INTEGER NOT NULL,
+                    CourseCount INTEGER NOT NULL,
+                    BookingCount INTEGER NOT NULL,
+                    RepairCount INTEGER NOT NULL,
+                    SummaryJson TEXT NOT NULL DEFAULT '',
+                    ArchivedBy TEXT NOT NULL,
+                    Created TEXT NOT NULL
+                )
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS ApiKeys (
+                    Id TEXT PRIMARY KEY,
+                    Name TEXT NOT NULL,
+                    KeyPrefix TEXT NOT NULL,
+                    KeyHash TEXT NOT NULL,
+                    Scope TEXT NOT NULL DEFAULT 'read:sync',
+                    Enabled INTEGER NOT NULL DEFAULT 1,
+                    CreatedBy TEXT NOT NULL,
+                    Created TEXT NOT NULL,
+                    LastUsed TEXT NOT NULL DEFAULT ''
+                )
+                """);
             Execute("CREATE TABLE IF NOT EXISTS Meta (Key TEXT PRIMARY KEY, Value TEXT NOT NULL)");
             Execute("CREATE INDEX IF NOT EXISTS BookingSlots ON Bookings(Room, Date, Start, End)");
             Execute("CREATE INDEX IF NOT EXISTS CourseSlots ON Courses(Room, Day, Start, End)");
             return true;
         });
+    }
+
+    public bool SupportsFileSnapshot => true;
+
+    public void CreateSnapshot(string destPath) {
+        if (File.Exists(destPath)) File.Delete(destPath);
+        Execute("VACUUM INTO ?", destPath);
     }
 
     public T Transaction<T>(bool write, Func<T> operation) {

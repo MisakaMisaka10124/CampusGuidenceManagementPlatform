@@ -11,18 +11,18 @@
 frontend/
 ├── pubspec.yaml                  # 依赖声明、字体（Campus Sans）及三维资产打包配置
 ├── lib/
-│   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（带 O(1) 索引缓存与 dataRevision/clockRevision 局部刷新）、HUD 浮层、全局搜索、通知中心、建筑目录
-│   ├── design.dart               # Apple HIG Liquid Glass 设计系统（HigTokens、CampusPalette、Glass、GlassButton、GlassSelectField、GlassSegmentedControl、GlassDialog、GlassSkeletonView、GlassEmptyState）
-│   ├── glass_web.dart            # Web 端深色偏好/预约模板持久化、文本导出(.ics)、压缩图片上传与深链 URL 读写
+│   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含 RBAC hasPermission、O(1) 索引缓存与局部刷新）、HUD 浮层（含智能问答入口）、全局搜索、通知中心、建筑目录
+│   ├── design.dart               # Apple HIG Liquid Glass 设计系统（HigTokens、CampusPalette、Glass、GlassCircleButton、GlassButton、GlassSelectField、GlassSegmentedControl、GlassDialog、GlassSkeletonView、GlassEmptyState）
+│   ├── glass_web.dart            # Web 端深色偏好/预约模板持久化、文本导出(.ics/.csv)、压缩图片上传与深链 URL 读写
 │   ├── glass_native.dart         # 原生端应用私有支持目录偏好/预约模板持久化、文本读取与深链辅助
 │   ├── qr_code.dart              # 零依赖纯 Dart ISO/IEC 18004 二维码编码器与 Apple Liquid Glass 分享弹窗（A8）
-│   ├── resources.dart            # part of main.dart：课表页（含 .ics 导出）、教室资源目录、预约/候补、报修工单（分类/紧急度/照片/重复确认/评分）、定向定时公告、建筑增改删、用户与班级管理
-│   ├── workbench.dart            # part of main.dart：NTP 标准时钟横幅、学期与校历管理（增改删）、7天×5节周课表网格、空教室智能找房、应急疏散推演弹窗（C6）、管理员全权工作台与批量导入
+│   ├── resources.dart            # part of main.dart：课表页（含 .ics 导出与冲突检测调课入口）、教室资源目录、预约/候补、报修工单、定向定时公告、建筑增改删、用户与细粒度 RBAC 权限矩阵、班级管理
+│   ├── workbench.dart            # part of main.dart：NTP 标准时钟横幅、学期与校历管理、7天×5节周课表网格、空教室智能找房、应急疏散推演（C6）、智能问答/推荐/异常预警弹窗（D1/D4/D5/D6）、管理工作台与企业级运维中心（E1–E7）
 │   ├── time_sync.dart            # 前端标准授时服务（CampusTimeSync：启动校准、每日 00:00 自动校准、教学周次与单双周推算）
 │   ├── time_sync_native.dart     # 原生端 RFC 5905 UDP 123 NTPv4 客户端（失败自动回退 /api/time RTT 校准）
 │   ├── time_sync_web.dart        # Web 端 Cristian RTT 半程延迟补偿授时器（受限于浏览器网络栈，对接后端 /api/time）
 │   ├── navigation.dart           # 4m 精度校园道路/桥梁网格 RLE 解码、A* 寻路、C4 校园人流通道与 C6 警戒避险疏散路径
-│   ├── api.dart                  # 统一 API 客户端（含 /api/weather、带查询参数 getText 与 ApiException）
+│   ├── api.dart                  # 统一 API 客户端（含 getJson / getText / send / weather 与 ApiException）
 │   ├── session_web.dart          # Web 端 BrowserClient（withCredentials）会话实现
 │   ├── session_native.dart       # 原生端持久化 Cookie 会话存储（应用私有支持目录，支持 Cookie 过期与多端重启保持登录）
 │   ├── build_config.dart         # 编译期配置（应用名称、默认后端地址）

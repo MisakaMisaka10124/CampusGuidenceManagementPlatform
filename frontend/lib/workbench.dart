@@ -1941,6 +1941,57 @@ extension WorkbenchAndTimetable on _Campus {
             ],
           ),
         ),
+        const SizedBox(height: 16),
+        section(
+          '智能教务与企业级运维中心（AI 只读知识库 / 报表 / 审计 / 备份 / 换期 / 开放接口 / 规则）',
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              GlassButton(
+                primary: true,
+                icon: Icons.auto_awesome_outlined,
+                text: '校园智能问答与推荐',
+                onPressed: openAiAssistantModal,
+              ),
+              GlassButton(
+                icon: Icons.fact_check_outlined,
+                text: '四维排课冲突与调课助手',
+                onPressed: openConflictAssistantModal,
+              ),
+              GlassButton(
+                icon: Icons.bar_chart_rounded,
+                text: '统计分析报表与导出',
+                onPressed: openAnalyticsModal,
+              ),
+              GlassButton(
+                icon: Icons.policy_outlined,
+                text: '操作与 AI 审计日志',
+                onPressed: openAuditLogsModal,
+              ),
+              GlassButton(
+                icon: Icons.backup_outlined,
+                text: '数据库快照备份与回滚',
+                onPressed: openBackupManagerModal,
+              ),
+              GlassButton(
+                icon: Icons.archive_outlined,
+                text: '学期归档与换期初始化',
+                onPressed: openSemesterArchiveModal,
+              ),
+              GlassButton(
+                icon: Icons.vpn_key_outlined,
+                text: '开放同步密钥与 SSO',
+                onPressed: openOpenSyncSsoModal,
+              ),
+              GlassButton(
+                icon: Icons.tune_rounded,
+                text: '动态运营规则与 LLM 配置',
+                onPressed: openOpsConfigModal,
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -3569,6 +3620,1914 @@ extension WorkbenchAndTimetable on _Campus {
     } finally {
       nameCtrl.dispose();
       noteCtrl.dispose();
+    }
+  }
+
+  // ===========================================================================
+  // Stage 4: Read-Only AI Assistant (D4/D5/D6, T-AI1~5) & D1 Conflict Assistant
+  // ===========================================================================
+
+  Future<void> openAiAssistantModal() async {
+    final qCtrl = TextEditingController();
+    final minSeatsCtrl = TextEditingController(text: '30');
+    String tab = 'qa';
+    bool busy = false;
+    String qaError = '';
+    RowData? qaResult;
+
+    String recFromBld = '';
+    bool recProj = true;
+    bool recBoard = false;
+    List<RowData> recItems = const [];
+    String recNote = '';
+
+    RowData? insightsData;
+    bool loadingInsights = false;
+    String insightsErr = '';
+    final canViewInsights = admin ||
+        teacher ||
+        hasPermission('analytics:read');
+
+    Future<void> runQa(String question, void Function(VoidCallback) setM) async {
+      final q = question.trim();
+      if (q.isEmpty) return;
+      setM(() {
+        busy = true;
+        qaError = '';
+      });
+      try {
+        final res = await api.send('ai/query', {'question': q});
+        setM(() {
+          qaResult = res;
+          busy = false;
+        });
+      } catch (e) {
+        setM(() {
+          qaError = e.toString().replaceFirst('Exception: ', '');
+          busy = false;
+        });
+      }
+    }
+
+    Future<void> runRecommend(void Function(VoidCallback) setM) async {
+      setM(() {
+        busy = true;
+        recNote = '';
+      });
+      try {
+        final res = await api.send('ai/recommend-rooms', {
+          'date': day(date),
+          'start': start,
+          'end': end,
+          'minSeats': int.tryParse(minSeatsCtrl.text.trim()) ?? 0,
+          'needProjector': recProj,
+          'needBoard': recBoard,
+          'fromBuildingId': recFromBld,
+          'limit': 8,
+        });
+        final list = (res['items'] as List? ?? const [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+        setM(() {
+          recItems = list;
+          recNote = safeStr(res['disclaimer']);
+          busy = false;
+        });
+      } catch (e) {
+        setM(() {
+          recNote = e.toString().replaceFirst('Exception: ', '');
+          busy = false;
+        });
+      }
+    }
+
+    Future<void> loadInsights(void Function(VoidCallback) setM) async {
+      if (!canViewInsights || loadingInsights) return;
+      setM(() {
+        loadingInsights = true;
+        insightsErr = '';
+      });
+      try {
+        final res = await api.getJson('ai/insights');
+        setM(() {
+          insightsData = res;
+          loadingInsights = false;
+        });
+      } catch (e) {
+        setM(() {
+          insightsErr = e.toString().replaceFirst('Exception: ', '');
+          loadingInsights = false;
+        });
+      }
+    }
+
+    Widget buildResultCard(RowData it, BuildContext dialogCtx) {
+      final bId = safeStr(it['buildingId']);
+      final rId = safeStr(it['roomId']);
+      final reasons = (it['reasons'] as List? ?? const [])
+          .map((e) => e.toString())
+          .toList();
+      final score = (it['score'] as num?)?.toDouble() ?? 0;
+      return Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.all(11),
+        decoration: BoxDecoration(
+          color: pal.inputFill,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: pal.glassBorder),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: label(
+                    safeStr(it['title']),
+                    size: 13.5,
+                    weight: FontWeight.w700,
+                  ),
+                ),
+                if (score > 0 && score <= 100 && safeStr(it['kind']) == 'room')
+                  label(
+                    '匹配 ${score.round()}分',
+                    size: 12,
+                    color: pal.muted,
+                    weight: FontWeight.w600,
+                  ),
+              ],
+            ),
+            if (safeStr(it['subtitle']).isNotEmpty) ...[
+              const SizedBox(height: 3),
+              label(safeStr(it['subtitle']), size: 12.5, color: pal.muted),
+            ],
+            if (reasons.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              label(
+                '依据：${reasons.join(' · ')}',
+                size: 12,
+                color: pal.ink,
+              ),
+            ],
+            if (bId.isNotEmpty || rId.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  if (bId.isNotEmpty)
+                    GlassButton(
+                      compact: true,
+                      icon: Icons.my_location_rounded,
+                      text: '三维定位',
+                      onPressed: () {
+                        Navigator.of(dialogCtx).pop();
+                        if (page != 0) go(0);
+                        choose(bId, locate: true);
+                      },
+                    ),
+                  if (rId.isNotEmpty && _roomById.containsKey(rId))
+                    GlassButton(
+                      compact: true,
+                      primary: true,
+                      icon: Icons.meeting_room_outlined,
+                      text: '查看教室 / 预约',
+                      onPressed: () {
+                        final rm = _roomById[rId]!;
+                        Navigator.of(dialogCtx).pop();
+                        schedule(rm);
+                      },
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    try {
+      await showGlassModal<void>(
+        builder: (ctx) => StatefulBuilder(
+          builder: (c, setModalState) {
+            final bChoices = <String, String>{
+              '': '不限出发建筑',
+              for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
+            };
+            final segments = <(String, String, IconData)>[
+              ('qa', '智能问答', Icons.chat_bubble_outline_rounded),
+              ('recommend', '空房推荐', Icons.meeting_room_outlined),
+              if (canViewInsights) ('insights', '预警与优化', Icons.insights_rounded),
+            ];
+            return GlassDialog(
+              maxWidth: 660,
+              title: '校园智能问答与决策助手（严格只读知识库）',
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GlassSegmentedControl<String>(
+                    value: tab,
+                    segments: segments,
+                    onChanged: (v) {
+                      setModalState(() => tab = v);
+                      if (v == 'recommend' && recItems.isEmpty && !busy) {
+                        runRecommend(setModalState);
+                      } else if (v == 'insights' &&
+                          insightsData == null &&
+                          !loadingInsights) {
+                        loadInsights(setModalState);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  if (tab == 'qa') ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: qCtrl,
+                            maxLength: 200,
+                            onSubmitted: (v) => runQa(v, setModalState),
+                            decoration: const InputDecoration(
+                              labelText: '用自然语言提问（如：A座下午有投影的空教室 / 王老师本周课表）',
+                              counterText: '',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        GlassButton(
+                          primary: true,
+                          text: busy ? '检索中…' : '提问',
+                          onPressed: busy
+                              ? null
+                              : () => runQa(qCtrl.text, setModalState),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final preset in const [
+                          'A座下午有投影的空教室',
+                          '王老师本周有哪些课',
+                          '当前有哪些校园公告',
+                          '全校资源概况',
+                        ])
+                          GlassButton(
+                            compact: true,
+                            text: preset,
+                            onPressed: busy
+                                ? null
+                                : () {
+                                    qCtrl.text = preset;
+                                    runQa(preset, setModalState);
+                                  },
+                          ),
+                      ],
+                    ),
+                    if (qaError.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      label(qaError, size: 13, color: pal.busyColor),
+                    ],
+                    if (qaResult != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: pal.cardFill,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: pal.glassBorder),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              children: [
+                                label(
+                                  qaResult!['mode'] == 'llm'
+                                      ? '模式：只读知识库 + 大模型润色'
+                                      : '模式：只读本地规则引擎',
+                                  size: 11.5,
+                                  color: pal.muted,
+                                  weight: FontWeight.w600,
+                                ),
+                                label(
+                                  '耗时 ${safeInt(qaResult!['elapsedMs'])}ms',
+                                  size: 11.5,
+                                  color: pal.muted,
+                                ),
+                                if (qaResult!['degraded'] == true &&
+                                    safeStr(qaResult!['degradeReason']).isNotEmpty)
+                                  label(
+                                    '降级说明：${safeStr(qaResult!['degradeReason'])}',
+                                    size: 11.5,
+                                    color: pal.warnColor,
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            label(
+                              safeStr(qaResult!['answer']),
+                              size: 14,
+                              weight: FontWeight.w600,
+                            ),
+                            const SizedBox(height: 6),
+                            for (final cite
+                                in (qaResult!['citations'] as List? ?? const []))
+                              label(
+                                '• $cite',
+                                size: 11.5,
+                                color: pal.muted,
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      for (final rawItem
+                          in (qaResult!['items'] as List? ?? const []))
+                        buildResultCard(
+                          Map<String, dynamic>.from(rawItem as Map),
+                          c,
+                        ),
+                    ],
+                  ] else if (tab == 'recommend') ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: minSeatsCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: '最少座位数',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 2,
+                          child: GlassSelectField(
+                            title: '出发建筑（就近优先）',
+                            value: recFromBld,
+                            choices: bChoices,
+                            expanded: true,
+                            showLabelCaption: true,
+                            onChanged: (v) => setModalState(() => recFromBld = v),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        FilterChip(
+                          label: const Text('需投影仪'),
+                          selected: recProj,
+                          onSelected: (v) => setModalState(() => recProj = v),
+                        ),
+                        FilterChip(
+                          label: const Text('需白板'),
+                          selected: recBoard,
+                          onSelected: (v) => setModalState(() => recBoard = v),
+                        ),
+                        GlassButton(
+                          compact: true,
+                          primary: true,
+                          text: busy ? '演算中…' : '重新推荐（${day(date)} ${clock(start)}-${clock(end)}）',
+                          onPressed: busy ? null : () => runRecommend(setModalState),
+                        ),
+                      ],
+                    ),
+                    if (recNote.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      label(recNote, size: 12, color: pal.muted),
+                    ],
+                    const SizedBox(height: 8),
+                    if (recItems.isEmpty && !busy)
+                      label('暂无满足条件的空闲教学教室，请尝试调低座位数或更换时段。', size: 13, color: pal.muted),
+                    for (final item in recItems) buildResultCard(item, c),
+                  ] else if (tab == 'insights') ...[
+                    if (loadingInsights)
+                      const Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                      )
+                    else if (insightsErr.isNotEmpty)
+                      label(insightsErr, size: 13, color: pal.busyColor)
+                    else if (insightsData != null) ...[
+                      label('异常状态预警（D4）', size: 13.5, weight: FontWeight.w700),
+                      const SizedBox(height: 6),
+                      if ((insightsData!['alerts'] as List? ?? const []).isEmpty)
+                        label('当前未检出异常闲置、高峰拥堵或超期报修预警。', size: 12.5, color: pal.muted),
+                      for (final rawA in (insightsData!['alerts'] as List? ?? const []))
+                        Builder(
+                          builder: (_) {
+                            final a = Map<String, dynamic>.from(rawA as Map);
+                            final bId = safeStr(a['buildingId']);
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 7),
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: pal.inputFill,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: pal.glassBorder),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        label('[${safeStr(a['category'])}] ${safeStr(a['title'])}', size: 13, weight: FontWeight.w700),
+                                        label(safeStr(a['detail']), size: 12, color: pal.muted),
+                                      ],
+                                    ),
+                                  ),
+                                  if (bId.isNotEmpty)
+                                    GlassButton(
+                                      compact: true,
+                                      text: '定位',
+                                      onPressed: () {
+                                        Navigator.of(c).pop();
+                                        if (page != 0) go(0);
+                                        choose(bId, locate: true);
+                                      },
+                                    ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      const SizedBox(height: 10),
+                      label('学期资源优化建议（D6）', size: 13.5, weight: FontWeight.w700),
+                      const SizedBox(height: 6),
+                      for (final rawO in (insightsData!['optimizations'] as List? ?? const []))
+                        Builder(
+                          builder: (_) {
+                            final o = Map<String, dynamic>.from(rawO as Map);
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 7),
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: pal.cardFill,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: pal.glassBorder),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  label('[${safeStr(o['category'])}] ${safeStr(o['title'])}', size: 13, weight: FontWeight.w700),
+                                  label(safeStr(o['detail']), size: 12, color: pal.muted),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      const SizedBox(height: 10),
+                      label('建筑课程估算日人流与周利用率', size: 13.5, weight: FontWeight.w700),
+                      if (safeStr(insightsData!['estimationNotice']).isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2, bottom: 6),
+                          child: label(safeStr(insightsData!['estimationNotice']), size: 11.5, color: pal.muted),
+                        ),
+                      for (final rawB in (insightsData!['buildingUtilization'] as List? ?? const []))
+                        Builder(
+                          builder: (_) {
+                            final b = Map<String, dynamic>.from(rawB as Map);
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 5),
+                              child: label(
+                                '${safeStr(b['buildingName'])} · 利用率 ${b['utilizationPct']}% · 课表门次 ${b['courseCount']} · 估算日人流 ${b['estimatedDailyVisits']} 人次',
+                                size: 12.5,
+                                color: pal.ink,
+                                tabularFigures: true,
+                              ),
+                            );
+                          },
+                        ),
+                    ],
+                  ],
+                ],
+              ),
+              actions: [
+                GlassButton(
+                  text: '关闭',
+                  onPressed: () => Navigator.of(c).pop(),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      qCtrl.dispose();
+      minSeatsCtrl.dispose();
+    }
+  }
+
+  // --- D1 / T-AI4: 4-Way Course Conflict Detection & Human-Confirmed Reschedule Assistant ---
+  Future<void> openConflictAssistantModal() async {
+    final teachingRooms = rooms
+        .where((r) => !const ['房间', '场地'].contains(safeStr(r['kind'])))
+        .toList();
+    if (teachingRooms.isEmpty || classes.isEmpty || rows('teachers').isEmpty) {
+      message('缺少可用教室、班级或教师数据，无法运行排课冲突检测');
+      return;
+    }
+    final nameCtrl = TextEditingController(text: '数字孪生专题研讨');
+    final equipCtrl = TextEditingController(text: '投影');
+    String pickedRoom = safeStr(teachingRooms.first['id']);
+    String pickedClass = safeStr(classes.first['id']);
+    String pickedTeacher = safeStr(rows('teachers').first['id']);
+    int pickedDay = 1;
+    int pickedStart = 480;
+    int pickedEnd = 570;
+    int startW = 1;
+    int endW = math.min(16, totalSemesterWeeks);
+    int weekType = 0;
+    bool busy = false;
+    RowData? analysis;
+    String errMsg = '';
+
+    final roomChoices = {
+      for (final r in teachingRooms) safeStr(r['id']): roomName(safeStr(r['id'])),
+    };
+    final classChoices = {
+      for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
+    };
+    final teacherChoices = {
+      for (final t in rows('teachers')) safeStr(t['id']): safeStr(t['name']),
+    };
+    const dayChoices = {
+      '1': '星期一',
+      '2': '星期二',
+      '3': '星期三',
+      '4': '星期四',
+      '5': '星期五',
+      '6': '星期六',
+      '7': '星期日',
+    };
+    const slotChoices = {
+      '480-570': '第1-2节 (08:00-09:30)',
+      '600-690': '第3-4节 (10:00-11:30)',
+      '840-930': '第5-6节 (14:00-15:30)',
+      '960-1050': '第7-8节 (16:00-17:30)',
+      '1140-1230': '第9-10节 (19:00-20:30)',
+    };
+
+    try {
+      await showGlassModal<void>(
+        builder: (ctx) => StatefulBuilder(
+          builder: (c, setModalState) {
+            Future<void> runCheck() async {
+              setModalState(() {
+                busy = true;
+                errMsg = '';
+              });
+              try {
+                final res = await api.send('ai/course-conflicts', {
+                  'room': pickedRoom,
+                  'day': pickedDay,
+                  'start': pickedStart,
+                  'end': pickedEnd,
+                  'name': nameCtrl.text.trim().isEmpty ? '拟排课程' : nameCtrl.text.trim(),
+                  'classId': pickedClass,
+                  'teacherId': pickedTeacher,
+                  'startWeek': startW,
+                  'endWeek': endW,
+                  'weekType': weekType,
+                  'requiredEquipment': equipCtrl.text.trim(),
+                });
+                setModalState(() {
+                  analysis = res;
+                  busy = false;
+                });
+              } catch (e) {
+                setModalState(() {
+                  errMsg = e.toString().replaceFirst('Exception: ', '');
+                  busy = false;
+                });
+              }
+            }
+
+            final conflicts = (analysis?['conflicts'] as List? ?? const [])
+                .map((e) => Map<String, dynamic>.from(e as Map))
+                .toList();
+            final proposals = (analysis?['proposals'] as List? ?? const [])
+                .map((e) => Map<String, dynamic>.from(e as Map))
+                .toList();
+
+            return GlassDialog(
+              maxWidth: 640,
+              title: '四维排课冲突检测与一键调课助手（D1）',
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  label(
+                    '实时校验「教室、教师、班级、设备容量」四维冲突，并生成最多 3 套零冲突替代方案；仅在您确认后才会正式写入课表。',
+                    size: 12.5,
+                    color: pal.muted,
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 2,
+                        child: TextField(
+                          controller: nameCtrl,
+                          decoration: const InputDecoration(labelText: '课程名称'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: equipCtrl,
+                          decoration: const InputDecoration(labelText: '所需设备'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  GlassSelectField(
+                    title: '拟排教室',
+                    value: pickedRoom,
+                    choices: roomChoices,
+                    expanded: true,
+                    showLabelCaption: true,
+                    onChanged: (v) => setModalState(() => pickedRoom = v),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: GlassSelectField(
+                          title: '上课班级',
+                          value: pickedClass,
+                          choices: classChoices,
+                          expanded: true,
+                          showLabelCaption: true,
+                          onChanged: (v) => setModalState(() => pickedClass = v),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: GlassSelectField(
+                          title: '任课教师',
+                          value: pickedTeacher,
+                          choices: teacherChoices,
+                          expanded: true,
+                          showLabelCaption: true,
+                          onChanged: (v) => setModalState(() => pickedTeacher = v),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: GlassSelectField(
+                          title: '星期',
+                          value: '$pickedDay',
+                          choices: dayChoices,
+                          expanded: true,
+                          showLabelCaption: true,
+                          onChanged: (v) => setModalState(() => pickedDay = int.tryParse(v) ?? 1),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: GlassSelectField(
+                          title: '标准节次',
+                          value: '$pickedStart-$pickedEnd',
+                          choices: slotChoices,
+                          expanded: true,
+                          showLabelCaption: true,
+                          onChanged: (v) {
+                            final p = v.split('-');
+                            if (p.length == 2) {
+                              setModalState(() {
+                                pickedStart = int.tryParse(p[0]) ?? 480;
+                                pickedEnd = int.tryParse(p[1]) ?? 570;
+                              });
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (errMsg.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    label(errMsg, size: 12.5, color: pal.busyColor),
+                  ],
+                  if (analysis != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(11),
+                      decoration: BoxDecoration(
+                        color: pal.cardFill,
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(
+                          color: conflicts.isEmpty ? pal.freeColor : pal.busyColor,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          label(
+                            conflicts.isEmpty
+                                ? '校验通过：教室 / 教师 / 班级 / 设备四维零冲突！'
+                                : '检出 ${conflicts.length} 项排课冲突：',
+                            size: 13.5,
+                            weight: FontWeight.w700,
+                            color: conflicts.isEmpty ? pal.freeColor : pal.busyColor,
+                          ),
+                          for (final cf in conflicts)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: label(
+                                '• [${safeStr(cf['type'])}] ${safeStr(cf['detail'])}',
+                                size: 12.5,
+                                color: pal.ink,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (proposals.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      label('推荐零冲突替代方案（点击后经二次确认落库）', size: 13, weight: FontWeight.w700),
+                      const SizedBox(height: 6),
+                      for (final p in proposals)
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 7),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: pal.inputFill,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: pal.glassBorder),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    label(safeStr(p['label']), size: 13, weight: FontWeight.w700),
+                                    label(safeStr(p['reason']), size: 12, color: pal.muted),
+                                  ],
+                                ),
+                              ),
+                              if (hasPermission('course:write'))
+                                GlassButton(
+                                  compact: true,
+                                  primary: true,
+                                  text: '采纳并排课',
+                                  onPressed: () async {
+                                    final ok = await confirmAction(
+                                      title: '确认采纳调课方案',
+                                      body: '将《${nameCtrl.text.trim()}》正式排入 ${safeStr(p['roomLabel'])}（星期${'一二三四五六日'[(safeInt(p['day'], 1) - 1).clamp(0, 6)]} ${clock(safeInt(p['start']))}-${clock(safeInt(p['end']))}），确定写入课表吗？',
+                                      confirmText: '确认写入',
+                                    );
+                                    if (!ok) return;
+                                    if (await submit('admin/course', {
+                                      'name': nameCtrl.text.trim(),
+                                      'room': safeStr(p['room']),
+                                      'day': safeInt(p['day'], 1),
+                                      'start': safeInt(p['start'], 480),
+                                      'end': safeInt(p['end'], 570),
+                                      'classId': pickedClass,
+                                      'teacherId': pickedTeacher,
+                                      'startWeek': startW,
+                                      'endWeek': endW,
+                                      'weekType': weekType,
+                                    })) {
+                                      if (c.mounted) Navigator.of(c).pop();
+                                      message('已按推荐方案完成排课并通知相关师生');
+                                    }
+                                  },
+                                ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ],
+                ],
+              ),
+              actions: [
+                GlassButton(
+                  text: '关闭',
+                  onPressed: () => Navigator.of(c).pop(),
+                ),
+                GlassButton(
+                  primary: true,
+                  icon: Icons.fact_check_outlined,
+                  text: busy ? '校验中…' : '运行四维冲突检测',
+                  onPressed: busy ? null : runCheck,
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      nameCtrl.dispose();
+      equipCtrl.dispose();
+    }
+  }
+
+  // ===========================================================================
+  // Stage 4: Enterprise Operations Modals (E1, E2, E4, E5, E6, E7)
+  // ===========================================================================
+
+  // E1: Analytics Dashboard & CSV Export
+  Future<void> openAnalyticsModal() async {
+    RowData? report;
+    bool loading = true;
+    String err = '';
+
+    await showGlassModal<void>(
+      builder: (ctx) => StatefulBuilder(
+        builder: (c, setModalState) {
+          if (loading && report == null && err.isEmpty) {
+            api.getJson('admin/analytics').then((res) {
+              if (c.mounted) {
+                setModalState(() {
+                  report = res;
+                  loading = false;
+                });
+              }
+            }).catchError((e) {
+              if (c.mounted) {
+                setModalState(() {
+                  err = e.toString().replaceFirst('Exception: ', '');
+                  loading = false;
+                });
+              }
+            });
+          }
+          final sum = report?['summary'] is Map
+              ? Map<String, dynamic>.from(report!['summary'] as Map)
+              : const <String, dynamic>{};
+          final bStats = (report?['buildingStats'] as List? ?? const [])
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+          final repCats = (report?['repairByCategory'] as List? ?? const [])
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+
+          return GlassDialog(
+            maxWidth: 660,
+            title: '全校运行统计分析与报表导出（E1）',
+            content: loading
+                ? const Padding(
+                    padding: EdgeInsets.all(28),
+                    child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                  )
+                : err.isNotEmpty
+                    ? label(err, color: pal.busyColor)
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          label(
+                            '${safeStr(report?['semesterName'])} · 预约审批通过率 ${sum['approvalRatePct']}% · 报修平均满意度 ${sum['avgRepairRating']}/5（${sum['ratedRepairs']} 份评价）',
+                            size: 13,
+                            color: pal.muted,
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final kv in [
+                                ('建筑/空间', '${sum['buildings']}/${sum['rooms']}'),
+                                ('总课程门次', '${sum['courses']}'),
+                                ('预约总数/已通过', '${sum['totalBookings']}/${sum['approvedBookings']}'),
+                                ('报修总数/待处理', '${sum['totalRepairs']}/${sum['openRepairs']}'),
+                              ])
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: pal.cardFill,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: pal.glassBorder),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      label(kv.$1, size: 11.5, color: pal.muted),
+                                      label(kv.$2, size: 16, weight: FontWeight.w700, tabularFigures: true),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          label('各建筑空间利用率与运维概览', size: 13.5, weight: FontWeight.w700),
+                          const SizedBox(height: 6),
+                          for (final b in bStats.take(10))
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: label(
+                                          '${safeStr(b['buildingName'])}（${b['roomCount']}间 · ${b['courseCount']}门课 · ${b['bookingCount']}预约 · ${b['openRepairs']}未结报修）',
+                                          size: 12.5,
+                                        ),
+                                      ),
+                                      label(
+                                        '${b['utilizationPct']}%',
+                                        size: 12.5,
+                                        weight: FontWeight.w700,
+                                        tabularFigures: true,
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 3),
+                                  LinearProgressIndicator(
+                                    value: (((b['utilizationPct'] as num?) ?? 0) / 100.0).clamp(0.0, 1.0),
+                                    minHeight: 5,
+                                    backgroundColor: pal.inputFill,
+                                    color: pal.ink,
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          if (repCats.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            label('报修故障分类分布', size: 13.5, weight: FontWeight.w700),
+                            const SizedBox(height: 4),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                for (final rc in repCats)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                    decoration: BoxDecoration(
+                                      color: pal.inputFill,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(color: pal.glassBorder),
+                                    ),
+                                    child: label(
+                                      '${safeStr(rc['category'])}：${rc['total']}单（未结${rc['open']}）',
+                                      size: 12,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+            actions: [
+              GlassButton(
+                text: '关闭',
+                onPressed: () => Navigator.of(c).pop(),
+              ),
+              GlassButton(
+                primary: true,
+                icon: Icons.download_rounded,
+                text: '导出 CSV 报表',
+                onPressed: () async {
+                  try {
+                    final csv = await api.getText('admin/analytics/export');
+                    final saved = await downloadTextFile(
+                      'campus-analytics-report.csv',
+                      csv,
+                      mimeType: 'text/csv;charset=utf-8',
+                    );
+                    message(saved != null ? '已导出统计报表：$saved' : '已触发统计报表 CSV 下载');
+                  } catch (e) {
+                    message(e.toString().replaceFirst('Exception: ', ''));
+                  }
+                },
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // E2: Operation & AI Query Audit Logs
+  Future<void> openAuditLogsModal() async {
+    final qCtrl = TextEditingController();
+    String actionFilter = '';
+    List<RowData> items = const [];
+    int total = 0;
+    bool loading = true;
+    String err = '';
+
+    Future<void> fetch(void Function(VoidCallback) setM) async {
+      setM(() {
+        loading = true;
+        err = '';
+      });
+      try {
+        final res = await api.getJson('admin/audit', {
+          if (qCtrl.text.trim().isNotEmpty) 'q': qCtrl.text.trim(),
+          if (actionFilter.isNotEmpty) 'action': actionFilter,
+          'limit': '120',
+        });
+        setM(() {
+          total = safeInt(res['total']);
+          items = (res['items'] as List? ?? const [])
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+          loading = false;
+        });
+      } catch (e) {
+        setM(() {
+          err = e.toString().replaceFirst('Exception: ', '');
+          loading = false;
+        });
+      }
+    }
+
+    try {
+      bool booted = false;
+      await showGlassModal<void>(
+        builder: (ctx) => StatefulBuilder(
+          builder: (c, setModalState) {
+            if (!booted) {
+              booted = true;
+              fetch(setModalState);
+            }
+            return GlassDialog(
+              maxWidth: 680,
+              title: '系统操作与 AI 审计日志（共 $total 条）',
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: qCtrl,
+                          onSubmitted: (_) => fetch(setModalState),
+                          decoration: const InputDecoration(
+                            labelText: '按操作人 / 动作 / 摘要检索',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      GlassButton(
+                        compact: true,
+                        primary: true,
+                        text: '检索',
+                        onPressed: () => fetch(setModalState),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final pair in const [
+                        ('', '全部'),
+                        ('ai.query', 'AI问答'),
+                        ('booking', '预约'),
+                        ('repair', '报修'),
+                        ('course', '课表'),
+                        ('user', '账号权限'),
+                        ('backup', '备份回滚'),
+                        ('config', '配置'),
+                      ])
+                        ChoiceChip(
+                          label: Text(pair.$2),
+                          selected: actionFilter == pair.$1,
+                          onSelected: (_) {
+                            actionFilter = pair.$1;
+                            fetch(setModalState);
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  if (loading)
+                    const Padding(
+                      padding: EdgeInsets.all(20),
+                      child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                    )
+                  else if (err.isNotEmpty)
+                    label(err, color: pal.busyColor)
+                  else if (items.isEmpty)
+                    label('暂无匹配的审计日志记录。', size: 13, color: pal.muted)
+                  else
+                    for (final row in items.take(60))
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: pal.inputFill,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(color: pal.glassBorder),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                label(
+                                  '[${safeStr(row['action'])}] ${safeStr(row['actor'])} (${safeStr(row['actorRole'])})',
+                                  size: 12.5,
+                                  weight: FontWeight.w700,
+                                ),
+                                const Spacer(),
+                                label(
+                                  formatTimestamp(row['created']),
+                                  size: 11.5,
+                                  color: pal.muted,
+                                  tabularFigures: true,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 3),
+                            label(safeStr(row['summary']), size: 12.5, color: pal.ink),
+                          ],
+                        ),
+                      ),
+                ],
+              ),
+              actions: [
+                GlassButton(
+                  text: '关闭',
+                  onPressed: () => Navigator.of(c).pop(),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      qCtrl.dispose();
+    }
+  }
+
+  // E4: SQLite WAL-Safe Snapshot Backup & Rollback Manager
+  Future<void> openBackupManagerModal() async {
+    final labelCtrl = TextEditingController(text: 'manual');
+    List<RowData> items = const [];
+    bool supports = true;
+    String note = '';
+    bool loading = true;
+    bool busy = false;
+    String err = '';
+
+    Future<void> fetch(void Function(VoidCallback) setM) async {
+      setM(() {
+        loading = true;
+        err = '';
+      });
+      try {
+        final res = await api.getJson('admin/backups');
+        setM(() {
+          supports = res['supportsSnapshot'] == true;
+          note = safeStr(res['note']);
+          items = (res['items'] as List? ?? const [])
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+          loading = false;
+        });
+      } catch (e) {
+        setM(() {
+          err = e.toString().replaceFirst('Exception: ', '');
+          loading = false;
+        });
+      }
+    }
+
+    try {
+      bool booted = false;
+      await showGlassModal<void>(
+        builder: (ctx) => StatefulBuilder(
+          builder: (c, setModalState) {
+            if (!booted) {
+              booted = true;
+              fetch(setModalState);
+            }
+            return GlassDialog(
+              maxWidth: 620,
+              title: '数据库在线热快照与事务回滚（E4）',
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (note.isNotEmpty) label(note, size: 12.5, color: pal.muted),
+                  const SizedBox(height: 10),
+                  if (supports)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: labelCtrl,
+                            maxLength: 24,
+                            decoration: const InputDecoration(
+                              labelText: '快照标签（英文/数字，如 before-exam）',
+                              counterText: '',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        GlassButton(
+                          primary: true,
+                          icon: Icons.add_to_drive_rounded,
+                          text: busy ? '创建中…' : '创建在线快照',
+                          onPressed: busy
+                              ? null
+                              : () async {
+                                  setModalState(() => busy = true);
+                                  try {
+                                    final res = await api.send('admin/backup', {
+                                      'label': labelCtrl.text.trim(),
+                                    });
+                                    message('已生成快照：${safeStr(res['name'])}');
+                                    await fetch(setModalState);
+                                  } catch (e) {
+                                    message(e.toString().replaceFirst('Exception: ', ''));
+                                  } finally {
+                                    if (c.mounted) setModalState(() => busy = false);
+                                  }
+                                },
+                        ),
+                      ],
+                    ),
+                  const SizedBox(height: 10),
+                  if (loading)
+                    const Padding(
+                      padding: EdgeInsets.all(20),
+                      child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                    )
+                  else if (err.isNotEmpty)
+                    label(err, color: pal.busyColor)
+                  else if (items.isEmpty)
+                    label('当前尚无历史快照，点击上方即可生成 WAL 安全快照。', size: 13, color: pal.muted)
+                  else
+                    for (final snap in items)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 7),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: pal.inputFill,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: pal.glassBorder),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  label(safeStr(snap['name']), size: 13, weight: FontWeight.w700),
+                                  label(
+                                    '${(safeInt(snap['sizeBytes']) / 1024).toStringAsFixed(1)} KB · ${formatTimestamp(snap['createdAt'])}',
+                                    size: 12,
+                                    color: pal.muted,
+                                    tabularFigures: true,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            GlassButton(
+                              compact: true,
+                              text: '复制下载链接',
+                              onPressed: () async {
+                                final url = api
+                                    .endpoint('admin/backup/download/${safeStr(snap['name'])}')
+                                    .toString();
+                                await Clipboard.setData(ClipboardData(text: url));
+                                message('已复制快照下载链接（需保持管理员登录态访问）');
+                              },
+                            ),
+                            const SizedBox(width: 6),
+                            GlassButton(
+                              compact: true,
+                              primary: true,
+                              text: '回滚',
+                              onPressed: busy
+                                  ? null
+                                  : () async {
+                                      final ok = await confirmAction(
+                                        title: '确认执行数据库事务回滚',
+                                        body: '将从快照「${safeStr(snap['name'])}」恢复全库数据。系统在回滚前会自动创建一份 pre-restore 保护快照，确定继续吗？',
+                                        confirmText: '确认回滚',
+                                      );
+                                      if (!ok) return;
+                                      setModalState(() => busy = true);
+                                      try {
+                                        final res = await api.send('admin/backup/restore', {
+                                          'name': safeStr(snap['name']),
+                                        });
+                                        await refresh();
+                                        message(safeStr(res['message'], '回滚已完成'));
+                                        await fetch(setModalState);
+                                      } catch (e) {
+                                        message(e.toString().replaceFirst('Exception: ', ''));
+                                      } finally {
+                                        if (c.mounted) setModalState(() => busy = false);
+                                      }
+                                    },
+                            ),
+                          ],
+                        ),
+                      ),
+                ],
+              ),
+              actions: [
+                GlassButton(
+                  text: '关闭',
+                  onPressed: () => Navigator.of(c).pop(),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      labelCtrl.dispose();
+    }
+  }
+
+  // E5: Semester Archive & New Semester Rollover
+  Future<void> openSemesterArchiveModal() async {
+    final nextNameCtrl = TextEditingController(text: '2026-2027学年第二学期');
+    final nextDateCtrl = TextEditingController(text: '2027-02-22');
+    final nextWeeksCtrl = TextEditingController(text: '20');
+    bool clearData = false;
+    bool promoteGrades = false;
+    bool loading = true;
+    bool busy = false;
+    List<RowData> archives = const [];
+
+    Future<void> fetch(void Function(VoidCallback) setM) async {
+      setM(() => loading = true);
+      try {
+        final res = await api.getJson('admin/archives');
+        setM(() {
+          archives = (res['items'] as List? ?? const [])
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+          loading = false;
+        });
+      } catch (_) {
+        setM(() => loading = false);
+      }
+    }
+
+    try {
+      bool booted = false;
+      await showGlassModal<void>(
+        builder: (ctx) => StatefulBuilder(
+          builder: (c, setModalState) {
+            if (!booted) {
+              booted = true;
+              fetch(setModalState);
+            }
+            return GlassDialog(
+              maxWidth: 600,
+              title: '学期归档与新学期初始化（E5）',
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  label(
+                    '当前学期：$semesterName（归档前将自动生成 SQLite 保护快照并永久封存本学期汇总记录）',
+                    size: 12.5,
+                    color: pal.muted,
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: nextNameCtrl,
+                    decoration: const InputDecoration(labelText: '新学期名称'),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: nextDateCtrl,
+                          decoration: const InputDecoration(labelText: '开学日期 (YYYY-MM-DD)'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: nextWeeksCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: '总周数 (4-30)'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: clearData,
+                    onChanged: (v) => setModalState(() => clearData = v ?? false),
+                    title: label('归档后清空当前课表、预约、候补与校历事件（全新排课）', size: 13),
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: promoteGrades,
+                    onChanged: (v) => setModalState(() => promoteGrades = v ?? false),
+                    title: label('班级年级自动递进（如 2023 -> 2024）', size: 13),
+                  ),
+                  if (!loading && archives.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    label('历史归档记录（${archives.length}）', size: 13, weight: FontWeight.w700),
+                    const SizedBox(height: 6),
+                    for (final a in archives.take(6))
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: pal.inputFill,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(color: pal.glassBorder),
+                        ),
+                        child: label(
+                          '${safeStr(a['semesterName'])} · 课程${a['courseCount']} · 预约${a['bookingCount']} · 报修${a['repairCount']} · 归档人 ${safeStr(a['archivedBy'])} (${formatTimestamp(a['created'])})',
+                          size: 12,
+                          color: pal.ink,
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+              actions: [
+                GlassButton(
+                  text: '取消',
+                  onPressed: () => Navigator.of(c).pop(),
+                ),
+                GlassButton(
+                  primary: true,
+                  text: busy ? '执行中…' : '执行学期归档与换期',
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          final ok = await confirmAction(
+                            title: '二次确认：归档当前学期',
+                            body: '确定将「$semesterName」封存入历史档案并切换为「${nextNameCtrl.text.trim()}」吗？${clearData ? '注意：已勾选清空当前课表与预约数据！' : ''}',
+                            confirmText: '确认归档',
+                          );
+                          if (!ok) return;
+                          setModalState(() => busy = true);
+                          try {
+                            final res = await api.send('admin/semester/archive', {
+                              'nextSemesterName': nextNameCtrl.text.trim(),
+                              'nextStartDate': nextDateCtrl.text.trim(),
+                              'nextTotalWeeks': int.tryParse(nextWeeksCtrl.text.trim()) ?? 20,
+                              'clearCurrentSemesterData': clearData,
+                              'promoteStudentGrades': promoteGrades,
+                              'confirm': true,
+                            });
+                            await refresh();
+                            message('已完成学期归档（保护快照：${safeStr(res['preArchiveSnapshot'], '无')}）');
+                            await fetch(setModalState);
+                          } catch (e) {
+                            message(e.toString().replaceFirst('Exception: ', ''));
+                          } finally {
+                            if (c.mounted) setModalState(() => busy = false);
+                          }
+                        },
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      nextNameCtrl.dispose();
+      nextDateCtrl.dispose();
+      nextWeeksCtrl.dispose();
+    }
+  }
+
+  // E6: Open Sync API Keys & SSO Integration Status
+  Future<void> openOpenSyncSsoModal() async {
+    final keyNameCtrl = TextEditingController();
+    String scope = 'read:all';
+    List<RowData> keys = const [];
+    RowData? ssoInfo;
+    String freshPlainKey = '';
+    bool loading = true;
+    bool busy = false;
+
+    Future<void> fetch(void Function(VoidCallback) setM) async {
+      setM(() => loading = true);
+      try {
+        final kRes = await api.getJson('admin/api-keys');
+        final sRes = await api.getJson('sso/status');
+        setM(() {
+          keys = (kRes['items'] as List? ?? const [])
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+          ssoInfo = sRes;
+          loading = false;
+        });
+      } catch (_) {
+        setM(() => loading = false);
+      }
+    }
+
+    try {
+      bool booted = false;
+      await showGlassModal<void>(
+        builder: (ctx) => StatefulBuilder(
+          builder: (c, setModalState) {
+            if (!booted) {
+              booted = true;
+              fetch(setModalState);
+            }
+            return GlassDialog(
+              maxWidth: 620,
+              title: '开放只读同步 API 密钥与 SSO 认证（E6）',
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (ssoInfo != null)
+                    Container(
+                      padding: const EdgeInsets.all(11),
+                      decoration: BoxDecoration(
+                        color: pal.cardFill,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: pal.glassBorder),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          label(
+                            '统一身份认证（${safeStr(ssoInfo!['provider'])}）：${ssoInfo!['configured'] == true ? '已接入' : '标准接口待配置'}',
+                            size: 13,
+                            weight: FontWeight.w700,
+                          ),
+                          const SizedBox(height: 3),
+                          label(safeStr(ssoInfo!['note']), size: 12, color: pal.muted),
+                        ],
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 2,
+                        child: TextField(
+                          controller: keyNameCtrl,
+                          maxLength: 64,
+                          decoration: const InputDecoration(
+                            labelText: '新建同步密钥名称（如 教务大屏对接）',
+                            counterText: '',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: GlassSelectField(
+                          title: '范围',
+                          value: scope,
+                          choices: const {
+                            'read:all': '全部只读',
+                            'read:schedule': '仅课表校历',
+                            'read:facilities': '仅建筑教室',
+                          },
+                          expanded: true,
+                          onChanged: (v) => setModalState(() => scope = v),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      GlassButton(
+                        primary: true,
+                        compact: true,
+                        text: busy ? '签发中…' : '签发',
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                if (keyNameCtrl.text.trim().isEmpty) {
+                                  message('请输入密钥名称');
+                                  return;
+                                }
+                                setModalState(() => busy = true);
+                                try {
+                                  final res = await api.send('admin/api-key', {
+                                    'name': keyNameCtrl.text.trim(),
+                                    'scope': scope,
+                                  });
+                                  keyNameCtrl.clear();
+                                  setModalState(() {
+                                    freshPlainKey = safeStr(res['apiKey']);
+                                  });
+                                  await fetch(setModalState);
+                                } catch (e) {
+                                  message(e.toString().replaceFirst('Exception: ', ''));
+                                } finally {
+                                  if (c.mounted) setModalState(() => busy = false);
+                                }
+                              },
+                      ),
+                    ],
+                  ),
+                  if (freshPlainKey.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: pal.cardFill,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: pal.ink),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: SelectableText(
+                              freshPlainKey,
+                              style: TextStyle(
+                                fontFamily: 'monospace',
+                                fontWeight: FontWeight.w700,
+                                color: pal.ink,
+                              ),
+                            ),
+                          ),
+                          GlassButton(
+                            compact: true,
+                            text: '复制密钥',
+                            onPressed: () async {
+                              await Clipboard.setData(ClipboardData(text: freshPlainKey));
+                              message('已复制 X-API-Key（明文仅展示一次，请妥善保存）');
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  label('已签发只读密钥（请求头 X-API-Key 调用 /api/open/sync/snapshot）', size: 12.5, color: pal.muted),
+                  const SizedBox(height: 6),
+                  if (loading)
+                    const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                  else if (keys.isEmpty)
+                    label('暂无有效 API 密钥。', size: 12.5, color: pal.muted)
+                  else
+                    for (final k in keys)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: pal.inputFill,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(color: pal.glassBorder),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  label('${safeStr(k['name'])} (${safeStr(k['keyPrefix'])})', size: 13, weight: FontWeight.w700),
+                                  label(
+                                    '范围 ${safeStr(k['scope'])} · 创建 ${formatTimestamp(k['created'])}${safeStr(k['lastUsed']).isNotEmpty ? ' · 最近使用 ${formatTimestamp(k['lastUsed'])}' : ''}',
+                                    size: 11.5,
+                                    color: pal.muted,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            GlassButton(
+                              compact: true,
+                              text: '吊销',
+                              onPressed: () async {
+                                if (await submit('admin/api-key/delete', {'id': k['id']})) {
+                                  message('已吊销密钥 ${safeStr(k['name'])}');
+                                  await fetch(setModalState);
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                ],
+              ),
+              actions: [
+                GlassButton(
+                  text: '关闭',
+                  onPressed: () => Navigator.of(c).pop(),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      keyNameCtrl.dispose();
+    }
+  }
+
+  // E7: Dynamic Operational Configuration Center (incl. Encrypted Read-Only LLM)
+  Future<void> openOpsConfigModal() async {
+    final advCtrl = TextEditingController();
+    final quotaCtrl = TextEditingController();
+    final expCtrl = TextEditingController();
+    final annCtrl = TextEditingController();
+    final aiRateCtrl = TextEditingController();
+    final llmEpCtrl = TextEditingController();
+    final llmModelCtrl = TextEditingController();
+    final llmKeyCtrl = TextEditingController();
+    bool llmEnabled = false;
+    String keySource = '';
+    bool loading = true;
+    bool busy = false;
+
+    try {
+      bool booted = false;
+      await showGlassModal<void>(
+        builder: (ctx) => StatefulBuilder(
+          builder: (c, setModalState) {
+            if (!booted) {
+              booted = true;
+              api.getJson('admin/config').then((res) {
+                if (!c.mounted) return;
+                advCtrl.text = '${safeInt(res['bookingAdvanceDays'], 180)}';
+                quotaCtrl.text = '${safeInt(res['maxPendingBookings'], 8)}';
+                expCtrl.text = '${safeInt(res['pendingExpireHours'], 24)}';
+                annCtrl.text = '${safeInt(res['announcementMaxChars'], 2000)}';
+                aiRateCtrl.text = '${safeInt(res['aiRatePerMin'], 20)}';
+                llmEpCtrl.text = safeStr(res['llmEndpoint']);
+                llmModelCtrl.text = safeStr(res['llmModel']);
+                setModalState(() {
+                  llmEnabled = res['llmEnabled'] == true;
+                  keySource = safeStr(res['llmKeySource']);
+                  loading = false;
+                });
+              }).catchError((_) {
+                if (c.mounted) setModalState(() => loading = false);
+              });
+            }
+
+            return GlassDialog(
+              maxWidth: 580,
+              title: '动态运营规则与只读 LLM 配置中心（E7）',
+              content: loading
+                  ? const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: advCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '预约提前天数上限 (7-365)'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: quotaCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '单人待审配额 (1-50)'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: expCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '待审自动过期小时 (1-168)'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: annCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '公告正文字数上限'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: aiRateCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: '智能问答单用户限流（次/分钟，5-120）'),
+                        ),
+                        const SizedBox(height: 12),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: llmEnabled,
+                          onChanged: (v) => setModalState(() => llmEnabled = v),
+                          title: label('启用外部大模型润色（严格只读摘要，失败自动降级）', size: 13.5, weight: FontWeight.w600),
+                          subtitle: label('当前密钥状态：$keySource（后端加密存储，绝不向前端明文回显）', size: 12, color: pal.muted),
+                        ),
+                        TextField(
+                          controller: llmEpCtrl,
+                          decoration: const InputDecoration(labelText: 'OpenAI 兼容或 Gemini 接口 URL（可选）'),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: llmModelCtrl,
+                                decoration: const InputDecoration(labelText: '模型名称（如 gpt-4o-mini）'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: llmKeyCtrl,
+                                obscureText: true,
+                                decoration: const InputDecoration(labelText: '更新 API Key（留空保持不变）'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+              actions: [
+                GlassButton(
+                  text: '清除已存 Key',
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          if (await submit('admin/config', {'clearLlmKey': true})) {
+                            message('已清除数据库加密存储的 LLM API Key');
+                            if (c.mounted) Navigator.of(c).pop();
+                          }
+                        },
+                ),
+                GlassButton(
+                  text: '取消',
+                  onPressed: () => Navigator.of(c).pop(),
+                ),
+                GlassButton(
+                  primary: true,
+                  text: busy ? '保存中…' : '保存配置',
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          setModalState(() => busy = true);
+                          final ok = await submit('admin/config', {
+                            'bookingAdvanceDays': int.tryParse(advCtrl.text.trim()),
+                            'maxPendingBookings': int.tryParse(quotaCtrl.text.trim()),
+                            'pendingExpireHours': int.tryParse(expCtrl.text.trim()),
+                            'announcementMaxChars': int.tryParse(annCtrl.text.trim()),
+                            'aiRatePerMin': int.tryParse(aiRateCtrl.text.trim()),
+                            'llmEnabled': llmEnabled,
+                            'llmEndpoint': llmEpCtrl.text.trim(),
+                            'llmModel': llmModelCtrl.text.trim(),
+                            if (llmKeyCtrl.text.trim().isNotEmpty)
+                              'llmApiKey': llmKeyCtrl.text.trim(),
+                          });
+                          if (!c.mounted) return;
+                          setModalState(() => busy = false);
+                          if (ok) {
+                            Navigator.of(c).pop();
+                            message('运营规则与 AI 配置已生效');
+                          }
+                        },
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      advCtrl.dispose();
+      quotaCtrl.dispose();
+      expCtrl.dispose();
+      annCtrl.dispose();
+      aiRateCtrl.dispose();
+      llmEpCtrl.dispose();
+      llmModelCtrl.dispose();
+      llmKeyCtrl.dispose();
     }
   }
 }

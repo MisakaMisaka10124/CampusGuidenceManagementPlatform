@@ -46,12 +46,14 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Hash VARCHAR(128) NOT NULL,
                     SessionVersion INT NOT NULL DEFAULT 1,
                     MustChangePassword INT NOT NULL DEFAULT 0,
+                    Permissions VARCHAR(500) NOT NULL DEFAULT '',
                     UNIQUE KEY UQ_Users_Code (Code)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             if (!HasColumn("Users", "Phone")) Execute("ALTER TABLE Users ADD COLUMN Phone VARCHAR(32) NOT NULL DEFAULT ''");
             if (!HasColumn("Users", "SessionVersion")) Execute("ALTER TABLE Users ADD COLUMN SessionVersion INT NOT NULL DEFAULT 1");
             if (!HasColumn("Users", "MustChangePassword")) Execute("ALTER TABLE Users ADD COLUMN MustChangePassword INT NOT NULL DEFAULT 0");
+            if (!HasColumn("Users", "Permissions")) Execute("ALTER TABLE Users ADD COLUMN Permissions VARCHAR(500) NOT NULL DEFAULT ''");
 
             Execute("""
                 CREATE TABLE IF NOT EXISTS Buildings (
@@ -228,11 +230,54 @@ sealed class MySqlDatabase : ICampusDatabase {
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             Execute("""
-                CREATE TABLE IF NOT EXISTS Meta (
-                    `Key` VARCHAR(64) PRIMARY KEY,
-                    `Value` VARCHAR(300) NOT NULL
+                CREATE TABLE IF NOT EXISTS AuditLogs (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    Actor VARCHAR(64) NOT NULL,
+                    ActorRole VARCHAR(32) NOT NULL,
+                    Action VARCHAR(64) NOT NULL,
+                    TargetType VARCHAR(64) NOT NULL,
+                    TargetId VARCHAR(128) NOT NULL,
+                    Summary VARCHAR(500) NOT NULL,
+                    BeforeJson MEDIUMTEXT,
+                    AfterJson MEDIUMTEXT,
+                    Created VARCHAR(64) NOT NULL,
+                    KEY IDX_AuditLogs_Created (Created)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS SemesterArchives (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    SemesterName VARCHAR(128) NOT NULL,
+                    StartDate VARCHAR(16) NOT NULL,
+                    TotalWeeks INT NOT NULL,
+                    CourseCount INT NOT NULL,
+                    BookingCount INT NOT NULL,
+                    RepairCount INT NOT NULL,
+                    SummaryJson MEDIUMTEXT,
+                    ArchivedBy VARCHAR(64) NOT NULL,
+                    Created VARCHAR(64) NOT NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS ApiKeys (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    Name VARCHAR(128) NOT NULL,
+                    KeyPrefix VARCHAR(32) NOT NULL,
+                    KeyHash VARCHAR(128) NOT NULL,
+                    Scope VARCHAR(64) NOT NULL DEFAULT 'read:sync',
+                    Enabled INT NOT NULL DEFAULT 1,
+                    CreatedBy VARCHAR(64) NOT NULL,
+                    Created VARCHAR(64) NOT NULL,
+                    LastUsed VARCHAR(64) NOT NULL DEFAULT ''
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS Meta (
+                    `Key` VARCHAR(64) PRIMARY KEY,
+                    `Value` TEXT NOT NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            try { Execute("ALTER TABLE Meta MODIFY COLUMN `Value` TEXT NOT NULL"); } catch { }
             return true;
         });
     }
