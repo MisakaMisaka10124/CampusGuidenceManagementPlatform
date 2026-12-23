@@ -15,11 +15,13 @@ backend/data/
 *.db-wal
 .env
 .env.*
+!.env.example
 *.env
 appsettings.*.json
 backend/appsettings.*.json
 !appsettings.Example.json
 !backend/appsettings.Example.json
+frontend/ios/Flutter/LocalSigning.xcconfig
 
 # Source 3D models & raw exports (too large for git; regenerate with scripts/build_scene.py)
 model/

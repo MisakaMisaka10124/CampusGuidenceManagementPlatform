@@ -1,0 +1,4 @@
+#include "Debug.xcconfig"
+
+// Development environment Bundle ID (F-46)
+CAMPUS_BUNDLE_ID = cn.campusatlas.campusAtlas.dev

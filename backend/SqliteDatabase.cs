@@ -122,12 +122,17 @@ sealed class SqliteDatabase : ICampusDatabase {
                     Purpose TEXT NOT NULL,
                     Owner TEXT NOT NULL REFERENCES Users(Name),
                     Status TEXT NOT NULL,
-                    Created TEXT NOT NULL DEFAULT '2026-01-01T00:00:00+08:00'
+                    Created TEXT NOT NULL DEFAULT '2026-01-01T00:00:00+08:00',
+                    SeriesId TEXT NOT NULL DEFAULT ''
                 )
                 """);
             if (!HasColumn("Bookings", "Created")) {
                 Execute("ALTER TABLE Bookings ADD COLUMN Created TEXT NOT NULL DEFAULT '2026-01-01T00:00:00+08:00'");
             }
+            if (!HasColumn("Bookings", "SeriesId")) {
+                Execute("ALTER TABLE Bookings ADD COLUMN SeriesId TEXT NOT NULL DEFAULT ''");
+            }
+            Execute("CREATE INDEX IF NOT EXISTS IDX_Bookings_Series ON Bookings(SeriesId)");
 
             Execute("""
                 CREATE TABLE IF NOT EXISTS Repairs (
@@ -145,9 +150,12 @@ sealed class SqliteDatabase : ICampusDatabase {
                 Execute("ALTER TABLE Repairs ADD COLUMN ExpectedEnd TEXT NOT NULL DEFAULT ''");
             }
 
-            Execute("CREATE TABLE IF NOT EXISTS Announcements (Id TEXT PRIMARY KEY, Title TEXT NOT NULL, Body TEXT NOT NULL, Author TEXT NOT NULL, Created TEXT NOT NULL, Pinned INTEGER NOT NULL DEFAULT 0)");
+            Execute("CREATE TABLE IF NOT EXISTS Announcements (Id TEXT PRIMARY KEY, Title TEXT NOT NULL, Body TEXT NOT NULL, Author TEXT NOT NULL, Created TEXT NOT NULL, Pinned INTEGER NOT NULL DEFAULT 0, AuthorId TEXT NOT NULL DEFAULT '')");
             if (!HasColumn("Announcements", "Pinned")) {
                 Execute("ALTER TABLE Announcements ADD COLUMN Pinned INTEGER NOT NULL DEFAULT 0");
+            }
+            if (!HasColumn("Announcements", "AuthorId")) {
+                Execute("ALTER TABLE Announcements ADD COLUMN AuthorId TEXT NOT NULL DEFAULT ''");
             }
             Execute("""
                 CREATE TABLE IF NOT EXISTS CalendarEvents (

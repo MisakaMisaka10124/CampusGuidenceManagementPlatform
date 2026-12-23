@@ -19,7 +19,11 @@ import 'time_sync.dart';
 part 'resources.dart';
 part 'workbench.dart';
 
-void main() => runApp(const CampusApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await initSavedDarkMode();
+  runApp(const CampusApp());
+}
 
 class CampusApp extends StatefulWidget {
   const CampusApp({super.key});
@@ -241,6 +245,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       adminSelectedRoomId = '',
       finderBuilding = '',
       lastUserImportSummary = '',
+      lastUserImportExportToken = '',
+      lastUserImportCsvCache = '',
       lastCourseImportSummary = '',
       lastClassRoomImportSummary = '';
   List<RowData> lastUserImportRows = const [];
@@ -508,8 +514,30 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       client: api.client,
     );
     date = timeSync.campusToday;
-    refresh();
+    _bootstrapSessionAndLoad();
     syncTimer = Timer.periodic(const Duration(seconds: 30), (_) => refresh());
+  }
+
+  /// Cold-start persistent session verification (F-41): validates any stored cookie
+  /// via `/api/session`, clears stale credentials on expiry/revocation, then loads state.
+  Future<void> _bootstrapSessionAndLoad() async {
+    bool expiredDetected = false;
+    try {
+      final hadLocal = await api.hasLocalSessionCookie();
+      final res = await api.session();
+      final isAuth = res['authenticated'] == true;
+      final isExpired = res['expired'] == true;
+      if (isExpired || (hadLocal && !isAuth)) {
+        await api.clearLocalSession();
+        expiredDetected = true;
+      }
+    } catch (_) {
+      // Offline or unreachable at startup: fall through to refresh() error handling
+    }
+    await refresh();
+    if (expiredDetected && mounted) {
+      message('登录状态已过期或已在其他设备失效，请重新登录');
+    }
   }
 
   @override
@@ -592,6 +620,16 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   }
 
   Future<bool> submit(String path, RowData body) async {
+    final normalizedPath = path.trim().replaceFirst(RegExp(r'^/+'), '');
+    if (mustChangePassword &&
+        normalizedPath != 'password' &&
+        normalizedPath != 'logout' &&
+        normalizedPath != 'login' &&
+        normalizedPath != 'register') {
+      message('当前账号需先修改初始密码，完成修改后方可执行业务操作');
+      changePassword(forced: true);
+      return false;
+    }
     try {
       await api.send(path, body);
       await refresh();

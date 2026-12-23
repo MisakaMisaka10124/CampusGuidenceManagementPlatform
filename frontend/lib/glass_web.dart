@@ -3,6 +3,8 @@ import 'package:web/web.dart' as web;
 
 bool get useAppleNativeLiquidGlass => false;
 
+Future<bool> initSavedDarkMode() async => loadSavedDarkMode();
+
 bool loadSavedDarkMode() {
   try {
     return web.window.localStorage.getItem('campus_dark_mode') == '1';

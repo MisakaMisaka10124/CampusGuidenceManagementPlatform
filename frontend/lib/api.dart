@@ -29,10 +29,39 @@ class CampusApi {
     return uri.replace(queryParameters: queryParameters);
   }
 
+  Future<bool> hasLocalSessionCookie() => hasStoredSessionCookie();
+
+  Future<void> clearLocalSession() => clearStoredSession();
+
+  Future<RowData> session() async {
+    final r = await client.get(endpoint('session'));
+    if (r.statusCode != 200) {
+      throw Exception('无法校验登录状态');
+    }
+    return jsonDecode(utf8.decode(r.bodyBytes)) as RowData;
+  }
+
   Future<RowData> state() async {
     final r = await client.get(endpoint('state'));
     if (r.statusCode != 200) throw Exception('无法读取校园数据');
     return jsonDecode(utf8.decode(r.bodyBytes)) as RowData;
+  }
+
+  Future<String> getText(String path) async {
+    final r = await client.get(endpoint(path));
+    if (r.statusCode >= 400) {
+      String message = '下载失败（HTTP ${r.statusCode}）';
+      if (r.bodyBytes.isNotEmpty) {
+        try {
+          final raw = jsonDecode(utf8.decode(r.bodyBytes));
+          if (raw is Map<String, dynamic> && raw['error'] is String) {
+            message = raw['error'] as String;
+          }
+        } catch (_) {}
+      }
+      throw Exception(message);
+    }
+    return utf8.decode(r.bodyBytes);
   }
 
   Future<RowData> captcha({
@@ -52,29 +81,36 @@ class CampusApi {
   }
 
   Future<RowData> send(String path, RowData body) async {
-    final r = await client.post(
-      endpoint(path),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(body),
-    );
-    RowData decoded = {};
-    if (r.bodyBytes.isNotEmpty) {
-      try {
-        final raw = jsonDecode(utf8.decode(r.bodyBytes));
-        if (raw is Map<String, dynamic>) decoded = raw;
-      } catch (_) {}
+    final isLogout = path.trim().replaceAll('/', '') == 'logout';
+    try {
+      final r = await client.post(
+        endpoint(path),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(body),
+      );
+      RowData decoded = {};
+      if (r.bodyBytes.isNotEmpty) {
+        try {
+          final raw = jsonDecode(utf8.decode(r.bodyBytes));
+          if (raw is Map<String, dynamic>) decoded = raw;
+        } catch (_) {}
+      }
+      if (r.statusCode >= 400) {
+        final message = (decoded['error'] as String?) ??
+            switch (r.statusCode) {
+              401 => '请先登录',
+              403 => '权限不足或需先修改初始密码',
+              409 => '数据冲突，请刷新后重试',
+              429 => '操作过于频繁，请稍后再试',
+              _ => '提交失败（HTTP ${r.statusCode}）',
+            };
+        throw Exception(message);
+      }
+      return decoded;
+    } finally {
+      if (isLogout) {
+        await clearStoredSession();
+      }
     }
-    if (r.statusCode >= 400) {
-      final message = (decoded['error'] as String?) ??
-          switch (r.statusCode) {
-            401 => '请先登录',
-            403 => '权限不足或需先修改初始密码',
-            409 => '数据冲突，请刷新后重试',
-            429 => '操作过于频繁，请稍后再试',
-            _ => '提交失败（HTTP ${r.statusCode}）',
-          };
-      throw Exception(message);
-    }
-    return decoded;
   }
 }

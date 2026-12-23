@@ -1,1 +1,6 @@
 #include "Generated.xcconfig"
+#include? "LocalSigning.xcconfig"
+
+// Unified iOS deployment target & environment-overridable Bundle ID (F-46)
+IPHONEOS_DEPLOYMENT_TARGET = 15.0
+CAMPUS_BUNDLE_ID = cn.campusatlas.campusAtlas

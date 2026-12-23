@@ -118,12 +118,15 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Owner VARCHAR(64) NOT NULL,
                     Status VARCHAR(32) NOT NULL,
                     Created VARCHAR(64) NOT NULL DEFAULT '2026-01-01T00:00:00+08:00',
+                    SeriesId VARCHAR(64) NOT NULL DEFAULT '',
                     KEY IDX_BookingSlots (Room, Date, Start, End),
+                    KEY IDX_Bookings_Series (SeriesId),
                     CONSTRAINT FK_Bookings_Rooms FOREIGN KEY (Room) REFERENCES Rooms(Id),
                     CONSTRAINT FK_Bookings_Users FOREIGN KEY (Owner) REFERENCES Users(Name)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             if (!HasColumn("Bookings", "Created")) Execute("ALTER TABLE Bookings ADD COLUMN Created VARCHAR(64) NOT NULL DEFAULT '2026-01-01T00:00:00+08:00'");
+            if (!HasColumn("Bookings", "SeriesId")) Execute("ALTER TABLE Bookings ADD COLUMN SeriesId VARCHAR(64) NOT NULL DEFAULT ''");
 
             Execute("""
                 CREATE TABLE IF NOT EXISTS Repairs (
@@ -148,10 +151,12 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Body TEXT NOT NULL,
                     Author VARCHAR(64) NOT NULL,
                     Created VARCHAR(64) NOT NULL,
-                    Pinned INT NOT NULL DEFAULT 0
+                    Pinned INT NOT NULL DEFAULT 0,
+                    AuthorId VARCHAR(64) NOT NULL DEFAULT ''
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             if (!HasColumn("Announcements", "Pinned")) Execute("ALTER TABLE Announcements ADD COLUMN Pinned INT NOT NULL DEFAULT 0");
+            if (!HasColumn("Announcements", "AuthorId")) Execute("ALTER TABLE Announcements ADD COLUMN AuthorId VARCHAR(64) NOT NULL DEFAULT ''");
             Execute("""
                 CREATE TABLE IF NOT EXISTS CalendarEvents (
                     Id VARCHAR(64) PRIMARY KEY,

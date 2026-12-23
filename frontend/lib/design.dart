@@ -6,7 +6,11 @@ import 'package:pointer_interceptor/pointer_interceptor.dart';
 import 'glass_native.dart' if (dart.library.js_interop) 'glass_web.dart';
 
 export 'glass_native.dart' if (dart.library.js_interop) 'glass_web.dart'
-    show loadSavedDarkMode, saveDarkMode, useAppleNativeLiquidGlass;
+    show
+        initSavedDarkMode,
+        loadSavedDarkMode,
+        saveDarkMode,
+        useAppleNativeLiquidGlass;
 
 /// Apple Human Interface Guidelines (Materials & Typography) Design Tokens.
 abstract final class HigTokens {

@@ -3,28 +3,47 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
-import 'session_native.dart' show resolveCampusStorageDir;
+import 'session_native.dart' show resolveCampusAppSupportDir;
 
 /// On iOS, activates Apple's official OS-level UIGlassEffect (Liquid Glass) platform view.
 /// On Android, uses our custom multi-layer Flutter refractive Liquid Glass widget.
 bool get useAppleNativeLiquidGlass => Platform.isIOS;
 
-File get _themeFile =>
-    File('${resolveCampusStorageDir().path}/campus_atlas_dark_mode.flag');
+bool _cachedDarkMode = false;
+File? _resolvedThemeFile;
 
-bool loadSavedDarkMode() {
-  try {
-    return _themeFile.existsSync() &&
-        _themeFile.readAsStringSync().trim() == '1';
-  } catch (_) {
-    return false;
-  }
+Future<File?> _themeFileAsync() async {
+  if (_resolvedThemeFile != null) return _resolvedThemeFile;
+  final dir = await resolveCampusAppSupportDir();
+  if (dir == null) return null;
+  _resolvedThemeFile = File(
+    '${dir.path}${Platform.pathSeparator}campus_atlas_dark_mode.flag',
+  );
+  return _resolvedThemeFile;
 }
 
-void saveDarkMode(bool dark) {
+/// Initializes saved dark-mode preference from the app-private support directory
+/// (never touches Directory.systemTemp, F-45).
+Future<bool> initSavedDarkMode() async {
   try {
-    _themeFile.writeAsStringSync(dark ? '1' : '0', flush: true);
+    final file = await _themeFileAsync();
+    if (file != null && await file.exists()) {
+      _cachedDarkMode = (await file.readAsString()).trim() == '1';
+    }
   } catch (_) {}
+  return _cachedDarkMode;
+}
+
+bool loadSavedDarkMode() => _cachedDarkMode;
+
+void saveDarkMode(bool dark) {
+  _cachedDarkMode = dark;
+  _themeFileAsync().then((file) async {
+    if (file == null) return;
+    try {
+      await file.writeAsString(dark ? '1' : '0', flush: true);
+    } catch (_) {}
+  });
 }
 
 class AppleNativeGlassLayer extends StatelessWidget {

@@ -1790,7 +1790,7 @@ extension WorkbenchAndTimetable on _Campus {
   // --- Batch CSV/JSON User Registration Modal ---
 
   String _formatUserImportReportCsv(List<RowData> rows) {
-    final buf = StringBuffer('行号,账号,姓名,角色,状态,初始密码,说明\n');
+    final buf = StringBuffer('行号,账号,姓名,角色,状态,初始密码状态,说明\n');
     for (final r in rows) {
       final ok = r['ok'] == true;
       final fields = [
@@ -1805,6 +1805,33 @@ extension WorkbenchAndTimetable on _Campus {
       buf.writeln(fields);
     }
     return buf.toString();
+  }
+
+  Future<bool> _fetchAndCopyOneTimePasswordCsv() async {
+    if (lastUserImportCsvCache.isNotEmpty) {
+      await Clipboard.setData(ClipboardData(text: lastUserImportCsvCache));
+      message('已从本会话缓存复制初始密码 CSV 到剪贴板');
+      return true;
+    }
+    if (lastUserImportExportToken.isEmpty) {
+      message('一次性初始密码导出凭证已使用或已过期，如需发放请通过「用户管理 → 重置密码」单独重置');
+      return false;
+    }
+    try {
+      final csv = await api.getText(
+        'admin/import-users/export/$lastUserImportExportToken',
+      );
+      updateView(() {
+        lastUserImportCsvCache = csv;
+        lastUserImportExportToken = '';
+      });
+      await Clipboard.setData(ClipboardData(text: csv));
+      message('已获取并复制一次性初始密码 CSV 到剪贴板（服务端凭证已自动销毁）');
+      return true;
+    } catch (e) {
+      message(e.toString().replaceFirst('Exception: ', ''));
+      return false;
+    }
   }
 
   String _formatGenericImportReportCsv(List<RowData> rows) {
@@ -1833,27 +1860,48 @@ extension WorkbenchAndTimetable on _Campus {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (lastUserImportSummary.isNotEmpty) ...[
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.spaceBetween,
                 children: [
-                  Expanded(
-                    child: label(
-                      '批量注册报告：$lastUserImportSummary',
-                      size: 13.5,
-                      weight: FontWeight.w700,
-                    ),
+                  label(
+                    '批量注册报告：$lastUserImportSummary',
+                    size: 13.5,
+                    weight: FontWeight.w700,
                   ),
-                  GlassButton(
-                    compact: true,
-                    icon: Icons.copy_all_rounded,
-                    text: '复制 CSV 报告',
-                    onPressed: () async {
-                      await Clipboard.setData(
-                        ClipboardData(
-                          text: _formatUserImportReportCsv(lastUserImportRows),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      if (lastUserImportExportToken.isNotEmpty ||
+                          lastUserImportCsvCache.isNotEmpty)
+                        GlassButton(
+                          compact: true,
+                          primary: true,
+                          icon: Icons.key_rounded,
+                          text: lastUserImportCsvCache.isNotEmpty
+                              ? '复制初始密码 CSV'
+                              : '获取一次性初始密码 CSV',
+                          onPressed: _fetchAndCopyOneTimePasswordCsv,
                         ),
-                      );
-                      message('已复制最近一次批量注册结果（含初始密码）到剪贴板');
-                    },
+                      GlassButton(
+                        compact: true,
+                        icon: Icons.copy_all_rounded,
+                        text: '复制脱敏报告',
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            ClipboardData(
+                              text: _formatUserImportReportCsv(
+                                lastUserImportRows,
+                              ),
+                            ),
+                          );
+                          message('已复制脱敏批量注册结果到剪贴板');
+                        },
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -1863,7 +1911,7 @@ extension WorkbenchAndTimetable on _Campus {
                   padding: const EdgeInsets.symmetric(vertical: 2),
                   child: Text(
                     r['ok'] == true
-                        ? '✓ 第${r['row']}行 ${r['name']}（${r['realName']} · ${r['role']}）成功 · 初始密码：${r['initialPassword']}'
+                        ? '✓ 第${r['row']}行 ${r['name']}（${r['realName']} · ${r['role']}）成功 · ${r['initialPassword']}'
                         : '✗ 第${r['row']}行 ${r['name']} 失败：${r['error']}',
                     style: TextStyle(
                       fontSize: 12.5,
@@ -1973,7 +2021,7 @@ extension WorkbenchAndTimetable on _Campus {
 
   Future<void> openBatchUserImportModal() async {
     const templateCsv =
-        '# 账号,姓名,角色(student/teacher),学号或工号,班级编号或名称(教师留空),手机号,初始密码(留空自动生成随机密码)\n'
+        '# 账号,姓名,角色(仅支持 student/teacher),学号或工号,班级编号或名称(教师留空),手机号,初始密码(留空自动生成12位高熵随机密码)\n'
         'stu230102,李雷,student,2023002,计算机2301班,13900139002,\n'
         'stu230103,韩梅梅,student,2023003,cs2301,13900139003,\n'
         'tea_phys01,钱教授,teacher,T099,,13800138099,';
@@ -1982,6 +2030,7 @@ extension WorkbenchAndTimetable on _Campus {
     final ctrl = TextEditingController();
     List<RowData> reportRows = const [];
     String summary = '';
+    String exportToken = '';
     bool busy = false;
     bool reportExported = false;
 
@@ -1989,12 +2038,8 @@ extension WorkbenchAndTimetable on _Campus {
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (c, setModalState) {
-          final hasUnexportedPasswords = !reportExported &&
-              reportRows.any(
-                (r) =>
-                    r['ok'] == true &&
-                    safeStr(r['initialPassword']).isNotEmpty,
-              );
+          final hasUnexportedPasswords =
+              !reportExported && exportToken.isNotEmpty;
 
           Future<void> requestClose() async {
             if (busy) {
@@ -2004,7 +2049,8 @@ extension WorkbenchAndTimetable on _Campus {
             if (hasUnexportedPasswords) {
               final ok = await confirmAction(
                 title: '确认关闭导入窗口？',
-                body: '本次注册生成的初始密码尚未复制导出。关闭后仍可在管理工作台点击「查看上次导入报告」找回，确定现在关闭吗？',
+                body:
+                    '本次注册生成的初始密码尚未通过一次性 CSV 导出（10 分钟内有效且仅可导出一次）。关闭后仍可在管理工作台点击「查看上次导入报告」获取，确定现在关闭吗？',
                 confirmText: '仍要关闭',
               );
               if (!ok || !c.mounted) return;
@@ -2027,7 +2073,7 @@ extension WorkbenchAndTimetable on _Campus {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   label(
-                    '格式说明：每行一条记录，字段用英文逗号分隔；班级支持填「班级编号（cs2301）」或「班级全称（计算机2301班）」。默认输入为空，请粘贴真实名单后执行。',
+                    '格式说明：每行一条记录，字段用英文逗号分隔；仅支持批量注册 student/teacher（管理员账号须单独创建）。初始密码不随 JSON 返回，请在完成后点击「获取一次性初始密码 CSV」。',
                     size: 13,
                     color: pal.muted,
                   ),
@@ -2060,11 +2106,13 @@ extension WorkbenchAndTimetable on _Campus {
                                 setModalState(() {
                                   summary = '';
                                   reportRows = const [];
+                                  exportToken = '';
                                   reportExported = false;
                                 });
                               },
                       ),
-                      if (lastUserImportSummary.isNotEmpty && reportRows.isEmpty)
+                      if (lastUserImportSummary.isNotEmpty &&
+                          reportRows.isEmpty)
                         GlassButton(
                           compact: true,
                           icon: Icons.history_rounded,
@@ -2075,7 +2123,9 @@ extension WorkbenchAndTimetable on _Campus {
                                   setModalState(() {
                                     summary = lastUserImportSummary;
                                     reportRows = lastUserImportRows;
-                                    reportExported = true;
+                                    exportToken = lastUserImportExportToken;
+                                    reportExported =
+                                        lastUserImportCsvCache.isNotEmpty;
                                   });
                                 },
                         ),
@@ -2086,7 +2136,10 @@ extension WorkbenchAndTimetable on _Campus {
                     controller: ctrl,
                     enabled: !busy,
                     maxLines: 8,
-                    style: const TextStyle(fontSize: 13.5, fontFamily: 'monospace'),
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontFamily: 'monospace',
+                    ),
                     decoration: const InputDecoration(
                       labelText: '粘贴或编辑 CSV 批量用户清单（默认为空）',
                       hintText: templateCsv,
@@ -2105,32 +2158,59 @@ extension WorkbenchAndTimetable on _Campus {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            alignment: WrapAlignment.spaceBetween,
                             children: [
-                              Expanded(
-                                child: label(
-                                  summary,
-                                  size: 13.5,
-                                  weight: FontWeight.w700,
-                                ),
+                              label(
+                                summary,
+                                size: 13.5,
+                                weight: FontWeight.w700,
                               ),
-                              if (reportRows.isNotEmpty)
-                                GlassButton(
-                                  compact: true,
-                                  icon: Icons.copy_all_rounded,
-                                  text: '复制/导出报告',
-                                  onPressed: () async {
-                                    await Clipboard.setData(
-                                      ClipboardData(
-                                        text: _formatUserImportReportCsv(
-                                          reportRows,
-                                        ),
-                                      ),
-                                    );
-                                    setModalState(() => reportExported = true);
-                                    message('已将完整导入报告（CSV）复制到剪贴板');
-                                  },
-                                ),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  if (exportToken.isNotEmpty ||
+                                      lastUserImportCsvCache.isNotEmpty)
+                                    GlassButton(
+                                      compact: true,
+                                      primary: true,
+                                      icon: Icons.key_rounded,
+                                      text: reportExported
+                                          ? '再次复制初始密码 CSV'
+                                          : '获取一次性初始密码 CSV（仅一次）',
+                                      onPressed: () async {
+                                        final ok =
+                                            await _fetchAndCopyOneTimePasswordCsv();
+                                        if (ok && c.mounted) {
+                                          setModalState(() {
+                                            reportExported = true;
+                                            exportToken = '';
+                                          });
+                                        }
+                                      },
+                                    ),
+                                  if (reportRows.isNotEmpty)
+                                    GlassButton(
+                                      compact: true,
+                                      icon: Icons.copy_all_rounded,
+                                      text: '复制脱敏报告',
+                                      onPressed: () async {
+                                        await Clipboard.setData(
+                                          ClipboardData(
+                                            text: _formatUserImportReportCsv(
+                                              reportRows,
+                                            ),
+                                          ),
+                                        );
+                                        message('已将脱敏导入报告（CSV）复制到剪贴板');
+                                      },
+                                    ),
+                                ],
+                              ),
                             ],
                           ),
                           const SizedBox(height: 6),
@@ -2139,7 +2219,7 @@ extension WorkbenchAndTimetable on _Campus {
                               padding: const EdgeInsets.symmetric(vertical: 2),
                               child: Text(
                                 r['ok'] == true
-                                    ? '✓ 第${r['row']}行 ${r['name']}（${r['realName']} · ${r['role']}）成功 · 初始密码：${r['initialPassword']}'
+                                    ? '✓ 第${r['row']}行 ${r['name']}（${r['realName']} · ${r['role']}）成功 · ${r['initialPassword']}'
                                     : '✗ 第${r['row']}行 ${r['name']} 失败：${r['error']}',
                                 style: TextStyle(
                                   fontSize: 12.5,
@@ -2183,17 +2263,22 @@ extension WorkbenchAndTimetable on _Campus {
                                 (e) => Map<String, dynamic>.from(e as Map),
                               ),
                             );
-                            final sumText =
-                                '批量注册完成：成功 ${res['succeeded'] ?? 0} 人，失败 ${res['failed'] ?? 0} 人（请及时复制/导出报告保存初始密码）';
+                            final tok = safeStr(res['exportToken']);
+                            final sumText = tok.isNotEmpty
+                                ? '批量注册完成：成功 ${res['succeeded'] ?? 0} 人，失败 ${res['failed'] ?? 0} 人（请点击「获取一次性初始密码 CSV」保存初始密码，10 分钟内有效）'
+                                : '批量注册完成：成功 ${res['succeeded'] ?? 0} 人，失败 ${res['failed'] ?? 0} 人';
                             updateView(() {
                               lastUserImportSummary = sumText;
                               lastUserImportRows = rowsList;
+                              lastUserImportExportToken = tok;
+                              lastUserImportCsvCache = '';
                             });
                             await refresh();
                             if (!c.mounted) return;
                             setModalState(() {
                               busy = false;
                               reportExported = false;
+                              exportToken = tok;
                               summary = sumText;
                               reportRows = rowsList;
                             });

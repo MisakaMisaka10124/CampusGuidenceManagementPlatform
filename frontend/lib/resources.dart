@@ -47,11 +47,13 @@ extension Resources on _Campus {
     final key = GlobalKey<FormState>();
     return showGlassModal<Map<String, String>>(
       barrierDismissible: dismissible,
-      builder: (c) => StatefulBuilder(
-        builder: (c, setModalState) => GlassDialog(
-          title: title,
-          dismissible: dismissible,
-          content: Form(
+      builder: (c) => PopScope(
+        canPop: dismissible,
+        child: StatefulBuilder(
+          builder: (c, setModalState) => GlassDialog(
+            title: title,
+            dismissible: dismissible,
+            content: Form(
             key: key,
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -154,6 +156,7 @@ extension Resources on _Campus {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -259,7 +262,12 @@ extension Resources on _Campus {
       ],
       action: '创建账号',
     );
-    if (f != null && await submit('admin/user', f)) {
+    if (f == null) return;
+    if (f['role'] == 'student' && safeStr(f['classId']).trim().isEmpty) {
+      message('学生账号必须选择有效的所属班级');
+      return;
+    }
+    if (await submit('admin/user', f)) {
       message('账号已创建（首次登录将要求修改初始密码）');
     }
   }
@@ -319,13 +327,19 @@ extension Resources on _Campus {
     if (chosen == null) return;
     final targetName = safeStr(chosen['name']);
     final isSelf = targetName.toLowerCase() == safeStr(data?['user']).toLowerCase();
+    final classOpts = {
+      '': '不分配（教师/管理员）',
+      for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
+    };
+    final currentClassId = safeStr(chosen['classId']);
     final f = await form('管理用户 · $targetName', [
       _Field(
         'action',
         '执行操作',
         initial: 'role',
         options: {
-          'role': '调整角色或启停状态',
+          'role': '调整角色、班级归属或启停状态',
+          'reset_password': '重置登录密码（生成一次性强随机临时密码）',
           if (!isSelf) 'delete': '永久删除该账号（自动校验无关联课程/预约）',
         },
       ),
@@ -340,8 +354,85 @@ extension Resources on _Campus {
           'disabled': '停用账号（立即吊销会话）',
         },
       ),
+      _Field(
+        'classId',
+        '学生所属班级（目标角色为学生时必填）',
+        initial: classOpts.containsKey(currentClassId) ? currentClassId : '',
+        options: classOpts,
+        optional: true,
+      ),
     ]);
     if (f == null) return;
+    if (f['action'] == 'reset_password') {
+      final ok = await confirmAction(
+        title: '确认重置用户密码',
+        body:
+            '确定要为账号「$targetName（${safeStr(chosen['realName'])}）」生成新的随机临时密码吗？旧会话将立即吊销，且该用户下次登录时必须修改密码。',
+        confirmText: '确认重置',
+      );
+      if (!ok) return;
+      try {
+        final res = await api.send('admin/user/reset-password', {
+          'name': targetName,
+        });
+        await refresh();
+        final tempPwd = safeStr(res['tempPassword']);
+        if (!mounted) return;
+        await showGlassModal<void>(
+          barrierDismissible: false,
+          builder: (dc) => GlassDialog(
+            title: '密码已重置 · $targetName',
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                label(
+                  '请立即复制并线下安全转交给该用户。该临时密码仅在此展示一次，用户下次登录时将被强制要求修改密码。',
+                  size: 13.5,
+                  color: pal.muted,
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: pal.inputFill,
+                    borderRadius: BorderRadius.circular(HigTokens.rControl),
+                    border: Border.all(color: pal.glassBorder),
+                  ),
+                  child: SelectableText(
+                    tempPwd,
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      fontFamily: 'monospace',
+                      color: pal.ink,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              GlassButton(
+                icon: Icons.copy_rounded,
+                text: '复制临时密码',
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: tempPwd));
+                  message('已复制临时密码到剪贴板');
+                },
+              ),
+              GlassButton(
+                primary: true,
+                text: '我已记录',
+                onPressed: () => Navigator.pop(dc),
+              ),
+            ],
+          ),
+        );
+      } catch (e) {
+        message(e.toString().replaceFirst('Exception: ', ''));
+      }
+      return;
+    }
     if (f['action'] == 'delete') {
       final ok = await confirmAction(
         title: '确认永久删除用户',
@@ -353,7 +444,17 @@ extension Resources on _Campus {
       }
       return;
     }
-    await submit('admin/role', {'name': targetName, 'role': f['role']});
+    if (f['role'] == 'student' && safeStr(f['classId']).trim().isEmpty) {
+      message('将账号设为学生时，必须指定有效的所属班级');
+      return;
+    }
+    if (await submit('admin/role', {
+      'name': targetName,
+      'role': f['role'],
+      'classId': f['classId'],
+    })) {
+      message('用户角色与状态已更新');
+    }
   }
 
   Future<void> manageClasses() async {
@@ -617,11 +718,11 @@ extension Resources on _Campus {
     final mine = rows('courses').where((c) {
       if (isTeacher) {
         final tid = safeStr(c['teacherId']);
-        return tid.isNotEmpty
-            ? tid.toLowerCase() == userAccount.toLowerCase()
-            : safeStr(c['teacher']) == realName;
+        return tid.isNotEmpty &&
+            tid.toLowerCase() == userAccount.toLowerCase();
       }
-      return safeStr(c['classId']).toLowerCase() == classId.toLowerCase();
+      return classId.isNotEmpty &&
+          safeStr(c['classId']).toLowerCase() == classId.toLowerCase();
     }).toList();
 
     final title = isTeacher
@@ -661,11 +762,13 @@ extension Resources on _Campus {
             Builder(
               builder: (_) {
                 final isPinned = safeInt(a['pinned']) == 1;
+                final authorId = safeStr(a['authorId']).toLowerCase();
                 final canEdit =
                     admin ||
                     (teacher &&
-                        safeStr(a['author']).toLowerCase() == me &&
-                        me.isNotEmpty);
+                        me.isNotEmpty &&
+                        authorId.isNotEmpty &&
+                        authorId == me);
                 return Container(
                   margin: const EdgeInsets.only(bottom: 10),
                   padding: const EdgeInsets.all(15),
@@ -1075,7 +1178,7 @@ extension Resources on _Campus {
     final f = await form(
       '预约 ${roomName(safeStr(r['id']))}（${day(date)} ${clock(start)}-${clock(end)}）',
       [
-        _Field('purpose', '预约用途', initial: initialPurpose, maxLength: 300),
+        _Field('purpose', '预约用途', initial: initialPurpose, maxLength: 260),
         const _Field(
           'repeatWeeks',
           '预约周期',
@@ -1957,6 +2060,7 @@ extension Resources on _Campus {
                 Builder(
                   builder: (_) {
                     final st = safeStr(b['status']);
+                    final seriesId = safeStr(b['seriesId']);
                     final isMine =
                         safeStr(b['owner']).toLowerCase() == myAccount;
                     final canCancel =
@@ -2029,7 +2133,7 @@ extension Resources on _Campus {
                                             }),
                                       ),
                                     ],
-                                    if (canCancel)
+                                    if (canCancel) ...[
                                       GlassButton(
                                         compact: true,
                                         text: '取消预约',
@@ -2042,12 +2146,34 @@ extension Resources on _Campus {
                                           )) {
                                             if (await submit('book/cancel', {
                                               'id': b['id'],
+                                              'cancelSeries': false,
                                             })) {
                                               message('预约已取消并释放空间');
                                             }
                                           }
                                         },
                                       ),
+                                      if (seriesId.isNotEmpty)
+                                        GlassButton(
+                                          compact: true,
+                                          text: '整组取消',
+                                          onPressed: () async {
+                                            if (await confirmAction(
+                                              title: '确认整组取消周期预约',
+                                              body:
+                                                  '确定要一并取消本周期组（${roomName(safeStr(b['room']))}）下所有未开始的待审核/已通过预约吗？取消后各周空闲时段将立即释放给候补队列。',
+                                              confirmText: '整组取消',
+                                            )) {
+                                              if (await submit('book/cancel', {
+                                                'id': b['id'],
+                                                'cancelSeries': true,
+                                              })) {
+                                                message('本组未开始的周期预约已全部取消');
+                                              }
+                                            }
+                                          },
+                                        ),
+                                    ],
                                     if (isMine) ...[
                                       GlassButton(
                                         compact: true,
