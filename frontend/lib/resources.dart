@@ -2862,6 +2862,20 @@ extension Resources on _Campus {
     }
   }
 
+  Future<void> _loadAndPreviewRepairPhoto(String repairId, String caption) async {
+    try {
+      final res = await api.getJson(ApiPaths.repairPhoto, {'id': repairId});
+      final dataUrl = safeStr(res['photoData']);
+      if (_decodeDataUrlImage(dataUrl) == null) {
+        message('照片数据无法解析');
+        return;
+      }
+      await _previewRepairPhoto(dataUrl, caption);
+    } catch (e) {
+      message(e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
   Future<void> _previewRepairPhoto(String dataUrl, String caption) async {
     final bytes = _decodeDataUrlImage(dataUrl);
     if (bytes == null) return;
@@ -3280,7 +3294,7 @@ extension Resources on _Campus {
                 final exp = formatTimestamp(r['expectedEnd']);
                 final cat = safeStr(r['category'], '其他');
                 final urg = safeStr(r['urgency'], '一般');
-                final photo = safeStr(r['photoData']);
+                final hasPhoto = r['hasPhoto'] == true;
                 final rating = safeInt(r['rating']);
                 final feedback = safeStr(r['feedback']);
                 final owner = safeStr(r['owner']);
@@ -3288,8 +3302,6 @@ extension Resources on _Campus {
                     st == '已完成' &&
                     rating == 0 &&
                     (admin || (me.isNotEmpty && owner.toLowerCase() == me));
-                final thumbBytes =
-                    photo.isNotEmpty ? _decodeDataUrlImage(photo) : null;
                 final locText = safeStr(r['room']).isEmpty
                     ? buildingName(safeStr(r['building']))
                     : roomName(safeStr(r['room']));
@@ -3390,23 +3402,15 @@ extension Resources on _Campus {
                                 weight: FontWeight.w600,
                               ),
                             ],
-                            if (thumbBytes != null) ...[
+                            if (hasPhoto) ...[
                               const SizedBox(height: 8),
-                              GestureDetector(
-                                onTap: () => _previewRepairPhoto(
-                                  photo,
+                              GlassButton(
+                                compact: true,
+                                icon: Icons.photo_outlined,
+                                text: '查看现场照片',
+                                onPressed: () => _loadAndPreviewRepairPhoto(
+                                  safeStr(r['id']),
                                   '$locText · ${safeStr(r['note'])}',
-                                ),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: SizedBox(
-                                    width: 96,
-                                    height: 64,
-                                    child: Image.memory(
-                                      thumbBytes,
-                                      fit: BoxFit.cover,
-                                    ),
-                                  ),
                                 ),
                               ),
                             ],

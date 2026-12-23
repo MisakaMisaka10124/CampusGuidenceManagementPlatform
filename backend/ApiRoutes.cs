@@ -110,6 +110,7 @@ static class ApiRoutes {
     public const string WaitlistCancel = Prefix + "/waitlist/cancel";
     public const string Repair = Prefix + "/repair";
     public const string RepairRate = Prefix + "/repair/rate";
+    public const string RepairPhoto = Prefix + "/repair/photo";
     public const string Announce = Prefix + "/announce";
     public const string AnnounceUpdate = Prefix + "/announce/update";
     public const string AnnounceDelete = Prefix + "/announce/delete";

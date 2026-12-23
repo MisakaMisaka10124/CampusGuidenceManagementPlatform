@@ -2585,11 +2585,15 @@ extension WorkbenchAndTimetable on _Campus {
     final field = StringBuffer();
     bool inQuotes = false;
     bool atFieldStart = true;
+    bool quoted = false;
+    if (raw.startsWith('\uFEFF')) raw = raw.substring(1);
 
     void pushField() {
-      row.add(field.toString().trim());
+      // 引号内的内容原样保留（如密码首尾空格），未加引号的字段才去掉首尾空白
+      row.add(quoted ? field.toString() : field.toString().trim());
       field.clear();
       atFieldStart = true;
+      quoted = false;
     }
 
     void pushRow() {
@@ -2617,6 +2621,7 @@ extension WorkbenchAndTimetable on _Campus {
       } else {
         if (ch == '"' && atFieldStart) {
           inQuotes = true;
+          quoted = true;
           atFieldStart = false;
         } else if (ch == ',') {
           pushField();
@@ -2955,7 +2960,9 @@ extension WorkbenchAndTimetable on _Campus {
                               payload = {'courses': parsedCourses};
                             }
                             final semDate = semStartCtrl.text.trim();
-                            if (semDate.isNotEmpty) {
+                            if (semDate.isNotEmpty &&
+                                semDate != day(semesterStartMonday) &&
+                                !payload.containsKey('semesterStartDate')) {
                               payload['semesterStartDate'] = semDate;
                             }
                           } catch (e) {
@@ -4927,7 +4934,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   : () async {
                                       final ok = await confirmAction(
                                         title: '确认执行数据库事务回滚',
-                                        body: '将从快照「${safeStr(snap['name'])}」恢复全库数据。系统在回滚前会自动创建一份 pre-restore 保护快照，确定继续吗？',
+                                        body: '将从快照「${safeStr(snap['name'])}」恢复全库数据。系统在回滚前会自动创建一份 pre-restore 保护快照；回滚后所有用户（包括您）的登录会话都会失效，需要重新登录。确定继续吗？',
                                         confirmText: '确认回滚',
                                       );
                                       if (!ok) return;
@@ -4936,9 +4943,9 @@ extension WorkbenchAndTimetable on _Campus {
                                         final res = await api.send(ApiPaths.adminBackupRestore, {
                                           'name': safeStr(snap['name']),
                                         });
+                                        if (c.mounted) Navigator.of(c).pop();
                                         await refresh();
-                                        message(safeStr(res['message'], '回滚已完成'));
-                                        await fetch(setModalState);
+                                        message('${safeStr(res['message'], '回滚已完成')}；全部会话已吊销，请重新登录');
                                       } catch (e) {
                                         message(e.toString().replaceFirst('Exception: ', ''));
                                       } finally {
@@ -5177,7 +5184,7 @@ extension WorkbenchAndTimetable on _Campus {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           label(
-                            '统一身份认证（${safeStr(ssoInfo!['provider'])}）：${ssoInfo!['configured'] == true ? '已接入' : '标准接口待配置'}',
+                            '统一身份认证（${safeStr(ssoInfo!['provider'])}）：${ssoInfo!['implemented'] == true ? '已接入' : ssoInfo!['configured'] == true ? '已登记，票据校验未实现' : '未实现（仅预留配置）'}',
                             size: 13,
                             weight: FontWeight.w700,
                           ),

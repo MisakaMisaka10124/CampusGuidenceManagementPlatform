@@ -119,6 +119,7 @@ class ApiPaths {
   static const String adminImport = 'admin/import';
   static const String adminBooking = 'admin/booking';
   static const String adminRepair = 'admin/repair';
+  static const String repairPhoto = 'repair/photo';
   static const String adminAnalytics = 'admin/analytics';
   static const String adminAnalyticsExport = 'admin/analytics/export';
   static const String adminAudit = 'admin/audit';
