@@ -134,6 +134,20 @@ sealed class SqliteDatabase : ICampusDatabase {
             }
 
             Execute("CREATE TABLE IF NOT EXISTS Announcements (Id TEXT PRIMARY KEY, Title TEXT NOT NULL, Body TEXT NOT NULL, Author TEXT NOT NULL, Created TEXT NOT NULL)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS Notifications (
+                    Id TEXT PRIMARY KEY,
+                    Recipient TEXT NOT NULL,
+                    Kind TEXT NOT NULL,
+                    Title TEXT NOT NULL,
+                    Body TEXT NOT NULL,
+                    TargetPage TEXT NOT NULL DEFAULT '',
+                    TargetId TEXT NOT NULL DEFAULT '',
+                    IsRead INTEGER NOT NULL DEFAULT 0,
+                    Created TEXT NOT NULL
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_Notifications_Recipient ON Notifications(Recipient, IsRead)");
             Execute("CREATE TABLE IF NOT EXISTS Meta (Key TEXT PRIMARY KEY, Value TEXT NOT NULL)");
             Execute("CREATE INDEX IF NOT EXISTS BookingSlots ON Bookings(Room, Date, Start, End)");
             Execute("CREATE INDEX IF NOT EXISTS CourseSlots ON Courses(Room, Day, Start, End)");

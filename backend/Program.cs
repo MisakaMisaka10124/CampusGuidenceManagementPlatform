@@ -222,6 +222,7 @@ app.MapPost("/api/register", async (RegisterInput f, HttpContext c) => {
         Store.Check(!s.Users.Any(u => string.Equals(u.Code, code, StringComparison.OrdinalIgnoreCase)), "该登录账号或学号已被注册");
         Store.Check(s.Classes.Any(cl => cl.Id == created.ClassId), "请选择有效的所属班级");
         s.Users.Add(created);
+        s.TryNotifyUser(created.Name, "system", "欢迎加入校园图景", $"您的学生账号已开通并关联班级 {s.ClassLabel(created.ClassId)}，课表与预约状态变化将实时推送至右上角通知中心。", "timetable", created.ClassId);
         registered = created;
     });
 
@@ -349,6 +350,14 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
             Status = s.EffectiveBookingStatus(b, now)
         }).ToArray();
 
+    var userNotifications = u != null
+        ? s.Notifications
+            .Where(n => string.Equals(n.Recipient, u.Name, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(n => n.Created)
+            .ToArray()
+        : [];
+    var unreadCount = userNotifications.Count(n => n.IsRead == 0);
+
     return new {
         version = s.Version,
         updatedAt = s.UpdatedAt,
@@ -366,6 +375,8 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
         code = u?.Code ?? "",
         classId = u?.ClassId ?? "",
         phone = u?.Phone ?? "",
+        notifications = userNotifications,
+        unreadNotifications = unreadCount,
         s.Buildings,
         s.Rooms,
         courses,
@@ -402,7 +413,9 @@ app.MapPost("/api/book", (BookingInput f, HttpContext c) => db.Change(s => {
         Store.Check(pendingCount < 3, "您当前已有 3 条待审核预约，请等待审核后再提交新申请");
     }
     Store.Check(!s.Conflict(f.Room, f.Date, f.Start, f.End, now), "该时段已被课程、预约或维护工单占用");
-    s.Bookings.Add(new(Guid.NewGuid(), f.Room, f.Date, f.Start, f.End, f.Purpose.Trim(), owner, "待审核", now));
+    var bookingId = Guid.NewGuid();
+    s.Bookings.Add(new(bookingId, f.Room, f.Date, f.Start, f.End, f.Purpose.Trim(), owner, "待审核", now));
+    s.TryNotifyRole("admin", "booking", "新教室预约待审核", $"{owner} 申请预约 {s.RoomLabel(f.Room)}（{f.Date:yyyy-MM-dd} {State.FormatClock(f.Start)}-{State.FormatClock(f.End)}）：{f.Purpose.Trim()}", "bookings", bookingId.ToString(), excludeUser: owner);
 })).RequireAuthorization();
 
 app.MapPost("/api/repair", (RepairInput f, HttpContext c) => db.Change(s => {
@@ -412,14 +425,37 @@ app.MapPost("/api/repair", (RepairInput f, HttpContext c) => db.Change(s => {
         s.Buildings.Any(b => b.Id == f.Building)
         && (room == "" || s.Rooms.Any(r => r.Id == room && r.Building == f.Building)),
         "报修位置无效");
-    s.Repairs.Add(new(Guid.NewGuid(), f.Building, room, f.Note.Trim(), c.User.Identity!.Name!, CampusClock.Now, "待处理", ""));
+    var owner = c.User.Identity!.Name!;
+    var repairId = Guid.NewGuid();
+    s.Repairs.Add(new(repairId, f.Building, room, f.Note.Trim(), owner, CampusClock.Now, "待处理", ""));
+    var loc = room == "" ? s.BuildingLabel(f.Building) : s.RoomLabel(room);
+    s.TryNotifyRole("admin", "repair", "新设施报修工单", $"{owner} 提交报修（{loc}）：{f.Note.Trim()}", "repairs", repairId.ToString(), excludeUser: owner);
 })).RequireAuthorization();
 
 app.MapPost("/api/announce", (AnnounceInput f, HttpContext c) => db.Change(s => {
     Store.Text(f.Title, max: 300, label: "公告标题");
     Store.Text(f.Body, max: 2000, label: "公告正文");
-    s.Announcements.Add(new(Guid.NewGuid(), f.Title.Trim(), f.Body.Trim(), c.User.Identity!.Name!, CampusClock.Now));
+    var author = c.User.Identity!.Name!;
+    var annId = Guid.NewGuid();
+    s.Announcements.Add(new(annId, f.Title.Trim(), f.Body.Trim(), author, CampusClock.Now));
+    s.TryNotifyAllUsers("announce", $"校园公告：{f.Title.Trim()}", f.Body.Trim().Length > 120 ? f.Body.Trim()[..120] + "…" : f.Body.Trim(), "announcements", annId.ToString(), excludeUser: author);
 })).RequireAuthorization(p => p.RequireRole("admin", "teacher"));
+
+app.MapPost("/api/notification/read", (NotificationReadInput f, HttpContext c) => db.Change(s => {
+    var user = c.User.Identity?.Name ?? "";
+    if (f.All == true) {
+        for (int i = 0; i < s.Notifications.Count; i++) {
+            if (string.Equals(s.Notifications[i].Recipient, user, StringComparison.OrdinalIgnoreCase) && s.Notifications[i].IsRead == 0) {
+                s.Notifications[i] = s.Notifications[i] with { IsRead = 1 };
+            }
+        }
+    } else if (f.Id != null) {
+        var idx = s.Notifications.FindIndex(n => n.Id == f.Id.Value && string.Equals(n.Recipient, user, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0 && s.Notifications[idx].IsRead == 0) {
+            s.Notifications[idx] = s.Notifications[idx] with { IsRead = 1 };
+        }
+    }
+}, bumpVersion: false)).RequireAuthorization();
 
 var management = app.MapGroup("/api/admin").RequireAuthorization(p => p.RequireRole("admin"));
 
@@ -443,6 +479,7 @@ management.MapPost("/user", (AdminCreateUserInput f) => {
         Store.Check(!s.Users.Any(u => string.Equals(u.Code, code, StringComparison.OrdinalIgnoreCase)), "学号或工号已存在");
         Store.Check(role != "student" || s.Classes.Any(cl => cl.Id == cid), "学生所属班级不存在");
         s.Users.Add(account);
+        s.TryNotifyUser(account.Name, "system", "校园账户已开通", $"管理员已为您创建账户（身份：{role}），首次登录请及时修改初始密码。", "timetable", account.Name);
     });
 });
 
@@ -470,6 +507,7 @@ management.MapPost("/booking", (Decision d) => db.Change(s => {
         Store.Check(!s.Conflict(b.Room, b.Date, b.Start, b.End, now, b.Id), "时段存在冲突，无法通过");
     }
     s.Bookings[i] = b with { Status = d.Status };
+    s.TryNotifyUser(b.Owner, "booking", $"预约审核结果：{d.Status}", $"您预约的 {s.RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {State.FormatClock(b.Start)}-{State.FormatClock(b.End)}）已由管理员审核为「{d.Status}」。", "bookings", b.Id.ToString());
 }));
 
 management.MapPost("/repair", (RepairDecision d) => db.Change(s => {
@@ -478,15 +516,21 @@ management.MapPost("/repair", (RepairDecision d) => db.Change(s => {
         i >= 0 && ((s.Repairs[i].Status == "待处理" && d.Status == "处理中") || (s.Repairs[i].Status == "处理中" && d.Status == "已完成")),
         "工单状态已变化");
     string expectedEnd = "";
+    DateTimeOffset parsedExp = default;
     if (d.Status == "处理中") {
         if (!string.IsNullOrWhiteSpace(d.ExpectedEnd)) {
-            Store.Check(CampusClock.TryParseExpectedEnd(d.ExpectedEnd, out var parsed) && parsed > CampusClock.Now, "预计恢复时间须晚于当前时间");
-            expectedEnd = parsed.ToString("O", CultureInfo.InvariantCulture);
+            Store.Check(CampusClock.TryParseExpectedEnd(d.ExpectedEnd, out parsedExp) && parsedExp > CampusClock.Now, "预计恢复时间须晚于当前时间");
+            expectedEnd = parsedExp.ToString("O", CultureInfo.InvariantCulture);
         } else {
-            expectedEnd = CampusClock.Now.AddHours(4).ToString("O", CultureInfo.InvariantCulture);
+            parsedExp = CampusClock.Now.AddHours(4);
+            expectedEnd = parsedExp.ToString("O", CultureInfo.InvariantCulture);
         }
     }
-    s.Repairs[i] = s.Repairs[i] with { Status = d.Status, ExpectedEnd = expectedEnd };
+    var cur = s.Repairs[i];
+    s.Repairs[i] = cur with { Status = d.Status, ExpectedEnd = expectedEnd };
+    var loc = string.IsNullOrEmpty(cur.Room) ? s.BuildingLabel(cur.Building) : s.RoomLabel(cur.Room);
+    var extra = d.Status == "处理中" ? $"（预计恢复时间：{parsedExp:yyyy-MM-dd HH:mm}）" : "，空间已恢复开放";
+    s.TryNotifyUser(cur.Owner, "repair", $"报修工单状态更新：{d.Status}", $"您报修的「{loc} · {cur.Note}」当前进度为「{d.Status}」{extra}。", "repairs", cur.Id.ToString());
 }));
 
 management.MapPost("/building", (Building b) => db.Change(s => {
@@ -634,6 +678,8 @@ record RegisterInput(string Name, string Password, string? Role, string RealName
 record ProfileInput(string? RealName, string? Phone);
 record PasswordChange(string? OldPassword, string? NewPassword);
 record AnnounceInput(string Title, string Body);
+record NotificationItem(Guid Id, string Recipient, string Kind, string Title, string Body, string TargetPage, string TargetId, int IsRead, DateTimeOffset Created);
+record NotificationReadInput(Guid? Id = null, bool? All = null);
 record MetaItem(string Key, string Value);
 
 record Account(string Name, string Role, string RealName, string Code, string ClassId, string Phone, string Salt, string Hash, int SessionVersion, int MustChangePassword) {
@@ -777,7 +823,66 @@ class State {
     public List<Repair> Repairs { get; set; } = [];
     public List<SchoolClass> Classes { get; set; } = [];
     public List<Announcement> Announcements { get; set; } = [];
+    public List<NotificationItem> Notifications { get; set; } = [];
     public List<MetaItem> Meta { get; set; } = [];
+
+    public static string FormatClock(int m) => $"{(m / 60):D2}:{(m % 60):D2}";
+    public static string WeekdayLabel(int d) => d is >= 1 and <= 7 ? $"星期{"一二三四五六日"[d - 1]}" : $"周{d}";
+
+    public string BuildingLabel(string id) => Buildings.FirstOrDefault(b => b.Id == id)?.Name ?? id;
+    public string ClassLabel(string id) => Classes.FirstOrDefault(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase))?.Name ?? id;
+    public string RoomLabel(string id) {
+        var r = Rooms.FirstOrDefault(x => x.Id == id);
+        return r == null ? id : $"{BuildingLabel(r.Building)} · {r.Name}";
+    }
+
+    public void TryNotifyUser(string recipient, string kind, string title, string body, string targetPage, string targetId = "") {
+        try {
+            if (string.IsNullOrWhiteSpace(recipient)) return;
+            var user = FindUser(recipient);
+            if (user == null || user.Role == "disabled") return;
+            Notifications.Add(new(
+                Guid.NewGuid(),
+                user.Name,
+                kind,
+                title.Length > 280 ? title[..280] : title,
+                body.Length > 900 ? body[..900] : body,
+                targetPage,
+                targetId,
+                0,
+                CampusClock.Now));
+            var mine = Notifications
+                .Select((n, idx) => (n, idx))
+                .Where(x => string.Equals(x.n.Recipient, user.Name, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(x => x.n.Created)
+                .ToList();
+            if (mine.Count > 100) {
+                var removeIds = mine.Skip(100).Select(x => x.n.Id).ToHashSet();
+                Notifications.RemoveAll(n => removeIds.Contains(n.Id));
+            }
+        } catch (Exception ex) {
+            Console.Error.WriteLine($"[通知异常] 生成通知失败 ({recipient}): {ex.Message}");
+        }
+    }
+
+    public void TryNotifyRole(string role, string kind, string title, string body, string targetPage, string targetId = "", string? excludeUser = null) {
+        foreach (var u in Users.Where(u => u.Role == role && !string.Equals(u.Name, excludeUser, StringComparison.OrdinalIgnoreCase)).ToList()) {
+            TryNotifyUser(u.Name, kind, title, body, targetPage, targetId);
+        }
+    }
+
+    public void TryNotifyClass(string classId, string kind, string title, string body, string targetPage, string targetId = "") {
+        if (string.IsNullOrWhiteSpace(classId)) return;
+        foreach (var u in Users.Where(u => u.Role == "student" && string.Equals(u.ClassId, classId, StringComparison.OrdinalIgnoreCase)).ToList()) {
+            TryNotifyUser(u.Name, kind, title, body, targetPage, targetId);
+        }
+    }
+
+    public void TryNotifyAllUsers(string kind, string title, string body, string targetPage, string targetId = "", string? excludeUser = null) {
+        foreach (var u in Users.Where(u => u.Role != "disabled" && !string.Equals(u.Name, excludeUser, StringComparison.OrdinalIgnoreCase)).ToList()) {
+            TryNotifyUser(u.Name, kind, title, body, targetPage, targetId);
+        }
+    }
 
     public long Version =>
         long.TryParse(Meta.FirstOrDefault(m => m.Key == "version")?.Value, out var v) ? v : 1L;
@@ -959,10 +1064,25 @@ class State {
 
         if (id == "") {
             Courses.Add(normalized);
+            var desc = $"《{normalized.Name}》已排入 {WeekdayLabel(normalized.Day)} {FormatClock(normalized.Start)}-{FormatClock(normalized.End)} · {RoomLabel(normalized.Room)}（{cls.Name} · {teacherDisplay}）。";
+            TryNotifyUser(teacherId, "course", $"新增授课安排：{normalized.Name}", desc, "timetable", normalized.Id);
+            TryNotifyClass(classId, "course", $"课表新增课程：{normalized.Name}", desc, "timetable", normalized.Id);
         } else {
             var i = Courses.FindIndex(x => x.Id == id);
             Store.Check(i >= 0, $"课程不存在：{id}");
+            var prev = Courses[i];
             Courses[i] = normalized;
+            if (prev != normalized) {
+                var desc = $"《{normalized.Name}》调整为 {WeekdayLabel(normalized.Day)} {FormatClock(normalized.Start)}-{FormatClock(normalized.End)} · {RoomLabel(normalized.Room)}（{cls.Name} · {teacherDisplay}）。";
+                TryNotifyUser(teacherId, "course", $"授课调课通知：{normalized.Name}", desc, "timetable", normalized.Id);
+                if (!string.Equals(prev.TeacherId, teacherId, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(prev.TeacherId)) {
+                    TryNotifyUser(prev.TeacherId, "course", $"授课调整通知：{prev.Name}", $"原由您授课的《{prev.Name}》已重新调配任课教师或班次。", "timetable", normalized.Id);
+                }
+                TryNotifyClass(classId, "course", $"班级调课通知：{normalized.Name}", desc, "timetable", normalized.Id);
+                if (!string.Equals(prev.ClassId, classId, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(prev.ClassId)) {
+                    TryNotifyClass(prev.ClassId, "course", $"班级课表变更：{prev.Name}", $"原安排在本班的《{prev.Name}》已调整至其他班次。", "timetable", normalized.Id);
+                }
+            }
         }
     }
 }
@@ -1139,6 +1259,9 @@ class Store : IDisposable {
             }
         }
 
+        foreach (var acc in new[] { "admin", "teacher01", "student01" }) {
+            state.TryNotifyUser(acc, "announce", "欢迎使用校园图景数字孪生平台", "右上角通知中心已就绪：预约审核结果、调课变动、报修进度与重要校园公告将实时推送至此。", "announcements");
+        }
         state.TouchVersion(1);
     }
 
@@ -1245,6 +1368,13 @@ class Store : IDisposable {
             }
         }
 
+        if (state.Notifications.Count == 0) {
+            foreach (var acc in new[] { "admin", "teacher01", "student01" }) {
+                state.TryNotifyUser(acc, "announce", "站内通知中心已开启", "预约审核、调课通知、报修进度与新校园公告现已统一接入右上角磨砂通知弹窗。", "announcements");
+            }
+            changed = true;
+        }
+
         if (state.Meta.Count == 0) {
             state.TouchVersion(1);
             changed = true;
@@ -1262,6 +1392,7 @@ class Store : IDisposable {
         Repairs = db.Rows<Repair>("Repairs"),
         Classes = db.Rows<SchoolClass>("Classes"),
         Announcements = db.Rows<Announcement>("Announcements"),
+        Notifications = db.Rows<NotificationItem>("Notifications"),
         Meta = db.Rows<MetaItem>("Meta")
     };
 
@@ -1274,6 +1405,7 @@ class Store : IDisposable {
         Repairs = [.. old.Repairs],
         Classes = [.. old.Classes],
         Announcements = [.. old.Announcements],
+        Notifications = [.. old.Notifications],
         Meta = [.. old.Meta]
     };
 
@@ -1286,6 +1418,7 @@ class Store : IDisposable {
         db.Sync("Repairs", old.Repairs, current.Repairs);
         db.Sync("Classes", old.Classes, current.Classes);
         db.Sync("Announcements", old.Announcements, current.Announcements);
+        db.Sync("Notifications", old.Notifications, current.Notifications);
         db.Sync("Meta", old.Meta, current.Meta);
     }
 

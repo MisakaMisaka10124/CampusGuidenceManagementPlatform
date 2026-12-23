@@ -5,7 +5,7 @@ import 'dart:ui_web' as ui;
 import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
 
-const String kSceneAssetVersion = 'v=9';
+const String kSceneAssetVersion = 'v=10';
 
 class CampusScene extends StatefulWidget {
   final Map<String, dynamic> config;

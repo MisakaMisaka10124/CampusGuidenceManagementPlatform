@@ -131,7 +131,7 @@ extension Resources on _Campus {
                                       fieldState.errorText!,
                                       style: TextStyle(
                                         color: pal.busyColor,
-                                        fontSize: 12.5,
+                                        fontSize: HigTokens.footnote,
                                       ),
                                     ),
                                   ),
@@ -372,7 +372,6 @@ extension Resources on _Campus {
     }
     final k = classes.firstWhere((x) => x['id'] == action, orElse: () => {});
     if (k.isEmpty) return;
-    // Lock class ID read-only when editing so existing student/course foreign links never split (S8)
     final f = await form('编辑班级', [
       _Field('id', '班级编号', initial: safeStr(k['id']), readOnly: true),
       _Field('name', '班级名称', initial: safeStr(k['name']), maxLength: 128),
@@ -385,41 +384,182 @@ extension Resources on _Campus {
       ),
     ]);
     if (f != null) {
-      await submit('admin/class', {...f, 'id': safeStr(k['id']), 'isEdit': true});
+      await submit('admin/class', {
+        ...f,
+        'id': safeStr(k['id']),
+        'isEdit': true,
+      });
     }
+  }
+
+  Widget _renderCourseList(List<RowData> items, {required bool showClass, required bool showTeacher}) {
+    if (items.isEmpty) {
+      return GlassEmptyState(
+        icon: Icons.event_busy_rounded,
+        title: '当前暂无课程安排',
+        subtitle: '您可以前往教室资源查看当前空闲自习教室并进行预约',
+        actionText: '查看全校空教室',
+        actionIcon: Icons.meeting_room_rounded,
+        onAction: () {
+          onlyFree = true;
+          go(3);
+        },
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (int d = 1; d <= 7; d++)
+          if (items.any((c) => safeInt(c['day']) == d)) ...[
+            const SizedBox(height: 8),
+            label(
+              '星期${'一二三四五六日'[d - 1]}',
+              weight: FontWeight.w700,
+              color: pal.accent,
+            ),
+            for (final c in (items.where((c) => safeInt(c['day']) == d).toList()
+              ..sort(
+                (a, b) => safeInt(a['start']).compareTo(safeInt(b['start'])),
+              )))
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: pal.accentSoft,
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(Icons.menu_book_rounded, size: 19, color: pal.accent),
+                ),
+                title: label(safeStr(c['name']), weight: FontWeight.w600),
+                subtitle: label(
+                  '${clock(safeInt(c['start']))} — ${clock(safeInt(c['end']))} · ${roomName(safeStr(c['room']))}'
+                  '${showClass ? ' · ${className(safeStr(c['classId']))}' : ''}'
+                  '${showTeacher ? ' · ${safeStr(c['teacher'])}' : ''}',
+                  size: 14,
+                  color: pal.muted,
+                  tabularFigures: true,
+                ),
+                trailing: Icon(Icons.chevron_right_rounded, color: pal.muted, size: 19),
+                onTap: () {
+                  final rm = rooms.firstWhere(
+                    (r) => r['id'] == c['room'],
+                    orElse: () => {},
+                  );
+                  if (rm.isNotEmpty) {
+                    choose(safeStr(rm['building']), locate: true);
+                    schedule(rm);
+                  }
+                },
+              ),
+          ],
+      ],
+    );
   }
 
   Widget timetablePage() {
     if (!signed) {
       return section(
         '我的课表',
-        Center(
-          child: GlassButton(
-            primary: true,
-            icon: Icons.login_rounded,
-            text: '登录查看个人课表',
-            onPressed: account,
-          ),
+        GlassEmptyState(
+          icon: Icons.calendar_month_rounded,
+          title: '登录查看个人专属课表',
+          subtitle: '学生登录后自动加载所属班级完整周课表，教师自动关联本人授课安排',
+          actionText: '登录 / 学生注册',
+          actionIcon: Icons.login_rounded,
+          onAction: account,
         ),
       );
     }
+
+    // Admin Full-School Timetable Switcher (by Class or by Teacher, click any course to jump to room editor!)
     if (currentRole == 'admin') {
+      final classMap = {
+        for (final c in classes) safeStr(c['id']): safeStr(c['name']),
+      };
+      final teacherMap = {
+        for (final t in rows('teachers'))
+          safeStr(t['id']): '${safeStr(t['name'])}（${safeStr(t['code'])}）',
+      };
+      if (adminSelectedClassId.isEmpty && classMap.isNotEmpty) {
+        adminSelectedClassId = classMap.keys.first;
+      }
+      if (adminSelectedTeacherId.isEmpty && teacherMap.isNotEmpty) {
+        adminSelectedTeacherId = teacherMap.keys.first;
+      }
+      final byClass = adminTimetableMode == 'class';
+      final filtered = rows('courses').where((c) {
+        if (byClass) {
+          return safeStr(c['classId']).toLowerCase() ==
+              adminSelectedClassId.toLowerCase();
+        }
+        return safeStr(c['teacherId']).toLowerCase() ==
+            adminSelectedTeacherId.toLowerCase();
+      }).toList();
+
       return section(
-        '全校课表维护',
-        Center(
-          child: label(
-            '管理员可在「教室管理」中点击任意教室维护课程安排（任课教师按账号 ID 精确关联）',
-            color: pal.muted,
-          ),
+        '全校课表总览（点击课程可直达教室编辑）',
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: GlassSegmentedControl<String>(
+                    value: adminTimetableMode,
+                    segments: const [
+                      ('class', '按班级查看', Icons.groups_rounded),
+                      ('teacher', '按教师查看', Icons.person_rounded),
+                    ],
+                    onChanged: (m) => updateView(() => adminTimetableMode = m),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (byClass && classMap.isNotEmpty)
+              GlassSelectField(
+                title: '选择班级',
+                value: adminSelectedClassId,
+                choices: classMap,
+                expanded: true,
+                showLabelCaption: true,
+                onChanged: (v) => updateView(() => adminSelectedClassId = v),
+              )
+            else if (!byClass && teacherMap.isNotEmpty)
+              GlassSelectField(
+                title: '选择任课教师',
+                value: adminSelectedTeacherId,
+                choices: teacherMap,
+                expanded: true,
+                showLabelCaption: true,
+                onChanged: (v) => updateView(() => adminSelectedTeacherId = v),
+              ),
+            const SizedBox(height: 8),
+            Divider(color: pal.line),
+            _renderCourseList(
+              filtered,
+              showClass: !byClass,
+              showTeacher: byClass,
+            ),
+          ],
+        ),
+        action: GlassButton(
+          compact: true,
+          icon: Icons.edit_calendar_rounded,
+          text: '按教室排课',
+          onPressed: () => go(3),
         ),
       );
     }
+
     final isTeacher = currentRole == 'teacher';
     final userAccount = safeStr(data?['user']);
     final realName = safeStr(data?['realName']);
     final classId = safeStr(data?['classId']);
 
-    // Match teacher timetable strictly by account ID (`teacherId`), eliminating same-name collisions & rename course loss (P1.1 / M5)
     final mine = rows('courses').where((c) {
       if (isTeacher) {
         final tid = safeStr(c['teacherId']);
@@ -431,48 +571,11 @@ extension Resources on _Campus {
     }).toList();
 
     final title = isTeacher
-        ? '授课安排 · ${realName.isNotEmpty ? realName : userAccount}（$userAccount）'
+        ? '授课安排 · ${realName.isNotEmpty ? realName : userAccount}'
         : '班级课表 · ${className(classId)}';
-    if (mine.isEmpty) {
-      return section(
-        title,
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 28),
-          child: Center(child: label('暂无课程安排', color: pal.muted)),
-        ),
-      );
-    }
     return section(
       title,
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (int d = 1; d <= 7; d++)
-            if (mine.any((c) => safeInt(c['day']) == d)) ...[
-              const SizedBox(height: 8),
-              label(
-                '星期${'一二三四五六日'[d - 1]}',
-                weight: FontWeight.w700,
-                color: pal.accent,
-              ),
-              for (final c in (mine.where((c) => safeInt(c['day']) == d).toList()
-                ..sort(
-                  (a, b) => safeInt(a['start']).compareTo(safeInt(b['start'])),
-                )))
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.book_outlined, color: pal.accent),
-                  title: label(safeStr(c['name']), weight: FontWeight.w600),
-                  subtitle: label(
-                    '${clock(safeInt(c['start']))} — ${clock(safeInt(c['end']))} · ${roomName(safeStr(c['room']))}'
-                    '${isTeacher ? ' · ${className(safeStr(c['classId']))}' : ' · ${safeStr(c['teacher'])}'}',
-                    size: 14.5,
-                    color: pal.muted,
-                  ),
-                ),
-            ],
-        ],
-      ),
+      _renderCourseList(mine, showClass: isTeacher, showTeacher: !isTeacher),
     );
   }
 
@@ -482,23 +585,36 @@ extension Resources on _Campus {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (rows('announcements').isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 28),
-            child: Center(child: label('暂无校园公告', color: pal.muted)),
+          GlassEmptyState(
+            icon: Icons.campaign_outlined,
+            title: '暂无校园公告',
+            subtitle: '教务通知、活动安排及场馆开放动态将在此发布',
+            actionText: (admin || teacher) ? '发布首条公告' : null,
+            actionIcon: Icons.add_rounded,
+            onAction: (admin || teacher) ? postAnnouncement : null,
           ),
         for (final a in rows('announcements'))
           Container(
             margin: const EdgeInsets.only(bottom: 10),
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.all(15),
             decoration: BoxDecoration(
               color: pal.inputFill,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(HigTokens.rCard),
               border: Border.all(color: pal.glassBorder),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.campaign_outlined, color: pal.accent, size: 22),
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: pal.accentSoft,
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(Icons.campaign_rounded, color: pal.accent, size: 20),
+                ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -506,7 +622,7 @@ extension Resources on _Campus {
                     children: [
                       label(
                         safeStr(a['title']),
-                        size: 16.5,
+                        size: HigTokens.headline,
                         weight: FontWeight.w700,
                       ),
                       const SizedBox(height: 6),
@@ -514,8 +630,9 @@ extension Resources on _Campus {
                       const SizedBox(height: 6),
                       label(
                         '${safeStr(a['author'])} · ${formatTimestamp(a['created'])}',
-                        size: 13.5,
+                        size: 13,
                         color: pal.muted,
+                        tabularFigures: true,
                       ),
                     ],
                   ),
@@ -541,7 +658,9 @@ extension Resources on _Campus {
       _Field('title', '公告标题', maxLength: 300),
       _Field('body', '公告正文', maxLength: 2000, maxLines: 6),
     ]);
-    if (f != null && await submit('announce', f)) message('公告已发布');
+    if (f != null && await submit('announce', f)) {
+      message('公告已发布并推送至全校通知中心');
+    }
   }
 
   Future<bool> signedIn() async => signed || await account();
@@ -640,7 +759,6 @@ extension Resources on _Campus {
       return;
     }
 
-    // Never silently mutate an existing course's unknown classId without user selection (F2 residual)
     final existingClassId = safeStr(course?['classId']);
     final initialClassId = course == null
         ? classOptions.keys.first
@@ -690,7 +808,7 @@ extension Resources on _Campus {
       ),
     ]);
     if (f != null) {
-      await submit('admin/course', {
+      if (await submit('admin/course', {
         'id': safeStr(course?['id']),
         'room': r['id'],
         'name': f['name'],
@@ -699,7 +817,9 @@ extension Resources on _Campus {
         'day': int.parse(f['day']!),
         'start': int.parse(f['start']!),
         'end': int.parse(f['end']!),
-      });
+      })) {
+        message('课程已保存，并已向关联师生发送课表更新通知');
+      }
     }
   }
 
@@ -733,7 +853,7 @@ extension Resources on _Campus {
           'end': end,
           ...f,
         })) {
-      message('预约申请已提交（24小时内有效，待管理员审核）');
+      message('预约申请已提交，审核结果将通过右上角通知中心推送');
     }
   }
 
@@ -784,19 +904,24 @@ extension Resources on _Campus {
               children: [
                 label(
                   '${safeInt(r['floor'])} 层 · ${safeInt(r['capacity'])} 座 · ${safeStr(r['kind'])} · ${safeStr(r['equipment'])}',
-                  size: 14,
+                  size: HigTokens.subhead,
                   color: pal.muted,
                 ),
                 const SizedBox(height: 8),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: label('查看未来一周安排', size: 15),
+                  title: label('查看未来一周安排', size: HigTokens.body),
                   value: week,
                   onChanged: (v) => change(() => week = v),
                 ),
                 for (final d in days) ...[
                   Divider(color: pal.line),
-                  label(day(d), weight: FontWeight.w700, color: pal.accent),
+                  label(
+                    day(d),
+                    weight: FontWeight.w700,
+                    color: pal.accent,
+                    tabularFigures: true,
+                  ),
                   for (final x in rows('courses').where(
                     (x) =>
                         x['room'] == r['id'] &&
@@ -809,8 +934,9 @@ extension Resources on _Campus {
                         '${clock(safeInt(x['start']))} — ${clock(safeInt(x['end']))}'
                         ' · ${className(safeStr(x['classId']))}'
                         '${safeStr(x['teacher']).isNotEmpty ? ' · ${safeStr(x['teacher'])}' : ''}',
-                        size: 14.5,
+                        size: 14,
                         color: pal.muted,
+                        tabularFigures: true,
                       ),
                       trailing: admin
                           ? IconButton(
@@ -833,12 +959,13 @@ extension Resources on _Campus {
                       padding: const EdgeInsets.symmetric(vertical: 4),
                       child: label(
                         '已预约（${safeStr(x['status'])}）· ${clock(safeInt(x['start']))} — ${clock(safeInt(x['end']))}',
-                        size: 14.5,
+                        size: 14,
                         color: pal.warnColor,
+                        tabularFigures: true,
                       ),
                     ),
                   if (status(r, d, start, end) == '维护中')
-                    label('当前时段维护中', size: 14.5, color: pal.warnColor),
+                    label('当前时段维护中', size: 14, color: pal.warnColor),
                   if (rows('courses')
                           .where(
                             (x) =>
@@ -852,11 +979,20 @@ extension Resources on _Campus {
                           )
                           .isEmpty &&
                       status(r, d, 0, 1440) == '空闲')
-                    label('全天空闲', size: 14.5, color: pal.freeColor),
+                    label('全天空闲', size: 14, color: pal.freeColor),
                 ],
               ],
             ),
             actions: [
+              GlassButton(
+                text: '场景定位',
+                icon: Icons.place_outlined,
+                onPressed: () {
+                  Navigator.pop(c);
+                  choose(safeStr(r['building']), locate: true);
+                  go(0);
+                },
+              ),
               if (admin) ...[
                 GlassButton(
                   text: '编辑教室',
@@ -890,7 +1026,6 @@ extension Resources on _Campus {
     );
   }
 
-  /// Viewport-virtualized CustomScrollView for 173+ classrooms (fixes M10 full-list eager build).
   Widget resourceScrollView(bool narrow) {
     final matches = rooms.where((r) {
       return (roomBuilding == '' || r['building'] == roomBuilding) &&
@@ -903,7 +1038,11 @@ extension Resources on _Campus {
 
     final padH = narrow ? 12.0 : 28.0;
     final today = campusToday;
-    final isToday = DateTime(date.year, date.month, date.day).isAtSameMomentAs(today);
+    final isToday = DateTime(
+      date.year,
+      date.month,
+      date.day,
+    ).isAtSameMomentAs(today);
     final minStartToday = isToday
         ? (((campusNow.hour * 60 + campusNow.minute) ~/ 30) * 30).clamp(0, 1410)
         : 0;
@@ -938,7 +1077,9 @@ extension Resources on _Campus {
                       drop(
                         '开始时间',
                         '$start',
-                        availableStartSlots.isEmpty ? slots : availableStartSlots,
+                        availableStartSlots.isEmpty
+                            ? slots
+                            : availableStartSlots,
                         (s) => updateView(() {
                           start = math.min(int.parse(s), 1410);
                           if (end <= start) end = start + 30;
@@ -967,7 +1108,7 @@ extension Resources on _Campus {
                   decoration: BoxDecoration(
                     color: pal.cardFill,
                     borderRadius: const BorderRadius.vertical(
-                      top: Radius.circular(22),
+                      top: Radius.circular(HigTokens.rPanel),
                     ),
                     border: Border(
                       top: BorderSide(color: pal.glassBorder),
@@ -984,7 +1125,7 @@ extension Resources on _Campus {
                           Expanded(
                             child: label(
                               '教室目录（${matches.length} 间）',
-                              size: 20,
+                              size: HigTokens.title2,
                               weight: FontWeight.w700,
                             ),
                           ),
@@ -1028,8 +1169,10 @@ extension Resources on _Campus {
                                     (roomBuilding == ''
                                         ? rooms.fold<int>(
                                             1,
-                                            (m, r) =>
-                                                math.max(m, safeInt(r['floor'])),
+                                            (m, r) => math.max(
+                                              m,
+                                              safeInt(r['floor']),
+                                            ),
                                           )
                                         : safeInt(
                                             building(roomBuilding)['floors'],
@@ -1067,7 +1210,7 @@ extension Resources on _Campus {
                             child: TextField(
                               decoration: const InputDecoration(
                                 hintText: '搜索教室编号',
-                                prefixIcon: Icon(Icons.search),
+                                prefixIcon: Icon(Icons.search_rounded),
                               ),
                               onChanged: (v) => updateView(() => roomQuery = v),
                             ),
@@ -1091,7 +1234,7 @@ extension Resources on _Campus {
                 decoration: BoxDecoration(
                   color: pal.cardFill,
                   borderRadius: const BorderRadius.vertical(
-                    bottom: Radius.circular(22),
+                    bottom: Radius.circular(HigTokens.rPanel),
                   ),
                   border: Border(
                     bottom: BorderSide(color: pal.glassBorder),
@@ -1099,8 +1242,21 @@ extension Resources on _Campus {
                     right: BorderSide(color: pal.glassBorder),
                   ),
                 ),
-                padding: const EdgeInsets.symmetric(vertical: 32),
-                child: Center(child: label('没有符合筛选条件的教室', color: pal.muted)),
+                child: GlassEmptyState(
+                  icon: Icons.meeting_room_outlined,
+                  title: '当前筛选条件下暂无匹配教室',
+                  subtitle: '可以放宽楼层、容量或设备要求，或切换至其他时段查询空教室',
+                  actionText: '重置筛选条件',
+                  actionIcon: Icons.filter_alt_off_rounded,
+                  onAction: () => updateView(() {
+                    roomBuilding = '';
+                    floor = 0;
+                    capacity = 0;
+                    roomDevice = '';
+                    roomQuery = '';
+                    onlyFree = false;
+                  }),
+                ),
               ),
             ),
           )
@@ -1119,7 +1275,7 @@ extension Resources on _Campus {
                     color: pal.cardFill,
                     borderRadius: isLast
                         ? const BorderRadius.vertical(
-                            bottom: Radius.circular(22),
+                            bottom: Radius.circular(HigTokens.rPanel),
                           )
                         : null,
                     border: Border(
@@ -1133,9 +1289,19 @@ extension Resources on _Campus {
                   padding: const EdgeInsets.symmetric(horizontal: 20),
                   child: ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: Icon(
-                      Icons.meeting_room_outlined,
-                      color: pal.accent,
+                    leading: Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        color: pal.accentSoft,
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        Icons.meeting_room_rounded,
+                        size: 19,
+                        color: pal.accent,
+                      ),
                     ),
                     title: label(
                       roomName(safeStr(r['id'])),
@@ -1143,7 +1309,7 @@ extension Resources on _Campus {
                     ),
                     subtitle: label(
                       '${safeInt(r['floor'])} 层 · ${safeInt(r['capacity'])} 座 · ${safeStr(r['kind'])} · ${safeStr(r['equipment'])}',
-                      size: 14.5,
+                      size: HigTokens.subhead,
                       color: pal.muted,
                     ),
                     trailing: Container(
@@ -1153,7 +1319,7 @@ extension Resources on _Campus {
                       ),
                       decoration: BoxDecoration(
                         color: stCol.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(HigTokens.rBadge),
                         border: Border.all(
                           color: stCol.withValues(alpha: 0.35),
                         ),
@@ -1161,7 +1327,7 @@ extension Resources on _Campus {
                       child: Text(
                         st,
                         style: TextStyle(
-                          fontSize: 14,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w700,
                           color: stCol,
                         ),
@@ -1182,8 +1348,9 @@ extension Resources on _Campus {
                 children: [
                   label(
                     '${day(date)} · ${clock(start)} — ${clock(end)} · 占用教室占比',
-                    size: 14.5,
+                    size: HigTokens.subhead,
                     color: pal.muted,
+                    tabularFigures: true,
                   ),
                   const SizedBox(height: 8),
                   for (final b in buildings.where(
@@ -1223,28 +1390,52 @@ extension Resources on _Campus {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (!signed)
-          Center(
-            child: GlassButton(
-              primary: true,
-              text: '登录查看预约',
-              onPressed: account,
-            ),
+          GlassEmptyState(
+            icon: Icons.event_available_rounded,
+            title: '登录后可申请与管理教室预约',
+            subtitle: '支持按容量、设备与空闲时段筛选全校 173 间空间，审核结果实时推送通知',
+            actionText: '登录 / 学生注册',
+            actionIcon: Icons.login_rounded,
+            onAction: account,
           )
         else if (rows('bookings').isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 28),
-            child: Center(child: label('暂无预约记录', color: pal.muted)),
+          GlassEmptyState(
+            icon: Icons.event_note_rounded,
+            title: admin ? '当前暂无待审核或历史预约' : '您还没有教室预约记录',
+            subtitle: admin
+                ? '师生提交的研讨室、多媒体教室借用申请将在此集中审核'
+                : '可筛选任意空闲教室发起自习、研讨或社团活动预约',
+            actionText: '查找空闲教室',
+            actionIcon: Icons.search_rounded,
+            onAction: () {
+              onlyFree = true;
+              go(3);
+            },
           ),
         for (final b in rows('bookings').reversed)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.event_available_outlined, color: pal.accent),
+            leading: Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: pal.accentSoft,
+                borderRadius: BorderRadius.circular(11),
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                Icons.event_available_rounded,
+                size: 19,
+                color: pal.accent,
+              ),
+            ),
             title: label(roomName(safeStr(b['room'])), weight: FontWeight.w600),
             subtitle: label(
               '${safeStr(b['date'])} · ${clock(safeInt(b['start']))} — ${clock(safeInt(b['end']))}\n'
               '${safeStr(b['owner'])} · ${safeStr(b['purpose'])} · ${safeStr(b['status'])}',
-              size: 14.5,
+              size: HigTokens.subhead,
               color: pal.muted,
+              tabularFigures: true,
             ),
             trailing: admin && b['status'] == '待审核'
                 ? Wrap(
@@ -1320,7 +1511,7 @@ extension Resources on _Campus {
       action: '提交工单',
     );
     if (f != null && await submit('repair', {...b, ...f})) {
-      message('报修工单已提交');
+      message('报修工单已提交，维修进度将推送至通知中心');
     }
   }
 
@@ -1361,17 +1552,22 @@ extension Resources on _Campus {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (!signed)
-          Center(
-            child: GlassButton(
-              primary: true,
-              text: '登录查看报修工单',
-              onPressed: account,
-            ),
+          GlassEmptyState(
+            icon: Icons.handyman_rounded,
+            title: '登录后可提交设施报修工单',
+            subtitle: '投影仪、白板、照明或公共区域故障报修后将联动更新三维建筑维护状态',
+            actionText: '立即登录',
+            actionIcon: Icons.login_rounded,
+            onAction: account,
           )
         else if (rows('repairs').isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 28),
-            child: Center(child: label('暂无报修工单', color: pal.muted)),
+          GlassEmptyState(
+            icon: Icons.verified_rounded,
+            title: '当前暂无报修工单',
+            subtitle: '校园各建筑与多媒体教室设施运行状态良好',
+            actionText: '新建设施报修',
+            actionIcon: Icons.add_rounded,
+            onAction: newRepair,
           ),
         for (final r in rows('repairs').reversed)
           Builder(
@@ -1380,14 +1576,28 @@ extension Resources on _Campus {
               final exp = formatTimestamp(r['expectedEnd']);
               return ListTile(
                 contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.build_outlined, color: pal.accent),
+                leading: Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: pal.accentSoft,
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    Icons.handyman_rounded,
+                    size: 19,
+                    color: pal.accent,
+                  ),
+                ),
                 title: label(safeStr(r['note']), weight: FontWeight.w600),
                 subtitle: label(
                   '${safeStr(r['room']).isEmpty ? buildingName(safeStr(r['building'])) : roomName(safeStr(r['room']))} · $st'
                   '${st == '处理中' && exp.isNotEmpty ? '（预计恢复：$exp）' : ''}\n'
                   '${formatTimestamp(r['created'])} · ${safeStr(r['owner'])}',
-                  size: 14.5,
+                  size: HigTokens.subhead,
                   color: pal.muted,
+                  tabularFigures: true,
                 ),
                 trailing: admin && st != '已完成'
                     ? GlassButton(
@@ -1564,68 +1774,25 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: p.inputFill,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: p.solidCardBorder),
-              ),
-              child: Row(
-                children: [
-                  for (final (regMode, title) in [(false, '登录'), (true, '学生注册')])
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: () {
-                          if (isRegister != regMode) {
-                            setState(() {
-                              isRegister = regMode;
-                              errorText = '';
-                            });
-                            // Captcha is strictly bound to purpose ('login' vs 'register'), so issue a fresh one!
-                            _loadCaptcha(clearError: true);
-                          }
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          padding: const EdgeInsets.symmetric(vertical: 9),
-                          decoration: BoxDecoration(
-                            color: isRegister == regMode
-                                ? p.solidCardBg
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(16),
-                            boxShadow: isRegister == regMode
-                                ? const [
-                                    BoxShadow(
-                                      color: Color(0x18000000),
-                                      blurRadius: 6,
-                                      offset: Offset(0, 2),
-                                    ),
-                                  ]
-                                : null,
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            title,
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: isRegister == regMode
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
-                              color: isRegister == regMode ? p.ink : p.muted,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
+            GlassSegmentedControl<bool>(
+              value: isRegister,
+              segments: const [
+                (false, '登录', Icons.login_rounded),
+                (true, '学生注册', Icons.person_add_alt_1_rounded),
+              ],
+              onChanged: (regMode) {
+                setState(() {
+                  isRegister = regMode;
+                  errorText = '';
+                });
+                _loadCaptcha(clearError: true);
+              },
             ),
             if (isRegister) ...[
               const SizedBox(height: 10),
               Text(
                 '注：自助注册仅面向在校学生；教师账号由系统管理员统一创建开通。',
-                style: TextStyle(fontSize: 13, color: p.muted),
+                style: TextStyle(fontSize: HigTokens.footnote, color: p.muted),
               ),
             ],
             const SizedBox(height: 12),
@@ -1635,9 +1802,8 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                 prefixIcon: Icon(Icons.person_outline_rounded),
               ),
               onChanged: (v) => name = v.trim(),
-              validator: (v) => (v == null ||
-                      v.trim().length < 2 ||
-                      v.trim().length > 32)
+              validator: (v) =>
+                  (v == null || v.trim().length < 2 || v.trim().length > 32)
                   ? '请输入 2 至 32 位账号'
                   : null,
             ),
@@ -1648,7 +1814,6 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                 labelText: '密码（8 至 128 位）',
                 prefixIcon: Icon(Icons.lock_outline_rounded),
               ),
-              // Never trim passwords so leading/trailing spaces aren't silently mutated (M12)
               onChanged: (v) => password = v,
               validator: (v) {
                 if (v == null || v.isEmpty) return '请输入密码';
@@ -1710,8 +1875,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                       counterText: '',
                       prefixIcon: Icon(Icons.verified_user_outlined),
                     ),
-                    validator: (v) =>
-                        (v == null || v.trim().length != 4)
+                    validator: (v) => (v == null || v.trim().length != 4)
                         ? '请输入 4 位验证码'
                         : null,
                   ),
@@ -1728,7 +1892,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                       decoration: BoxDecoration(
                         color: p.inputFill,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: p.solidCardBorder),
+                        border: Border.all(color: p.glassBorder),
                       ),
                       clipBehavior: Clip.antiAlias,
                       alignment: Alignment.center,
@@ -1764,7 +1928,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
               Text(
                 errorText,
                 style: TextStyle(
-                  fontSize: 14,
+                  fontSize: HigTokens.subhead,
                   fontWeight: FontWeight.w600,
                   color: p.busyColor,
                 ),

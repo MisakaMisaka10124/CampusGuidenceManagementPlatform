@@ -145,6 +145,20 @@ sealed class MySqlDatabase : ICampusDatabase {
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             Execute("""
+                CREATE TABLE IF NOT EXISTS Notifications (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    Recipient VARCHAR(64) NOT NULL,
+                    Kind VARCHAR(32) NOT NULL,
+                    Title VARCHAR(300) NOT NULL,
+                    Body VARCHAR(1000) NOT NULL,
+                    TargetPage VARCHAR(32) NOT NULL DEFAULT '',
+                    TargetId VARCHAR(64) NOT NULL DEFAULT '',
+                    IsRead INT NOT NULL DEFAULT 0,
+                    Created VARCHAR(64) NOT NULL,
+                    KEY IDX_Notifications_Recipient (Recipient, IsRead)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
                 CREATE TABLE IF NOT EXISTS Meta (
                     `Key` VARCHAR(64) PRIMARY KEY,
                     `Value` VARCHAR(300) NOT NULL
