@@ -65,14 +65,21 @@ static class NetworkConfig {
         if (addresses.Length == 0 || addresses.Any(IsPrivateAddress)) {
             throw new HttpRequestException($"拒绝连接内网或本机地址：{ctx.DnsEndPoint.Host}");
         }
-        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-        try {
-            await socket.ConnectAsync(new IPEndPoint(addresses[0], ctx.DnsEndPoint.Port), ct);
-            return new NetworkStream(socket, ownsSocket: true);
-        } catch {
-            socket.Dispose();
-            throw;
+        Exception? last = null;
+        foreach (var address in addresses) {
+            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try {
+                await socket.ConnectAsync(new IPEndPoint(address, ctx.DnsEndPoint.Port), ct);
+                return new NetworkStream(socket, ownsSocket: true);
+            } catch (Exception ex) when (ex is SocketException or IOException) {
+                socket.Dispose();
+                last = ex;
+            } catch {
+                socket.Dispose();
+                throw;
+            }
         }
+        throw new HttpRequestException($"无法连接 {ctx.DnsEndPoint.Host} 的任何公网地址", last);
     }
 
     public static string[] ResolveListenUrls(string? configuredUrls) {

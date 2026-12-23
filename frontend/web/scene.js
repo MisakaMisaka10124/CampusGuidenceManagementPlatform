@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id), canvas=$('gl')||document.querySelector('canvas'), fxCanvas=$('fx'), fxCtx=fxCanvas?fxCanvas.getContext('2d'):null, fallbackImg=$('fallback');
 const gl=canvas.getContext('webgl2',{antialias:true,alpha:false})||canvas.getContext('webgl2');
-const ASSET_VER='?v=14';
+const ASSET_VER='?v=15';
 const FOV_Y=48*Math.PI/180;
 const MIN_DIST=28, MAX_DIST=430;
 const MIN_PITCH=0.16, MAX_PITCH=1.10;
@@ -42,10 +42,10 @@ function getAtmosphere(){
  // Honor explicit dark mode as night fallback when dayPhase is 'noon' or 'auto'
  const effPhase=(dayPhase==='auto'||!dayPhase)?(dark?'night':'noon'):dayPhase;
  const presets={
-  dawn:{sunDir:[-0.84,0.36,-0.38],sunCol:[1.06,0.88,0.76],ambLow:[0.56,0.52,0.54],ambHigh:[0.82,0.74,0.78],skyTop:[0.58,0.62,0.75],skyTint:[0.98,0.84,0.76],fogCol:[0.76,0.74,0.78],shadowCol:[0.30,0.32,0.38],nightGlow:0.18},
-  noon:{sunDir:[-0.52,0.78,-0.35],sunCol:[1.03,0.99,0.93],ambLow:[0.58,0.60,0.62],ambHigh:[0.78,0.84,0.91],skyTop:[0.567,0.688,0.790],skyTint:[1.0,1.0,1.0],fogCol:[0.68,0.77,0.85],shadowCol:[0.34,0.41,0.36],nightGlow:0.0},
-  dusk:{sunDir:[0.82,0.28,0.44],sunCol:[1.08,0.74,0.50],ambLow:[0.44,0.38,0.42],ambHigh:[0.70,0.56,0.58],skyTop:[0.36,0.38,0.54],skyTint:[0.92,0.68,0.58],fogCol:[0.58,0.50,0.54],shadowCol:[0.22,0.22,0.28],nightGlow:0.42},
-  night:{sunDir:[-0.35,0.62,0.55],sunCol:[0.44,0.52,0.72],ambLow:[0.24,0.28,0.36],ambHigh:[0.34,0.42,0.56],skyTop:[0.07,0.11,0.19],skyTint:[0.26,0.34,0.48],fogCol:[0.10,0.15,0.24],shadowCol:[0.08,0.11,0.17],nightGlow:0.88},
+  dawn:{sunDir:[-0.84,0.36,-0.38],sunCol:[1.06,0.88,0.76],ambLow:[0.56,0.52,0.54],ambHigh:[0.82,0.74,0.78],skyTop:[0.58,0.62,0.75],skyTint:[0.98,0.84,0.76],fogCol:[0.76,0.74,0.78],shadowCol:[0.30,0.32,0.38]},
+  noon:{sunDir:[-0.52,0.78,-0.35],sunCol:[1.03,0.99,0.93],ambLow:[0.58,0.60,0.62],ambHigh:[0.78,0.84,0.91],skyTop:[0.567,0.688,0.790],skyTint:[1.0,1.0,1.0],fogCol:[0.68,0.77,0.85],shadowCol:[0.34,0.41,0.36]},
+  dusk:{sunDir:[0.82,0.28,0.44],sunCol:[1.08,0.74,0.50],ambLow:[0.44,0.38,0.42],ambHigh:[0.70,0.56,0.58],skyTop:[0.36,0.38,0.54],skyTint:[0.92,0.68,0.58],fogCol:[0.58,0.50,0.54],shadowCol:[0.22,0.22,0.28]},
+  night:{sunDir:[-0.35,0.62,0.55],sunCol:[0.44,0.52,0.72],ambLow:[0.24,0.28,0.36],ambHigh:[0.34,0.42,0.56],skyTop:[0.07,0.11,0.19],skyTint:[0.26,0.34,0.48],fogCol:[0.10,0.15,0.24],shadowCol:[0.08,0.11,0.17]},
  };
  const p=presets[effPhase]||presets.noon;
  const rainOrFog=weather==='rain'||weather==='fog';
@@ -65,7 +65,6 @@ function getAtmosphere(){
   fogCol,
   fogMul,
   shadowCol:p.shadowCol,
-  nightGlow:p.nightGlow,
  };
 }
 
@@ -709,7 +708,6 @@ uniform vec3 uSkyTop;
 uniform vec3 uSkyTint;
 uniform vec3 uFogCol;
 uniform vec3 uShadowCol;
-uniform float uNightGlow;
 out vec4 color;
 void main(){
  if(pass==1){
@@ -730,20 +728,10 @@ void main(){
  if(material>=20&&material<=24)albedo=material==20?vec3(0.42,0.36,0.29):vec3(0.34,0.52,0.31);
  if(material==79||material==85)albedo=vec3(0.36,0.63,0.70);
  vec3 lit=albedo*vLight;
- // Subtle warm interior window glow at dusk/night on vertical architectural glass surfaces (NEVER recolors building roofs/hulls)
- if(uNightGlow>0.05 && world.y>3.2 && material!=9 && material!=10 && !(material>=20&&material<=24) && material!=79 && material!=85){
-  float lum=dot(albedo,vec3(0.299,0.587,0.114));
-  float glassMask=smoothstep(0.44,0.20,lum);
-  vec2 wGrid=fract(vec2((world.x+world.z)*0.24,world.y*0.30));
-  float pane=step(0.18,wGrid.x)*step(wGrid.x,0.82)*step(0.22,wGrid.y)*step(wGrid.y,0.78);
-  float seed=fract(sin(dot(floor(vec2((world.x+world.z)*0.24,world.y*0.30)),vec2(12.9898,78.233)))*43758.5453);
-  float litWin=step(0.42,seed)*pane*glassMask*uNightGlow;
-  lit+=vec3(1.0,0.84,0.58)*(litWin*0.52);
- }
  color=vec4(mix(lit,uFogCol,vFog),1.0);
 }`;
 
-let prog,uVP,uEye,uPass,uSunDir,uSunCol,uAmbLow,uAmbHigh,uFogMul,uSkyTop,uSkyTint,uFogCol,uShadowCol,uNightGlow;
+let prog,uVP,uEye,uPass,uSunDir,uSunCol,uAmbLow,uAmbHigh,uFogMul,uSkyTop,uSkyTint,uFogCol,uShadowCol;
 function shader(type,src){const obj=gl.createShader(type);gl.shaderSource(obj,src);gl.compileShader(obj);if(!gl.getShaderParameter(obj,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(obj));return obj;}
 function buffer(target,data){const b=gl.createBuffer();gl.bindBuffer(target,b);gl.bufferData(target,data,gl.STATIC_DRAW);return b;}
 function mesh(vb,offset,ib,indexOffset,count,instances){
@@ -787,7 +775,6 @@ function render(){
  gl.uniform3fv(uSkyTint,atm.skyTint);
  gl.uniform3fv(uFogCol,atm.fogCol);
  gl.uniform3fv(uShadowCol,atm.shadowCol);
- gl.uniform1f(uNightGlow,atm.nightGlow);
  gl.uniform1i(uPass,1);
  for(let i=0;i<shadowGeometry.length;i++)draw(shadowGeometry[i]);
  gl.uniform1i(uPass,0);
@@ -832,7 +819,6 @@ async function init(skipIntro=false){
  uSkyTint=gl.getUniformLocation(prog,'uSkyTint');
  uFogCol=gl.getUniformLocation(prog,'uFogCol');
  uShadowCol=gl.getUniformLocation(prog,'uShadowCol');
- uNightGlow=gl.getUniformLocation(prog,'uNightGlow');
 
  const asset='scene-assets/';
  const [manifest,bin,atlasImg,skyImg]=await Promise.all([

@@ -4194,6 +4194,8 @@ class Store : IDisposable {
 
         if (envPwd == null) {
             Console.WriteLine($"[首次初始化] 管理员 admin 初始密码：{adminPwd}（首次登录须修改密码）");
+        } else {
+            Console.WriteLine("[首次初始化] 管理员 admin 使用环境变量 CAMPUS_ADMIN_PASSWORD 指定的密码（首次登录须修改密码）");
         }
         Console.WriteLine($"[首次初始化] 演示教师 teacher01 初始密码：{teacher01Pwd}（首次登录须修改密码）");
         Console.WriteLine($"[首次初始化] 演示学生 student01 初始密码：{student01Pwd}（首次登录须修改密码）");

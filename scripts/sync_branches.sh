@@ -9,8 +9,9 @@
 # 规则：
 # - 只在 main 上、且 main 工作区干净时运行；目标分支在独立 worktree（../<仓库名>-sync/<分支>）中改动，
 #   不切换当前工作区，不会把 main 的未提交改动带过去。
-# - 完全共享的目录（lib、web）做镜像同步；其余只按下面清单逐文件覆盖，绝不整目录删除，
-#   分支独有的 config/、build_*.sh、README、.gitignore 不会被触碰。
+# - 完全共享的目录（lib、web、fonts）做镜像同步；原生壳按 main 上 git 跟踪的 frontend/android|ios
+#   文件逐个覆盖，绝不整目录删除，分支独有的 config/、build_*.sh、README、.gitignore 不会被触碰。
+# - 任何清单文件缺失、目标 worktree 不在预期分支上，都会以非 0 退出。
 # - 写入后请在 worktree 中执行 flutter analyze / 构建，确认无误再由人工 commit 与 push。
 set -euo pipefail
 
@@ -38,34 +39,20 @@ if [[ "$APPLY" == "true" && -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
-MIRROR_DIRS=(lib web)
+MIRROR_DIRS=(lib web fonts)
 SHARED_FILES=(pubspec.yaml pubspec.lock)
-SHARED_TREES=(fonts)
 
-ANDROID_FILES=(
-  android/app/src/main/kotlin/cn/campusatlas/campus_atlas/MainActivity.kt
-  android/app/src/main/AndroidManifest.xml
-  android/app/src/main/res/xml/network_security_config.xml
-  android/app/build.gradle.kts
-  android/app/proguard-rules.pro
-)
-
-IOS_FILES=(
-  ios/Runner/AppDelegate.swift
-  ios/Runner/SceneDelegate.swift
-  ios/Runner/Info.plist
-  ios/Runner/PrivacyInfo.xcprivacy
-  ios/Runner.xcodeproj/project.pbxproj
-  ios/Runner.xcworkspace/contents.xcworkspacedata
-  ios/Podfile
-  ios/Podfile.lock
-  ios/Flutter/Debug.xcconfig
-  ios/Flutter/Release.xcconfig
-  ios/Flutter/Dev.xcconfig
-  ios/Flutter/Staging.xcconfig
-  ios/Flutter/Prod.xcconfig
-  ios/Flutter/LocalSigning.xcconfig.example
-)
+native_files() {
+  git -C "$REPO_ROOT" ls-files -- "frontend/$1" | sed 's#^frontend/##'
+}
+ANDROID_FILES=()
+while IFS= read -r f; do ANDROID_FILES+=("$f"); done < <(native_files android)
+IOS_FILES=()
+while IFS= read -r f; do IOS_FILES+=("$f"); done < <(native_files ios)
+if [[ ${#ANDROID_FILES[@]} -eq 0 || ${#IOS_FILES[@]} -eq 0 ]]; then
+  echo "错误：main 上没有找到 frontend/android 或 frontend/ios 的跟踪文件。" >&2
+  exit 1
+fi
 
 RSYNC_EXCLUDES=(--exclude .DS_Store --exclude '._*')
 FAILED=0
@@ -97,8 +84,12 @@ sync_branch() {
       wt="$(mktemp -d)"
       git archive "$branch" | tar -x -C "$wt"
     fi
+  elif [[ "$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$branch" ]]; then
+    echo "错误：${wt} 当前不在 ${branch} 分支上，拒绝写入。" >&2
+    FAILED=1
+    return
   elif [[ "$APPLY" == "true" && -n "$(git -C "$wt" status --porcelain)" ]]; then
-    echo "错误：$wt 有未提交改动，请先处理。" >&2
+    echo "错误：${wt} 有未提交改动，请先处理。" >&2
     FAILED=1
     return
   fi
@@ -109,12 +100,10 @@ sync_branch() {
   for d in "${MIRROR_DIRS[@]}"; do
     rsync "${flag[@]}" --delete "$src/$d/" "$wt/$d/" | sed "s#^#  [$d] #"
   done
-  for d in "${SHARED_TREES[@]}"; do
-    rsync "${flag[@]}" "$src/$d/" "$wt/$d/" | sed "s#^#  [$d] #"
-  done
   for f in "${SHARED_FILES[@]}" "${files[@]}"; do
     if [[ ! -f "$src/$f" ]]; then
-      echo "  [缺失] main 上不存在 frontend/${f}，跳过" >&2
+      echo "  [缺失] main 上不存在 frontend/${f}" >&2
+      FAILED=1
       continue
     fi
     if cmp -s "$src/$f" "$wt/$f" 2>/dev/null; then continue; fi

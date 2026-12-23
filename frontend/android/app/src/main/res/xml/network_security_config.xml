@@ -1,10 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- staging / prod：只允许本机 127.0.0.1 上的三维场景资源服务走明文，后端必须是 HTTPS。
+     dev flavor 由 src/dev/res/xml/network_security_config.xml 覆盖，放开局域网联调。 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
-    <!-- Allow local loopback 3D WebGL2 asset server (127.0.0.1) and Android emulator host loopback (10.0.2.2) -->
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">localhost</domain>
-        <domain includeSubdomains="false">10.0.2.2</domain>
     </domain-config>
 </network-security-config>

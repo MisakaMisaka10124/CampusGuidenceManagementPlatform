@@ -11,7 +11,18 @@ val keystoreProperties = Properties().apply {
     val file = rootProject.file("key.properties")
     if (file.exists()) file.inputStream().use { load(it) }
 }
-val hasReleaseKeystore = keystoreProperties.getProperty("storeFile")?.isNotBlank() == true
+val hasReleaseKeystore = keystoreProperties.getProperty("storeFile")?.isNotBlank() == true &&
+    rootProject.file(keystoreProperties.getProperty("storeFile")).isFile &&
+    listOf("storePassword", "keyAlias", "keyPassword").all { keystoreProperties.getProperty(it)?.isNotBlank() == true }
+
+// prod 正式包必须正式签名；staging 仅在显式设置 CAMPUS_ALLOW_DEBUG_SIGNING=1 时允许 debug 签名做本地验证。
+val allowDebugSigning = System.getenv("CAMPUS_ALLOW_DEBUG_SIGNING") == "1"
+gradle.startParameter.taskNames.map { it.lowercase() }.forEach { task ->
+    val needsKeystore = task.contains("prodrelease") || (task.contains("stagingrelease") && !allowDebugSigning)
+    if (needsKeystore && !hasReleaseKeystore) {
+        throw GradleException("[签名] $task 需要 android/key.properties 正式签名（storeFile 存在且口令、别名齐全），debug 签名的包不能上架或覆盖升级")
+    }
+}
 
 android {
     namespace = "cn.campusatlas.campus_atlas"
@@ -48,7 +59,8 @@ android {
     }
 
     // 多版本编译环境：dev（本地联调）/ staging（预发布）/ prod（正式上线），三者包名不同可同机共存。
-    // 明文流量统一由 res/xml/network_security_config.xml 控制，仅放行本机回环与模拟器宿主机。
+    // 明文流量：staging/prod 用 main/res/xml/network_security_config.xml，只放行本机 127.0.0.1 场景服务；
+    // dev 用 dev/res/xml/network_security_config.xml，放开局域网联调。
     flavorDimensions += "version"
     productFlavors {
         create("dev") {
@@ -57,16 +69,19 @@ android {
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-dev"
             resValue("string", "app_name", "校园图景 Dev")
+            resValue("string", "campus_env", "dev")
         }
         create("staging") {
             dimension = "version"
             applicationIdSuffix = ".staging"
             versionNameSuffix = "-beta"
             resValue("string", "app_name", "校园图景 Beta")
+            resValue("string", "campus_env", "staging")
         }
         create("prod") {
             dimension = "version"
             resValue("string", "app_name", "校园图景")
+            resValue("string", "campus_env", "prod")
         }
     }
 
@@ -79,7 +94,7 @@ android {
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {
-                logger.warn("[签名] 未找到 android/key.properties，release 包使用 debug 签名，仅供本地验证，不可上架或覆盖升级正式版")
+                logger.warn("[签名] 未找到有效的 android/key.properties，release 包使用 debug 签名，仅供本地验证，不可上架或覆盖升级正式版")
                 signingConfigs.getByName("debug")
             }
             isMinifyEnabled = true
