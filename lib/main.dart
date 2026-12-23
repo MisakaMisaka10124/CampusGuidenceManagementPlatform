@@ -22,6 +22,7 @@ part 'workbench.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await BuildConfig.verifyNativeBuildEnv();
   await initSavedDarkMode();
   await initSavedBookingTemplates();
   runApp(const CampusApp());
