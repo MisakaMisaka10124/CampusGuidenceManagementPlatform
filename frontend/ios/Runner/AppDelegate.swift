@@ -22,6 +22,15 @@ import WebKit
         CampusSceneWebViewFactory(messenger: registrar.messenger()),
         withId: "cn.campusatlas/scene_webview"
       )
+      // Dart checks at launch that the scheme's CAMPUS_ENV matches the dart-define config.
+      let buildChannel = FlutterMethodChannel(name: "cn.campusatlas/build", binaryMessenger: registrar.messenger())
+      buildChannel.setMethodCallHandler { call, result in
+        if call.method == "buildEnv" {
+          result(Bundle.main.object(forInfoDictionaryKey: "CampusEnv") as? String)
+        } else {
+          result(FlutterMethodNotImplemented)
+        }
+      }
     }
   }
 }
@@ -119,6 +128,22 @@ final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
 final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHandler, WKNavigationDelegate {
   private let webView: WKWebView
   private let channel: FlutterMethodChannel
+  // The loopback asset server picks a random port once; every later page must stay on it.
+  private var pinnedPort: Int?
+
+  private func isScenePage(_ url: URL?) -> Bool {
+    guard Self.isAllowedLoopback(url),
+          let comps = url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) }),
+          comps.path == "/scene.html" else {
+      return false
+    }
+    return pinnedPort == nil || comps.port == pinnedPort
+  }
+
+  private func loadPinned(_ url: URL) {
+    if pinnedPort == nil { pinnedPort = url.port }
+    webView.load(URLRequest(url: url))
+  }
 
   private static func isAllowedLoopback(_ url: URL?) -> Bool {
     guard let u = url,
@@ -168,15 +193,15 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
       case "loadUrl":
         if let urlStr = call.arguments as? String,
            let url = URL(string: urlStr),
-           Self.isAllowedLoopback(url) {
-          self.webView.load(URLRequest(url: url))
+           self.isScenePage(url) {
+          self.loadPinned(url)
           result(nil)
         } else {
           result(FlutterError(code: "rejected", message: "only the loopback scene page may be loaded", details: nil))
         }
       case "sendConfig":
         if let jsonStr = call.arguments as? String,
-           Self.isAllowedLoopback(self.webView.url) {
+           self.isScenePage(self.webView.url) {
           let encoded = (try? JSONSerialization.data(withJSONObject: [jsonStr]))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "[\"{}\"]"
           let js = "if(window.receiveCampusConfig){window.receiveCampusConfig((\(encoded))[0]);}"
@@ -193,8 +218,8 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
     if let params = args as? [String: Any],
        let initialUrl = params["url"] as? String,
        let url = URL(string: initialUrl),
-       Self.isAllowedLoopback(url) {
-      webView.load(URLRequest(url: url))
+       isScenePage(url) {
+      loadPinned(url)
     }
   }
 
@@ -203,10 +228,17 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
     decidePolicyFor navigationAction: WKNavigationAction,
     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
   ) {
-    if Self.isAllowedLoopback(navigationAction.request.url) {
+    if navigationAction.targetFrame?.isMainFrame == true, isScenePage(navigationAction.request.url) {
       decisionHandler(.allow)
     } else {
       decisionHandler(.cancel)
+    }
+  }
+
+  // iOS may kill the WebContent process under memory pressure, leaving a blank scene.
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    if isScenePage(webView.url) {
+      webView.reload()
     }
   }
 
@@ -217,7 +249,8 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
           origin.protocol == "http",
           origin.host == "127.0.0.1",
           origin.port > 0,
-          Self.isAllowedLoopback(message.frameInfo.request.url),
+          origin.port == pinnedPort,
+          isScenePage(message.frameInfo.request.url),
           let body = message.body as? String else {
       return
     }
