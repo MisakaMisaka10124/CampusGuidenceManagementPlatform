@@ -421,27 +421,47 @@ class CampusNavigator {
     return pts;
   }
 
-  /// C4: Real campus road polylines connecting teaching buildings, dining halls, and dormitories.
+  /// C4: 按建筑用途分类（教学/文体 → 最近的餐饮与生活区）由数据推导人流路线，增删建筑后自动跟随。
   static List<List<List<double>>> buildCampusFlowPaths(
     List<Map<String, dynamic>> buildings,
   ) {
-    final byId = {for (final b in buildings) '${b['id']}': b};
-    const pairs = [
-      ('main', 'dining'),
-      ('main', 'home'),
-      ('east', 'dining'),
-      ('east', 'dorm2'),
-      ('west', 'cafe'),
-      ('west', 'home3'),
-      ('arts', 'dining'),
-      ('home', 'dorm4'),
-    ];
+    String kindOf(Map<String, dynamic> b) => '${b['kind'] ?? ''}';
+    double d2(Map<String, dynamic> a, Map<String, dynamic> b) {
+      final dx = ((a['x'] as num?) ?? 0) - ((b['x'] as num?) ?? 0);
+      final dz = ((a['z'] as num?) ?? 0) - ((b['z'] as num?) ?? 0);
+      return (dx * dx + dz * dz).toDouble();
+    }
+
+    final sources = buildings
+        .where((b) => kindOf(b).contains('教学') || kindOf(b).contains('文体'))
+        .toList();
+    final dining = buildings.where((b) => kindOf(b).contains('餐饮')).toList();
+    final dorms = buildings.where((b) => kindOf(b).contains('生活')).toList();
+
+    Map<String, dynamic>? nearest(
+      Map<String, dynamic> from,
+      List<Map<String, dynamic>> pool,
+    ) {
+      Map<String, dynamic>? best;
+      for (final c in pool) {
+        if (c['id'] == from['id']) continue;
+        if (best == null || d2(from, c) < d2(from, best)) best = c;
+      }
+      return best;
+    }
+
+    final seen = <String>{};
     final out = <List<List<double>>>[];
-    for (final (a, b) in pairs) {
-      final ba = byId[a], bb = byId[b];
-      if (ba == null || bb == null) continue;
-      final r = findRoute(a, b, ba, bb);
-      if (r.length >= 2) out.add(r);
+    for (final src in sources) {
+      for (final pool in [dining, dorms]) {
+        final dst = nearest(src, pool);
+        if (dst == null) continue;
+        final a = '${src['id']}', b = '${dst['id']}';
+        if (!seen.add('$a->$b')) continue;
+        final r = findRoute(a, b, src, dst);
+        if (r.length >= 2) out.add(r);
+      }
+      if (out.length >= 12) break;
     }
     return out;
   }

@@ -100,25 +100,16 @@ Future<String?> readLocalTextFileByPath(String path) async {
   return f.readAsString();
 }
 
-/// A3: Save exported text file (.ics) into app-private support directory on native platforms.
+/// A3: 原生端没有接入系统分享/文件导出插件，写进应用私有目录用户也拿不到，
+/// 因此返回 null，由调用方走剪贴板并如实提示。
 Future<String?> downloadTextFile(
   String filename,
   String content, {
   String mimeType = 'text/calendar;charset=utf-8',
-}) async {
-  try {
-    final dir = await resolveCampusAppSupportDir();
-    if (dir == null) return null;
-    final cleanName = filename.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
-    final f = File('${dir.path}${Platform.pathSeparator}$cleanName');
-    await f.writeAsString(content, flush: true);
-    return f.path;
-  } catch (_) {
-    return null;
-  }
-}
+}) async =>
+    null;
 
-/// B7: On native builds without image_picker plugin, returns null so UI displays path/skip gracefully.
+/// B7: 原生端未接入相册插件，返回 null；调用方需提示用户改用 Web 端上传照片。
 Future<String?> pickLocalImageDataUrl() async => null;
 
 /// A8: Build absolute deep-link URL pointing to the configured backend web origin
