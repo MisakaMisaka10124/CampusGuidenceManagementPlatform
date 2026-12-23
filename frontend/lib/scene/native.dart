@@ -5,6 +5,32 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+//
+//                       _oo0oo_
+//                      o8888888o
+//                      88" . "88
+//                      (| -_- |)
+//                      0\  =  /0
+//                    ___/`---'\___
+//                  .' \\|     |// '.
+//                 / \\|||  :  |||// \
+//                / _||||| -:- |||||- \
+//               |   | \\\  -  /// |   |
+//               | \_|  ''\---/''  |_/ |
+//               \  .-\__  '-'  ___/-. /
+//             ___'. .'  /--.--\  `. .'___
+//          ."" '<  `.___\_<|>_/___.' >' "".
+//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
+//         \  \ `-.   \_ __\ /__ _/   .-` /  /
+//     =====`-.____`.___ \_____/___.-`____.-'=====
+//                       `=---='
+//
+//
+//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+//
+//               佛祖保佑         永无BUG
+//
+
 const String kSceneAssetVersion = 'v=10';
 
 /// Serves bundled 3D WebGL2 campus assets (`web/scene.html`, `web/scene.js`, `web/scene-assets/*`)
@@ -129,15 +155,20 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
       _loadError = null;
       _sceneUrl = null;
     });
-    _LocalSceneAssetServer.ensureRunning().then((port) {
-      if (mounted) {
-        setState(() => _sceneUrl = 'http://127.0.0.1:$port/scene.html?$kSceneAssetVersion');
-      }
-    }).catchError((Object err) {
-      if (mounted) {
-        setState(() => _loadError = '本地三维场景服务启动失败');
-      }
-    });
+    _LocalSceneAssetServer.ensureRunning()
+        .then((port) {
+          if (mounted) {
+            setState(
+              () => _sceneUrl =
+                  'http://127.0.0.1:$port/scene.html?$kSceneAssetVersion',
+            );
+          }
+        })
+        .catchError((Object err) {
+          if (mounted) {
+            setState(() => _loadError = '本地三维场景服务启动失败');
+          }
+        });
   }
 
   void _onPlatformViewCreated(int id) {
@@ -216,9 +247,7 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
     if (url == null) {
       return ColoredBox(
         color: bgColor,
-        child: Center(
-          child: CircularProgressIndicator(color: fgColor),
-        ),
+        child: Center(child: CircularProgressIndicator(color: fgColor)),
       );
     }
 

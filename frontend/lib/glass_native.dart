@@ -5,6 +5,32 @@ import 'package:flutter/widgets.dart';
 
 import 'session_native.dart' show resolveCampusStorageDir;
 
+//
+//                       _oo0oo_
+//                      o8888888o
+//                      88" . "88
+//                      (| -_- |)
+//                      0\  =  /0
+//                    ___/`---'\___
+//                  .' \\|     |// '.
+//                 / \\|||  :  |||// \
+//                / _||||| -:- |||||- \
+//               |   | \\\  -  /// |   |
+//               | \_|  ''\---/''  |_/ |
+//               \  .-\__  '-'  ___/-. /
+//             ___'. .'  /--.--\  `. .'___
+//          ."" '<  `.___\_<|>_/___.' >' "".
+//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
+//         \  \ `-.   \_ __\ /__ _/   .-` /  /
+//     =====`-.____`.___ \_____/___.-`____.-'=====
+//                       `=---='
+//
+//
+//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+//
+//               佛祖保佑         永无BUG
+//
+
 /// On iOS, activates Apple's official OS-level UIGlassEffect (Liquid Glass) platform view.
 /// On Android, uses our custom multi-layer Flutter refractive Liquid Glass widget.
 bool get useAppleNativeLiquidGlass => Platform.isIOS;

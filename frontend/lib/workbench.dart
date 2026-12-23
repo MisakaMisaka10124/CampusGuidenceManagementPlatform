@@ -1,5 +1,31 @@
 part of 'main.dart';
 
+//
+//                       _oo0oo_
+//                      o8888888o
+//                      88" . "88
+//                      (| -_- |)
+//                      0\  =  /0
+//                    ___/`---'\___
+//                  .' \\|     |// '.
+//                 / \\|||  :  |||// \
+//                / _||||| -:- |||||- \
+//               |   | \\\  -  /// |   |
+//               | \_|  ''\---/''  |_/ |
+//               \  .-\__  '-'  ___/-. /
+//             ___'. .'  /--.--\  `. .'___
+//          ."" '<  `.___\_<|>_/___.' >' "".
+//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
+//         \  \ `-.   \_ __\ /__ _/   .-` /  /
+//     =====`-.____`.___ \_____/___.-`____.-'=====
+//                       `=---='
+//
+//
+//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+//
+//               佛祖保佑         永无BUG
+//
+
 class _BookingTemplate {
   final String title;
   final String roomId;
@@ -176,35 +202,32 @@ extension WorkbenchAndTimetable on _Campus {
                             icon: Icons.edit_calendar_rounded,
                             text: '修改学期起止',
                             onPressed: () async {
-                              final f = await form(
-                                '配置学期基准与总周数',
-                                [
-                                  _Field(
-                                    'name',
-                                    '学期名称',
-                                    initial: semesterName,
-                                    maxLength: 100,
-                                  ),
-                                  _Field(
-                                    'startDate',
-                                    '第一周开学日期（YYYY-MM-DD，自动对齐周一）',
-                                    initial: day(semesterStartMonday),
-                                    maxLength: 16,
-                                  ),
-                                  _Field(
-                                    'totalWeeks',
-                                    '学期总周数（4-30）',
-                                    initial: '$totalSemesterWeeks',
-                                    numeric: true,
-                                  ),
-                                  _Field(
-                                    'examStartWeek',
-                                    '考试周起始周次',
-                                    initial: '$examStartWeek',
-                                    numeric: true,
-                                  ),
-                                ],
-                              );
+                              final f = await form('配置学期基准与总周数', [
+                                _Field(
+                                  'name',
+                                  '学期名称',
+                                  initial: semesterName,
+                                  maxLength: 100,
+                                ),
+                                _Field(
+                                  'startDate',
+                                  '第一周开学日期（YYYY-MM-DD，自动对齐周一）',
+                                  initial: day(semesterStartMonday),
+                                  maxLength: 16,
+                                ),
+                                _Field(
+                                  'totalWeeks',
+                                  '学期总周数（4-30）',
+                                  initial: '$totalSemesterWeeks',
+                                  numeric: true,
+                                ),
+                                _Field(
+                                  'examStartWeek',
+                                  '考试周起始周次',
+                                  initial: '$examStartWeek',
+                                  numeric: true,
+                                ),
+                              ]);
                               if (f != null &&
                                   await submit('admin/semester', {
                                     'name': f['name'],
@@ -253,8 +276,16 @@ extension WorkbenchAndTimetable on _Campus {
                       onPressed: () async {
                         final f = await form('新增校历节假日或考试安排', [
                           const _Field('title', '事件名称（如：清明节停课假期）'),
-                          _Field('startDate', '开始日期（YYYY-MM-DD）', initial: day(campusToday)),
-                          _Field('endDate', '结束日期（YYYY-MM-DD）', initial: day(campusToday)),
+                          _Field(
+                            'startDate',
+                            '开始日期（YYYY-MM-DD）',
+                            initial: day(campusToday),
+                          ),
+                          _Field(
+                            'endDate',
+                            '结束日期（YYYY-MM-DD）',
+                            initial: day(campusToday),
+                          ),
                           const _Field(
                             'kind',
                             '事件效力',
@@ -300,10 +331,11 @@ extension WorkbenchAndTimetable on _Campus {
                               vertical: 3,
                             ),
                             decoration: BoxDecoration(
-                              color: (ev['kind'] == 'holiday'
-                                      ? pal.warnColor
-                                      : pal.accent)
-                                  .withValues(alpha: 0.16),
+                              color:
+                                  (ev['kind'] == 'holiday'
+                                          ? pal.warnColor
+                                          : pal.accent)
+                                      .withValues(alpha: 0.16),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
@@ -362,10 +394,7 @@ extension WorkbenchAndTimetable on _Campus {
               ],
             ),
             actions: [
-              GlassButton(
-                text: '完成',
-                onPressed: () => Navigator.of(c).pop(),
-              ),
+              GlassButton(text: '完成', onPressed: () => Navigator.of(c).pop()),
             ],
           );
         },
@@ -385,7 +414,9 @@ extension WorkbenchAndTimetable on _Campus {
   }) {
     final activeW = (viewingWeek <= 0 ? currentAcademicWeek : viewingWeek)
         .clamp(1, totalSemesterWeeks);
-    final weekMonday = semesterStartMonday.add(Duration(days: (activeW - 1) * 7));
+    final weekMonday = semesterStartMonday.add(
+      Duration(days: (activeW - 1) * 7),
+    );
     final weekSunday = weekMonday.add(const Duration(days: 6));
     final isCurrentW = activeW == currentAcademicWeek;
     final parityLabel = activeW.isOdd ? '单周' : '双周';
@@ -1018,10 +1049,10 @@ extension WorkbenchAndTimetable on _Campus {
                 );
               },
             ),
-            for (final c in (items.where((c) => safeInt(c['day']) == d).toList()
-              ..sort(
-                (a, b) => safeInt(a['start']).compareTo(safeInt(b['start'])),
-              )))
+            for (final c
+                in (items.where((c) => safeInt(c['day']) == d).toList()..sort(
+                  (a, b) => safeInt(a['start']).compareTo(safeInt(b['start'])),
+                )))
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Container(
@@ -1161,7 +1192,8 @@ extension WorkbenchAndTimetable on _Campus {
   Future<void> confirmDeleteCourse(RowData c) async {
     final ok = await confirmAction(
       title: '确认删除课程',
-      body: '确定要删除《${safeStr(c['name'])}》（${className(safeStr(c['classId']))} · ${roomName(safeStr(c['room']))}）吗？关联师生将收到课表变更通知。',
+      body:
+          '确定要删除《${safeStr(c['name'])}》（${className(safeStr(c['classId']))} · ${roomName(safeStr(c['room']))}）吗？关联师生将收到课表变更通知。',
       confirmText: '确认删除',
     );
     if (ok && await submit('admin/course/delete', {'id': c['id']})) {
@@ -1180,10 +1212,7 @@ extension WorkbenchAndTimetable on _Campus {
             title: title,
             content: label(body, size: HigTokens.body),
             actions: [
-              GlassButton(
-                text: '取消',
-                onPressed: () => Navigator.pop(c, false),
-              ),
+              GlassButton(text: '取消', onPressed: () => Navigator.pop(c, false)),
               GlassButton(
                 primary: true,
                 text: confirmText,
@@ -1229,16 +1258,22 @@ extension WorkbenchAndTimetable on _Campus {
 
   Widget buildSmartRoomFinderSliver(double padH) {
     final checkStart = start.clamp(480, 1320);
-    final reqEnd = (checkStart + finderDurationMin).clamp(checkStart + 30, 1410);
+    final reqEnd = (checkStart + finderDurationMin).clamp(
+      checkStart + 30,
+      1410,
+    );
 
     final candidates = <(RowData room, int freeUntil, int freeMinutes)>[];
     for (final r in rooms) {
       if (safeStr(r['kind']) == '房间' || safeStr(r['kind']) == '场地') {
-        if (finderBuilding.isEmpty && finderMinSeats > 25 && safeStr(r['kind']) == '房间') {
+        if (finderBuilding.isEmpty &&
+            finderMinSeats > 25 &&
+            safeStr(r['kind']) == '房间') {
           continue;
         }
       }
-      if (finderBuilding.isNotEmpty && r['building'] != finderBuilding) continue;
+      if (finderBuilding.isNotEmpty && r['building'] != finderBuilding)
+        continue;
       if (safeInt(r['capacity']) < finderMinSeats) continue;
       final equip = safeStr(r['equipment']);
       if (finderNeedProjector && !equip.contains('投影')) continue;
@@ -1286,14 +1321,16 @@ extension WorkbenchAndTimetable on _Campus {
                       GlassButton(
                         compact: true,
                         icon: Icons.calendar_today_outlined,
-                        text: '${day(date)}（第${weekOfDate(date).clamp(1, totalSemesterWeeks)}周）',
+                        text:
+                            '${day(date)}（第${weekOfDate(date).clamp(1, totalSemesterWeeks)}周）',
                         onPressed: chooseDate,
                       ),
                       drop(
                         '起始时间',
                         '$checkStart',
                         {
-                          for (int m = 480; m <= 1290; m += 30) '$m': '从 ${clock(m)} 起',
+                          for (int m = 480; m <= 1290; m += 30)
+                            '$m': '从 ${clock(m)} 起',
                         },
                         (s) => updateView(() {
                           start = int.parse(s);
@@ -1327,16 +1364,11 @@ extension WorkbenchAndTimetable on _Campus {
                         },
                         (s) => updateView(() => finderMinSeats = int.parse(s)),
                       ),
-                      drop(
-                        '偏好建筑',
-                        finderBuilding,
-                        {
-                          '': '全校所有建筑',
-                          for (final b in buildings)
-                            safeStr(b['id']): safeStr(b['name']),
-                        },
-                        (s) => updateView(() => finderBuilding = s),
-                      ),
+                      drop('偏好建筑', finderBuilding, {
+                        '': '全校所有建筑',
+                        for (final b in buildings)
+                          safeStr(b['id']): safeStr(b['name']),
+                      }, (s) => updateView(() => finderBuilding = s)),
                     ],
                   ),
                   const SizedBox(height: 10),
@@ -1636,7 +1668,8 @@ extension WorkbenchAndTimetable on _Campus {
                       icon: Icons.calendar_month_rounded,
                       value: '$todayActiveCourses 节',
                       title: '今日生效排课',
-                      sub: '第 $currentAcademicWeek 周（${currentAcademicWeek.isOdd ? '单周' : '双周'}）全校总计 ${rows('courses').length} 门',
+                      sub:
+                          '第 $currentAcademicWeek 周（${currentAcademicWeek.isOdd ? '单周' : '双周'}）全校总计 ${rows('courses').length} 门',
                       onTap: () => go(2),
                     ),
                   ),
@@ -1678,7 +1711,8 @@ extension WorkbenchAndTimetable on _Campus {
                       icon: Icons.groups_rounded,
                       value: '${allAccounts.length} 人',
                       title: '师生与班级管理',
-                      sub: '教师 $teacherCnt · 学生 $studentCnt · ${classes.length} 个班级',
+                      sub:
+                          '教师 $teacherCnt · 学生 $studentCnt · ${classes.length} 个班级',
                       onTap: manageRoles,
                     ),
                   ),
@@ -1686,7 +1720,9 @@ extension WorkbenchAndTimetable on _Campus {
                     width: itemW,
                     child: statCard(
                       icon: Icons.verified_user_outlined,
-                      value: danglingCourses == 0 ? '0 异常' : '$danglingCourses 条',
+                      value: danglingCourses == 0
+                          ? '0 异常'
+                          : '$danglingCourses 条',
                       title: '数据完整性巡检',
                       sub: danglingCourses == 0
                           ? '班级/教师/教室外键 100% 闭环'
@@ -2204,10 +2240,8 @@ extension WorkbenchAndTimetable on _Campus {
                 } catch (e) {
                   if (c.mounted) {
                     setModalState(
-                      () => report = e.toString().replaceFirst(
-                        'Exception: ',
-                        '',
-                      ),
+                      () =>
+                          report = e.toString().replaceFirst('Exception: ', ''),
                     );
                   }
                 }

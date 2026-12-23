@@ -5,6 +5,32 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+//
+//                       _oo0oo_
+//                      o8888888o
+//                      88" . "88
+//                      (| -_- |)
+//                      0\  =  /0
+//                    ___/`---'\___
+//                  .' \\|     |// '.
+//                 / \\|||  :  |||// \
+//                / _||||| -:- |||||- \
+//               |   | \\\  -  /// |   |
+//               | \_|  ''\---/''  |_/ |
+//               \  .-\__  '-'  ___/-. /
+//             ___'. .'  /--.--\  `. .'___
+//          ."" '<  `.___\_<|>_/___.' >' "".
+//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
+//         \  \ `-.   \_ __\ /__ _/   .-` /  /
+//     =====`-.____`.___ \_____/___.-`____.-'=====
+//                       `=---='
+//
+//
+//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+//
+//               佛祖保佑         永无BUG
+//
+
 /// Native platform standalone RFC 5905 UDP Port 123 NTPv4 calibrator
 /// (with RTT-compensated HTTP /api/time fallback if campus Wi-Fi blocks UDP 123).
 Future<(int offsetMs, String source)?> platformCalibrateStandardTime(
@@ -101,7 +127,8 @@ Future<(int offsetMs, String source)?> platformCalibrateStandardTime(
         .timeout(const Duration(milliseconds: 2500));
     sw.stop();
     if (resp.statusCode == 200) {
-      final body = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+      final body =
+          jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
       final remoteMs = (body['epochMs'] as num?)?.toInt();
       if (remoteMs != null) {
         final midLocal = t0 + (sw.elapsedMilliseconds ~/ 2);

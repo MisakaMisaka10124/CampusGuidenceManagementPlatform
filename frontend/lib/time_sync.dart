@@ -6,6 +6,32 @@ import 'package:http/http.dart' as http;
 import 'time_sync_native.dart'
     if (dart.library.js_interop) 'time_sync_web.dart';
 
+//
+//                       _oo0oo_
+//                      o8888888o
+//                      88" . "88
+//                      (| -_- |)
+//                      0\  =  /0
+//                    ___/`---'\___
+//                  .' \\|     |// '.
+//                 / \\|||  :  |||// \
+//                / _||||| -:- |||||- \
+//               |   | \\\  -  /// |   |
+//               | \_|  ''\---/''  |_/ |
+//               \  .-\__  '-'  ___/-. /
+//             ___'. .'  /--.--\  `. .'___
+//          ."" '<  `.___\_<|>_/___.' >' "".
+//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
+//         \  \ `-.   \_ __\ /__ _/   .-` /  /
+//     =====`-.____`.___ \_____/___.-`____.-'=====
+//                       `=---='
+//
+//
+//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+//
+//               佛祖保佑         永无BUG
+//
+
 /// Standalone Frontend Standard Time & Academic Week Service:
 /// 1. Independently calibrates network standard time (NTP / RTT-compensated time) on startup;
 /// 2. Automatically schedules daily re-calibration at 00:00:00 (Campus Midnight UTC+8);

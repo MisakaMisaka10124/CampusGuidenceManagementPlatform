@@ -2,6 +2,32 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+//
+//                       _oo0oo_
+//                      o8888888o
+//                      88" . "88
+//                      (| -_- |)
+//                      0\  =  /0
+//                    ___/`---'\___
+//                  .' \\|     |// '.
+//                 / \\|||  :  |||// \
+//                / _||||| -:- |||||- \
+//               |   | \\\  -  /// |   |
+//               | \_|  ''\---/''  |_/ |
+//               \  .-\__  '-'  ___/-. /
+//             ___'. .'  /--.--\  `. .'___
+//          ."" '<  `.___\_<|>_/___.' >' "".
+//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
+//         \  \ `-.   \_ __\ /__ _/   .-` /  /
+//     =====`-.____`.___ \_____/___.-`____.-'=====
+//                       `=---='
+//
+//
+//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+//
+//               佛祖保佑         永无BUG
+//
+
 /// Web platform standalone standard time calibrator using Cristian's RTT-compensated algorithm
 /// (since browser sandboxes do not permit raw UDP port 123 sockets, calibrates independently via
 /// NTP-backed `/api/time` and HTTP Date headers with half-RTT latency compensation).
@@ -12,9 +38,7 @@ Future<(int offsetMs, String source)?> platformCalibrateStandardTime(
   try {
     final t0 = DateTime.now().toUtc().millisecondsSinceEpoch;
     final sw = Stopwatch()..start();
-    final uri = backendTimeUri.replace(
-      queryParameters: {'_ts': '$t0'},
-    );
+    final uri = backendTimeUri.replace(queryParameters: {'_ts': '$t0'});
     final resp = await client
         .get(uri, headers: {'Cache-Control': 'no-store'})
         .timeout(const Duration(milliseconds: 3000));

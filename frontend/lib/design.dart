@@ -5,8 +5,35 @@ import 'package:pointer_interceptor/pointer_interceptor.dart';
 
 import 'glass_native.dart' if (dart.library.js_interop) 'glass_web.dart';
 
-export 'glass_native.dart' if (dart.library.js_interop) 'glass_web.dart'
+export 'glass_native.dart'
+    if (dart.library.js_interop) 'glass_web.dart'
     show loadSavedDarkMode, saveDarkMode, useAppleNativeLiquidGlass;
+
+//
+//                       _oo0oo_
+//                      o8888888o
+//                      88" . "88
+//                      (| -_- |)
+//                      0\  =  /0
+//                    ___/`---'\___
+//                  .' \\|     |// '.
+//                 / \\|||  :  |||// \
+//                / _||||| -:- |||||- \
+//               |   | \\\  -  /// |   |
+//               | \_|  ''\---/''  |_/ |
+//               \  .-\__  '-'  ___/-. /
+//             ___'. .'  /--.--\  `. .'___
+//          ."" '<  `.___\_<|>_/___.' >' "".
+//         | | :  `- \`.;`\ _ /`;.`/ - ` : | |
+//         \  \ `-.   \_ __\ /__ _/   .-` /  /
+//     =====`-.____`.___ \_____/___.-`____.-'=====
+//                       `=---='
+//
+//
+//     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+//
+//               佛祖保佑         永无BUG
+//
 
 /// Apple Human Interface Guidelines (Materials & Typography) Design Tokens.
 abstract final class HigTokens {
@@ -43,8 +70,7 @@ class CampusPalette {
   Color get accent => dark ? const Color(0xFFF5F5F7) : const Color(0xFF141416);
   Color get accentSoft =>
       dark ? const Color(0x30FFFFFF) : const Color(0x12000000);
-  Color get line =>
-      dark ? const Color(0x24FFFFFF) : const Color(0x16000000);
+  Color get line => dark ? const Color(0x24FFFFFF) : const Color(0x16000000);
 
   Color get solidPageBg =>
       dark ? const Color(0xFF111114) : const Color(0xFFF5F5F7);
@@ -70,9 +96,12 @@ class CampusPalette {
       dark ? const Color(0x3DFFFFFF) : const Color(0xEBFFFFFF);
 
   // Unified semantic status colors (shared across 3D scene, badges & notifications)
-  Color get freeColor => dark ? const Color(0xFF34D399) : const Color(0xFF059669);
-  Color get busyColor => dark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
-  Color get warnColor => dark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
+  Color get freeColor =>
+      dark ? const Color(0xFF34D399) : const Color(0xFF059669);
+  Color get busyColor =>
+      dark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
+  Color get warnColor =>
+      dark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
 
   static CampusPalette of(BuildContext context) =>
       CampusPalette(Theme.of(context).brightness == Brightness.dark);
@@ -185,8 +214,9 @@ class Glass extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = CampusPalette.of(context);
-    final padded =
-        padding != null ? Padding(padding: padding!, child: child) : child;
+    final padded = padding != null
+        ? Padding(padding: padding!, child: child)
+        : child;
 
     if (useAppleNativeLiquidGlass && nativeIosGlass) {
       return RepaintBoundary(
@@ -226,8 +256,9 @@ class Glass extends StatelessWidget {
     }
 
     final topCol = alpha != null
-        ? (p.dark ? const Color(0xFF2A2A30) : Colors.white)
-              .withValues(alpha: alpha!)
+        ? (p.dark ? const Color(0xFF2A2A30) : Colors.white).withValues(
+            alpha: alpha!,
+          )
         : p.glassTop;
     final midCol = alpha != null
         ? (p.dark ? const Color(0xFF1F1F24) : const Color(0xFFF8F8FC))
@@ -321,13 +352,7 @@ class GlassCircleButton extends StatelessWidget {
                   child: InkWell(
                     customBorder: const CircleBorder(),
                     onTap: onTap,
-                    child: Center(
-                      child: Icon(
-                        icon,
-                        size: 21,
-                        color: p.ink,
-                      ),
-                    ),
+                    child: Center(child: Icon(icon, size: 21, color: p.ink)),
                   ),
                 ),
               ),
@@ -338,8 +363,14 @@ class GlassCircleButton extends StatelessWidget {
                 right: -3,
                 child: IgnorePointer(
                   child: Container(
-                    constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                    constraints: const BoxConstraints(
+                      minWidth: 20,
+                      minHeight: 20,
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 1.5,
+                    ),
                     decoration: BoxDecoration(
                       color: p.busyColor,
                       borderRadius: BorderRadius.circular(HigTokens.rPill),
@@ -481,7 +512,10 @@ class GlassSegmentedControl<T> extends StatelessWidget {
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 180),
                   curve: Curves.easeOutCubic,
-                  padding: const EdgeInsets.symmetric(vertical: 8.5, horizontal: 6),
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 8.5,
+                    horizontal: 6,
+                  ),
                   decoration: BoxDecoration(
                     color: value == seg.$1 ? p.solidCardBg : Colors.transparent,
                     borderRadius: BorderRadius.circular(HigTokens.rControl),
@@ -642,7 +676,11 @@ class _GlassSkeletonViewState extends State<GlassSkeletonView>
     return AnimatedBuilder(
       animation: _pulse,
       builder: (context, _) {
-        final alpha = lerpDouble(0.28, 0.62, Curves.easeInOut.transform(_pulse.value))!;
+        final alpha = lerpDouble(
+          0.28,
+          0.62,
+          Curves.easeInOut.transform(_pulse.value),
+        )!;
         Widget bar(double widthFactor, double height) => FractionallySizedBox(
           widthFactor: widthFactor,
           alignment: Alignment.centerLeft,
@@ -765,7 +803,11 @@ class GlassDialog extends StatelessWidget {
                           visualDensity: VisualDensity.compact,
                           tooltip: '关闭',
                           onPressed: () => Navigator.of(context).maybePop(),
-                          icon: Icon(Icons.close_rounded, color: p.muted, size: 21),
+                          icon: Icon(
+                            Icons.close_rounded,
+                            color: p.muted,
+                            size: 21,
+                          ),
                         ),
                     ],
                   ),
@@ -852,7 +894,11 @@ Future<String?> showGlassOptionPicker({
                               IconButton(
                                 visualDensity: VisualDensity.compact,
                                 onPressed: () => Navigator.of(c).maybePop(),
-                                icon: Icon(Icons.close_rounded, color: p.muted, size: 20),
+                                icon: Icon(
+                                  Icons.close_rounded,
+                                  color: p.muted,
+                                  size: 20,
+                                ),
                               ),
                             ],
                           ),
@@ -863,7 +909,10 @@ Future<String?> showGlassOptionPicker({
                               child: Center(
                                 child: Text(
                                   '暂无可选项',
-                                  style: TextStyle(color: p.muted, fontSize: HigTokens.body),
+                                  style: TextStyle(
+                                    color: p.muted,
+                                    fontSize: HigTokens.body,
+                                  ),
                                 ),
                               ),
                             )
@@ -876,9 +925,13 @@ Future<String?> showGlassOptionPicker({
                                   final e = entries[idx];
                                   final selected = e.key == currentValue;
                                   return Padding(
-                                    padding: const EdgeInsets.symmetric(vertical: 2),
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 2,
+                                    ),
                                     child: InkWell(
-                                      borderRadius: BorderRadius.circular(HigTokens.rControl),
+                                      borderRadius: BorderRadius.circular(
+                                        HigTokens.rControl,
+                                      ),
                                       onTap: () => Navigator.of(c).pop(e.key),
                                       child: Container(
                                         padding: const EdgeInsets.symmetric(
@@ -889,7 +942,9 @@ Future<String?> showGlassOptionPicker({
                                           color: selected
                                               ? p.accentSoft
                                               : Colors.transparent,
-                                          borderRadius: BorderRadius.circular(HigTokens.rControl),
+                                          borderRadius: BorderRadius.circular(
+                                            HigTokens.rControl,
+                                          ),
                                         ),
                                         child: Row(
                                           children: [
@@ -901,7 +956,9 @@ Future<String?> showGlassOptionPicker({
                                                   fontWeight: selected
                                                       ? FontWeight.w700
                                                       : FontWeight.w500,
-                                                  color: selected ? p.ink : p.muted,
+                                                  color: selected
+                                                      ? p.ink
+                                                      : p.muted,
                                                 ),
                                               ),
                                             ),
@@ -912,7 +969,7 @@ Future<String?> showGlassOptionPicker({
                                                 color: p.ink,
                                               ),
                                           ],
-                        ),
+                                        ),
                                       ),
                                     ),
                                   );
