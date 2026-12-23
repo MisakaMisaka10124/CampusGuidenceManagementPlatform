@@ -5,6 +5,8 @@ import 'dart:ui_web' as ui;
 import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
 
+const String kSceneAssetVersion = 'v=10';
+
 class CampusScene extends StatefulWidget {
   final Map<String, dynamic> config;
   final ValueChanged<Map<String, dynamic>> onEvent;
@@ -25,7 +27,7 @@ class _Scene extends State<CampusScene> {
   void initState() {
     super.initState();
     frame = web.HTMLIFrameElement()
-      ..src = 'scene.html?v=8'
+      ..src = 'scene.html?$kSceneAssetVersion'
       ..title = '三维校园'
       ..allowFullscreen = true;
     frame.style.cssText = 'border:0;width:100%;height:100%;display:block';
@@ -37,14 +39,17 @@ class _Scene extends State<CampusScene> {
       }
       final data = e.data.dartify();
       if (data is! String) return;
-      final event = jsonDecode(data) as Map<String, dynamic>;
-      if (event['kind'] == 'ready') {
-        _sceneReady = true;
-        _lastSentPayload = '';
-        send();
-      } else {
-        widget.onEvent(event);
-      }
+      try {
+        final decoded = jsonDecode(data);
+        if (decoded is! Map<String, dynamic>) return;
+        if (decoded['kind'] == 'ready') {
+          _sceneReady = true;
+          _lastSentPayload = '';
+          send();
+        } else {
+          widget.onEvent(decoded);
+        }
+      } catch (_) {}
     }).toJS;
     web.window.addEventListener('message', listener);
   }
@@ -69,6 +74,7 @@ class _Scene extends State<CampusScene> {
   @override
   void dispose() {
     web.window.removeEventListener('message', listener);
+    frame.src = 'about:blank';
     super.dispose();
   }
 
