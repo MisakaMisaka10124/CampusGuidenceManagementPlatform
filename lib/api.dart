@@ -1,18 +1,48 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'api_config.dart';
 import 'build_config.dart';
 import 'session_web.dart' if (dart.library.io) 'session_native.dart';
 
+export 'api_config.dart' show ApiHost, ApiPaths;
+
 typedef RowData = Map<String, dynamic>;
 
-class CampusApi {
-  final http.Client client = sessionClient();
+class ApiException implements Exception {
+  final String message;
+  final int statusCode;
+  final RowData data;
 
-  String get resolvedOrigin => BuildConfig.apiOrigin.isNotEmpty
-      ? BuildConfig.apiOrigin
+  const ApiException(
+    this.message, {
+    this.statusCode = 0,
+    this.data = const {},
+  });
+
+  @override
+  String toString() => message;
+}
+
+class CampusApi {
+  late final http.Client client = sessionClient(isTrustedOrigin: _isApiOrigin);
+
+  String get resolvedOrigin => ApiHost.override.isNotEmpty
+      ? ApiHost.override
       : defaultPlatformApiOrigin(BuildConfig.env);
+
+  bool _isApiOrigin(Uri target) {
+    try {
+      final base = Uri.parse(resolvedOrigin.trim());
+      return target.scheme == base.scheme &&
+          target.host.toLowerCase() == base.host.toLowerCase() &&
+          target.port == base.port;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// Preserves any sub-path prefix configured in CAMPUS_API (e.g. https://host/campus -> /campus/api/...).
   Uri endpoint(String path, [Map<String, String>? queryParameters]) {
@@ -24,15 +54,163 @@ class CampusApi {
     while (clean.startsWith('/')) {
       clean = clean.substring(1);
     }
-    final uri = Uri.parse('$base/api/$clean');
+    final uri = Uri.parse('$base/${ApiPaths.prefix}/$clean');
     if (queryParameters == null || queryParameters.isEmpty) return uri;
     return uri.replace(queryParameters: queryParameters);
   }
 
+  Future<bool> hasLocalSessionCookie() => hasStoredSessionCookie();
+
+  Future<void> clearLocalSession() => clearStoredSession();
+
+  bool get sessionNotPersisted => sessionPersistenceFailed();
+
+  /// Logs out locally while offline and makes sure the server session is revoked as soon
+  /// as the network is back, so the browser's HttpOnly cookie cannot silently revive it.
+  Future<void> logoutOffline() async {
+    markPendingServerLogout();
+    await clearStoredSession();
+  }
+
+  Future<void> flushPendingLogout() async {
+    if (!hasPendingServerLogout()) return;
+    await send(ApiPaths.logout, {});
+    clearPendingServerLogout();
+  }
+
+  Future<http.Response> _guard(
+    Future<http.Response> request, {
+    Duration timeout = ApiHost.requestTimeout,
+  }) async {
+    try {
+      return await request.timeout(timeout);
+    } on TimeoutException {
+      throw const ApiException('网络请求超时，请检查网络后重试');
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw const ApiException('无法连接服务器，请检查网络或服务地址');
+    }
+  }
+
+  static bool _isJsonResponse(http.Response r) =>
+      (r.headers['content-type'] ?? '').toLowerCase().contains('json');
+
+  static bool _isHtmlResponse(http.Response r) {
+    final type = (r.headers['content-type'] ?? '').toLowerCase();
+    if (type.contains('text/html')) return true;
+    final head = utf8
+        .decode(r.bodyBytes.take(64).toList(), allowMalformed: true)
+        .trimLeft()
+        .toLowerCase();
+    return head.startsWith('<!doctype html') || head.startsWith('<html');
+  }
+
+  static RowData? _tryDecodeMap(http.Response r) {
+    if (r.bodyBytes.isEmpty) return null;
+    try {
+      final raw = jsonDecode(utf8.decode(r.bodyBytes));
+      return raw is Map<String, dynamic> ? raw : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String _errorText(RowData decoded, String fallback) {
+    final e = decoded['error'];
+    if (e is String && e.trim().isNotEmpty) return e;
+    if (e != null) {
+      final s = e.toString().trim();
+      if (s.isNotEmpty) return s;
+    }
+    return fallback;
+  }
+
+  static ApiException _failure(http.Response r, {required bool write}) {
+    final decoded = _tryDecodeMap(r) ?? const <String, dynamic>{};
+    final fallback = switch (r.statusCode) {
+      401 => '请先登录',
+      403 => write ? '权限不足或需先修改初始密码' : '当前账号无权访问此功能',
+      409 => '数据冲突，请刷新后重试',
+      429 => write ? '操作过于频繁，请稍后再试' : '请求过于频繁，请稍后再试',
+      >= 300 && < 400 => '服务器返回了重定向（HTTP ${r.statusCode}），请检查服务地址或反向代理配置',
+      _ => write ? '提交失败（HTTP ${r.statusCode}）' : '请求失败（HTTP ${r.statusCode}）',
+    };
+    return ApiException(
+      _errorText(decoded, fallback),
+      statusCode: r.statusCode,
+      data: decoded,
+    );
+  }
+
+  /// Requires a 2xx JSON object response; HTML error pages from proxies are failures, not success.
+  RowData _requireJsonMap(http.Response r, String failMessage) {
+    if (r.statusCode < 200 || r.statusCode >= 300) {
+      final err = _failure(r, write: false);
+      throw ApiException(
+        err.data.isEmpty && r.statusCode >= 500 ? failMessage : err.message,
+        statusCode: r.statusCode,
+        data: err.data,
+      );
+    }
+    final decoded = _tryDecodeMap(r);
+    if (decoded == null || _isHtmlResponse(r)) {
+      throw ApiException(
+        '$failMessage（服务器返回了非预期的响应格式，可能是代理错误页）',
+        statusCode: r.statusCode,
+      );
+    }
+    return decoded;
+  }
+
+  Future<RowData> session() async {
+    final r = await _guard(client.get(endpoint(ApiPaths.session)));
+    return _requireJsonMap(r, '无法校验登录状态');
+  }
+
   Future<RowData> state() async {
-    final r = await client.get(endpoint('state'));
-    if (r.statusCode != 200) throw Exception('无法读取校园数据');
-    return jsonDecode(utf8.decode(r.bodyBytes)) as RowData;
+    final r = await _guard(client.get(endpoint(ApiPaths.state)));
+    return _requireJsonMap(r, '无法读取校园数据');
+  }
+
+  Future<RowData> weather() async {
+    final r = await _guard(client.get(endpoint(ApiPaths.weather)));
+    return _requireJsonMap(r, '无法读取校园气象信息');
+  }
+
+  Future<String> getText(
+    String path, [
+    Map<String, String>? queryParameters,
+  ]) async {
+    final r = await _guard(
+      client.get(endpoint(path, queryParameters)),
+      timeout: ApiHost.longRequestTimeout,
+    );
+    if (r.statusCode < 200 || r.statusCode >= 300) {
+      throw _failure(r, write: false);
+    }
+    if (_isHtmlResponse(r) || _isJsonResponse(r)) {
+      final decoded = _tryDecodeMap(r);
+      throw ApiException(
+        decoded != null
+            ? _errorText(decoded, '下载失败：服务器未返回文件内容')
+            : '下载失败：服务器返回了网页而非文件（可能是代理错误页或登录已失效）',
+        statusCode: r.statusCode,
+        data: decoded ?? const {},
+      );
+    }
+    return utf8.decode(r.bodyBytes);
+  }
+
+  Future<RowData> getJson(
+    String path, [
+    Map<String, String>? queryParameters,
+  ]) async {
+    final r = await _guard(client.get(endpoint(path, queryParameters)));
+    if (r.statusCode < 200 || r.statusCode >= 300) {
+      throw _failure(r, write: false);
+    }
+    return _requireJsonMap(r, '请求失败');
   }
 
   Future<RowData> captcha({
@@ -43,38 +221,50 @@ class CampusApi {
       'purpose': purpose,
       if (replaceId != null && replaceId.isNotEmpty) 'replace': replaceId,
     };
-    final r = await client.get(endpoint('captcha', q));
+    final r = await _guard(client.get(endpoint(ApiPaths.captcha, q)));
     if (r.statusCode == 429) {
-      throw Exception('验证码请求过于频繁，请稍后再试');
+      throw const ApiException('验证码请求过于频繁，请稍后再试', statusCode: 429);
     }
-    if (r.statusCode != 200) throw Exception('无法加载验证码');
-    return jsonDecode(utf8.decode(r.bodyBytes)) as RowData;
+    final data = _requireJsonMap(r, '无法加载验证码');
+    if (data['id'] is! String || data['image'] is! String) {
+      throw ApiException('无法加载验证码', statusCode: r.statusCode);
+    }
+    return data;
   }
 
   Future<RowData> send(String path, RowData body) async {
-    final r = await client.post(
-      endpoint(path),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(body),
-    );
-    RowData decoded = {};
-    if (r.bodyBytes.isNotEmpty) {
-      try {
-        final raw = jsonDecode(utf8.decode(r.bodyBytes));
-        if (raw is Map<String, dynamic>) decoded = raw;
-      } catch (_) {}
+    final normalized = path.trim().replaceAll('/', '');
+    final isLogout = normalized == ApiPaths.logout;
+    try {
+      final r = await _guard(
+        client.post(
+          endpoint(path),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode(body),
+        ),
+        timeout: ApiHost.longRequestTimeout,
+      );
+      if (r.statusCode < 200 || r.statusCode >= 300) {
+        throw _failure(r, write: true);
+      }
+      if (isLogout ||
+          normalized == ApiPaths.login ||
+          normalized == ApiPaths.register) {
+        clearPendingServerLogout();
+      }
+      if (r.bodyBytes.isEmpty) return <String, dynamic>{};
+      final decoded = _tryDecodeMap(r);
+      if (decoded == null || _isHtmlResponse(r)) {
+        throw ApiException(
+          '服务器返回了非预期的响应格式（可能是代理错误页），操作结果未知，请刷新后确认',
+          statusCode: r.statusCode,
+        );
+      }
+      return decoded;
+    } finally {
+      if (isLogout) {
+        await clearStoredSession();
+      }
     }
-    if (r.statusCode >= 400) {
-      final message = (decoded['error'] as String?) ??
-          switch (r.statusCode) {
-            401 => '请先登录',
-            403 => '权限不足或需先修改初始密码',
-            409 => '数据冲突，请刷新后重试',
-            429 => '操作过于频繁，请稍后再试',
-            _ => '提交失败（HTTP ${r.statusCode}）',
-          };
-      throw Exception(message);
-    }
-    return decoded;
   }
 }

@@ -1,0 +1,7 @@
+// Local iOS signing override template (F-47)
+// Copy this file to `LocalSigning.xcconfig` (which is gitignored) and fill in your Apple Team ID.
+// Note: `Runner.xcodeproj/project.pbxproj` uses `objectVersion = 60`, which requires Xcode 16+.
+//
+// DEVELOPMENT_TEAM = YOUR_APPLE_TEAM_ID
+// CAMPUS_BUNDLE_ID = cn.campusatlas.campusAtlas
+// CODE_SIGN_STYLE = Automatic

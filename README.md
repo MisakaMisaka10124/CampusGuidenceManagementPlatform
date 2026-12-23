@@ -8,9 +8,13 @@
 
 | 版本 (`ENV`) | Bundle ID (`PRODUCT_BUNDLE_IDENTIFIER`) | 桌面名称 | 默认接口 (`config/*.json`) | ATS 安全策略 | Release 混淆 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `dev` | `cn.campusatlas.campusAtlas.dev` | 校园图景 Dev | `http://127.0.0.1:5180` | 允许本地回环/局域网联调 | 关闭 |
-| `staging` | `cn.campusatlas.campusAtlas.staging` | 校园图景 Beta | `https://staging-campus.example.edu.cn` | 公网强制 HTTPS | 关闭 |
-| `prod` | `cn.campusatlas.campusAtlas` | 校园图景 | `https://campus.example.edu.cn` | 公网强制 HTTPS | Dart 符号剥离与代码混淆 |
+| `dev` | `cn.campusatlas.campusAtlas.dev` | 校园图景 Dev | 不写，由 `lib/api_config.dart` 推导为 `http://127.0.0.1:5180` | 允许本地回环/局域网联调 | 关闭 |
+| `staging` | `cn.campusatlas.campusAtlas.staging` | 校园图景 Beta | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 公网强制 HTTPS | 关闭 |
+| `prod` | `cn.campusatlas.campusAtlas` | 校园图景 | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 公网强制 HTTPS | Dart 符号剥离与代码混淆 |
+
+Xcode 直接运行时 Debug 默认 dev、Release 默认 prod；`build_ios.sh` 会临时写入 `ios/Flutter/ActiveEnv.xcconfig` 切换环境并在结束后删除。签名团队写在 `ios/Flutter/LocalSigning.xcconfig`（参考 `.example`，已 gitignore）。
+
+主机位与网络位统一在 `lib/api_config.dart`（`ApiHost` / `ApiPaths`）维护，本分支 `lib/` 由 main 的 `frontend/lib/` 镜像同步，不要在分支上单独改。
 
 ## 编译命令
 
@@ -20,18 +24,18 @@
 # 1. 开发联调版（iOS 模拟器 Debug 包，直连本机 5180 后端）
 ./build_ios.sh dev simulator
 
-# 2. 预发布测试版（真机免签 Release 包）
-./build_ios.sh staging release
+# 2. 预发布测试版（--no-codesign 产物仅用于验证编译，不能直接装到真机）
+CAMPUS_API=https://staging.真实域名 ./build_ios.sh staging release
 
 # 3. 正式上线版（开启 Dart 混淆与符号分离）
-./build_ios.sh prod release
+CAMPUS_API=https://真实域名 ./build_ios.sh prod release
 
 # 4. 导出 App Store / TestFlight 归档包 (.ipa)
-./build_ios.sh prod ipa
+CAMPUS_API=https://真实域名 ./build_ios.sh prod ipa
 ```
 
-也可直接调用 `flutter` CLI 并覆盖自定义后端域名：
+真机联调时用 `CAMPUS_DEV_HOST=开发机局域网IP ./build_ios.sh dev ...` 指定开发机地址。也可直接调用 `flutter` CLI：
 
 ```sh
-flutter run --dart-define-from-file=config/dev.json --dart-define=CAMPUS_API=http://192.168.1.100:5180
+flutter run --dart-define-from-file=config/dev.json --dart-define=CAMPUS_DEV_HOST=192.168.1.100
 ```

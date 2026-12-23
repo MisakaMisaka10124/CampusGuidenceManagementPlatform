@@ -1,3 +1,4 @@
-PRODUCT_BUNDLE_IDENTIFIER = cn.campusatlas.campusAtlas
+// Production environment (F-46)
+CAMPUS_BUNDLE_ID = cn.campusatlas.campusAtlas
 APP_DISPLAY_NAME = 校园图景
-IPHONEOS_DEPLOYMENT_TARGET = 13.0
+IPHONEOS_DEPLOYMENT_TARGET = 15.0

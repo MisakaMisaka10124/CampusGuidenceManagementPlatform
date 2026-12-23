@@ -1,3 +1,4 @@
-PRODUCT_BUNDLE_IDENTIFIER = cn.campusatlas.campusAtlas.staging
+// Staging environment (F-46)
+CAMPUS_BUNDLE_ID = cn.campusatlas.campusAtlas.staging
 APP_DISPLAY_NAME = 校园图景 Beta
-IPHONEOS_DEPLOYMENT_TARGET = 13.0
+IPHONEOS_DEPLOYMENT_TARGET = 15.0

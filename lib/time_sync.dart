@@ -9,10 +9,15 @@ import 'time_sync_native.dart'
 /// Standalone Frontend Standard Time & Academic Week Service:
 /// 1. Independently calibrates network standard time (NTP / RTT-compensated time) on startup;
 /// 2. Automatically schedules daily re-calibration at 00:00:00 (Campus Midnight UTC+8);
-/// 3. Computes authoritative Campus UTC+8 clock, current teaching week, and odd/even week parity.
+/// 3. Accepts authoritative backend clock correction whenever drift exceeds safety tolerance;
+/// 4. Surfaces fallback/error warnings clearly to the UI.
 class CampusTimeSync extends ChangeNotifier {
+  static const int _backendCorrectionDriftThresholdMs = 1500;
+
   int _offsetMs = 0;
   String _source = '本地时钟（待校准）';
+  String _warning = '';
+  bool _usedFallback = false;
   DateTime? _lastCalibratedUtc;
   bool _calibrating = false;
   Timer? _midnightTimer;
@@ -20,7 +25,10 @@ class CampusTimeSync extends ChangeNotifier {
 
   int get offsetMs => _offsetMs;
   String get source => _source;
+  String get warning => _warning;
+  bool get usedFallback => _usedFallback;
   bool get isCalibrating => _calibrating;
+  DateTime? get lastCalibratedAt => _lastCalibratedUtc;
 
   /// Authoritative calibrated UTC timestamp.
   DateTime get utcNow =>
@@ -73,7 +81,7 @@ class CampusTimeSync extends ChangeNotifier {
     return (diffDays ~/ 7) + 1;
   }
 
-  /// Starts immediate startup calibration, 30-second UI clock ticker, and daily 00:00:00 midnight auto-calibration.
+  /// Starts immediate startup calibration, 15-second UI clock ticker, and daily 00:00:00 midnight auto-calibration.
   void start({
     required Uri Function() timeEndpointBuilder,
     required http.Client client,
@@ -117,12 +125,13 @@ class CampusTimeSync extends ChangeNotifier {
     });
   }
 
-  Future<void> calibrateNow({
+  /// Returns true when network/backend calibration succeeded, false when offline fallback was used.
+  Future<bool> calibrateNow({
     required Uri timeEndpoint,
     required http.Client client,
     String trigger = 'manual',
   }) async {
-    if (_calibrating) return;
+    if (_calibrating) return false;
     _calibrating = true;
     notifyListeners();
     try {
@@ -130,29 +139,60 @@ class CampusTimeSync extends ChangeNotifier {
       if (result != null) {
         _offsetMs = result.$1;
         _source = result.$2;
+        _warning = (result.$3 ?? '').trim();
+        _usedFallback = _warning.isNotEmpty || _source.contains('回退');
         _lastCalibratedUtc = DateTime.now().toUtc().add(
           Duration(milliseconds: _offsetMs),
         );
-      } else if (_lastCalibratedUtc == null) {
+        return true;
+      }
+      _usedFallback = true;
+      _warning = '网络授时与后端时间服务暂不可达，当前使用本地回退时钟';
+      if (_lastCalibratedUtc == null) {
         _source = '本地标准时钟（离线回退）';
         _lastCalibratedUtc = DateTime.now().toUtc();
       }
+      return false;
     } finally {
       _calibrating = false;
       notifyListeners();
     }
   }
 
-  /// Syncs fallback offset from `/api/state` only if standalone calibration hasn't succeeded yet.
-  void absorbBackendFallback(dynamic serverEpochMs, String? backendSource) {
-    if (_lastCalibratedUtc != null && !_source.contains('离线')) return;
-    if (serverEpochMs is num) {
-      final localMs = DateTime.now().toUtc().millisecondsSinceEpoch;
-      _offsetMs = serverEpochMs.toInt() - localMs;
-      _source = '同步后端授时(${backendSource ?? 'NTP'})';
+  /// Accepts authoritative backend time from `/api/state`:
+  /// - Always applies if uncalibrated or currently on offline fallback;
+  /// - Also corrects previously calibrated frontend clocks if drift from backend exceeds 1.5s.
+  void absorbBackendFallback(
+    dynamic serverEpochMs,
+    String? backendSource, [
+    String? backendWarning,
+  ]) {
+    if (serverEpochMs is! num) return;
+    final remoteMs = serverEpochMs.toInt();
+    final year = DateTime.fromMillisecondsSinceEpoch(remoteMs, isUtc: true).year;
+    if (year < 2024 || year > 2100) return;
+
+    final localMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+    final currentCalibratedMs = localMs + _offsetMs;
+    final driftFromServerMs = (remoteMs - currentCalibratedMs).abs();
+    final isOffline = _lastCalibratedUtc == null || _source.contains('离线');
+    final serverWarn = (backendWarning ?? '').trim();
+
+    if (isOffline || driftFromServerMs > _backendCorrectionDriftThresholdMs) {
+      _offsetMs = remoteMs - localMs;
+      final tag = backendSource?.isNotEmpty == true ? backendSource! : 'NTP';
+      _source = isOffline ? '同步后端授时($tag)' : '后端权威纠偏($tag)';
+      _warning = serverWarn.isNotEmpty
+          ? serverWarn
+          : (!isOffline ? '已按后端权威时间完成纠偏（消除 ${driftFromServerMs}ms 偏差）' : '');
+      _usedFallback = _warning.isNotEmpty;
       _lastCalibratedUtc = DateTime.now().toUtc().add(
         Duration(milliseconds: _offsetMs),
       );
+      notifyListeners();
+    } else if (serverWarn != _warning && _source.contains('后端')) {
+      _warning = serverWarn;
+      _usedFallback = _warning.isNotEmpty;
       notifyListeners();
     }
   }

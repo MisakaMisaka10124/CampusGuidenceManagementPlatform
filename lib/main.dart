@@ -4,7 +4,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show lerpDouble;
 
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show Clipboard, ClipboardData, LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
@@ -12,13 +13,19 @@ import 'api.dart';
 import 'build_config.dart';
 import 'design.dart';
 import 'navigation.dart';
+import 'qr_code.dart';
 import 'scene/scene.dart';
 import 'time_sync.dart';
 
 part 'resources.dart';
 part 'workbench.dart';
 
-void main() => runApp(const CampusApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await initSavedDarkMode();
+  await initSavedBookingTemplates();
+  runApp(const CampusApp());
+}
 
 class CampusApp extends StatefulWidget {
   const CampusApp({super.key});
@@ -155,7 +162,10 @@ const icons = [
   Icons.space_dashboard_rounded,
 ];
 
-String safeStr(dynamic v) => v?.toString() ?? '';
+String safeStr(dynamic v, [String fallback = '']) {
+  final s = v?.toString() ?? '';
+  return s.isEmpty ? fallback : s;
+}
 int safeInt(dynamic v, [int fallback = 0]) => v is int
     ? v
     : (v is num ? v.round() : (int.tryParse(v?.toString() ?? '') ?? fallback));
@@ -182,6 +192,9 @@ String formatTimestamp(dynamic raw) {
 
 String roleLabel(String? r) => switch (r) {
   'admin' => '管理员',
+  'dept_admin' => '院系管理员',
+  'maintainer' => '维修专员',
+  'observer' => '只读观察员',
   'teacher' => '教师',
   'student' => '学生',
   'disabled' => '已停用',
@@ -238,7 +251,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       adminSelectedClassId = '',
       adminSelectedTeacherId = '',
       adminSelectedRoomId = '',
-      finderBuilding = '';
+      finderBuilding = '',
+      lastUserImportSummary = '',
+      lastUserImportExportToken = '',
+      lastUserImportCsvCache = '',
+      lastCourseImportSummary = '',
+      lastClassRoomImportSummary = '';
+  List<RowData> lastUserImportRows = const [];
+  List<RowData> lastCourseImportRows = const [];
+  List<RowData> lastClassRoomImportRows = const [];
   int page = 0,
       _targetPage = 0,
       start = _initialSlotStart(),
@@ -267,29 +288,44 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       finderNeedBoard = false,
       _returnToPortraitSettings = false,
       _wasNarrow = false,
-      _promptedForcePassword = false;
-  List<_BookingTemplate> bookingTemplates = [
-    const _BookingTemplate(
-      title: '研讨室连排自习',
-      roomId: 'main103',
-      start: 840,
-      end: 960,
-      purpose: '课程小组研讨与自习',
-    ),
-    const _BookingTemplate(
-      title: '晚间社团例会',
-      roomId: 'arts102',
-      start: 1140,
-      end: 1260,
-      purpose: '学生社团每周例会',
-    ),
-  ];
+      _promptedForcePassword = false,
+      _userPickedSlot = false,
+      _userPinnedWeek = false,
+      _ntpSlotSynced = false,
+      _deepLinkApplied = false,
+      flowEnabled = false,
+      evacActive = false;
+  String dayPhaseOverride = 'auto',
+      weatherOverride = 'auto',
+      flowDirection = 'out',
+      evacIncidentId = '',
+      evacIncidentType = '火情演练',
+      evacAssemblyId = 'track';
+  double evacBlockRadius = 60.0;
+  int evacFocusCount = 0;
+  RowData? weatherInfo;
+  List<List<List<double>>>? _cachedFlowPaths;
+  List<List<List<double>>> evacRoutes = const [];
+  List<_BookingTemplate> bookingTemplates = const [];
+  final ValueNotifier<int> dataRevision = ValueNotifier<int>(0);
+  final ValueNotifier<int> clockRevision = ValueNotifier<int>(0);
+  final Set<String> _inFlightSubmits = <String>{};
+  Map<String, List<RowData>> _rowsCache = const {};
+  Map<String, RowData> _buildingById = const {};
+  Map<String, RowData> _roomById = const {};
+  Map<String, RowData> _classById = const {};
+  Map<String, List<RowData>> _coursesByRoom = const {};
+  Map<String, List<RowData>> _busyByRoom = const {};
+  Map<String, List<RowData>> _maintByBuilding = const {};
+  int _lastAcademicWeek = 0;
+  DateTime? _lastCampusDay;
   double navButtonY = 230;
   Timer? syncTimer;
   int requestVersion = 0;
   final scaffold = GlobalKey<ScaffoldState>();
   final TextEditingController globalSearchCtrl = TextEditingController();
   final FocusNode globalSearchFocus = FocusNode();
+  final TextEditingController roomQueryCtrl = TextEditingController();
 
   late final AnimationController reveal = AnimationController(
     vsync: this,
@@ -315,20 +351,182 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   Offset revealCenter = Offset.zero;
 
-  List<RowData> rows(String k) {
-    final raw = data?[k];
-    if (raw is! List) return const [];
-    return raw
-        .whereType<Map>()
-        .map((m) => Map<String, dynamic>.from(m))
-        .toList();
+  void _rebuildDataIndexes(RowData? fresh) {
+    if (fresh == null) {
+      _rowsCache = const {};
+      _buildingById = const {};
+      _roomById = const {};
+      _classById = const {};
+      _coursesByRoom = const {};
+      _busyByRoom = const {};
+      _maintByBuilding = const {};
+      dataRevision.value++;
+      return;
+    }
+    final nextCache = <String, List<RowData>>{};
+    for (final entry in fresh.entries) {
+      final raw = entry.value;
+      if (raw is List) {
+        nextCache[entry.key] = List<RowData>.unmodifiable(
+          raw.whereType<Map>().map((m) => Map<String, dynamic>.from(m)),
+        );
+      }
+    }
+    _rowsCache = nextCache;
+    _buildingById = {
+      for (final b in (nextCache['buildings'] ?? const <RowData>[]))
+        safeStr(b['id']): b,
+    };
+    _roomById = {
+      for (final r in (nextCache['rooms'] ?? const <RowData>[]))
+        safeStr(r['id']): r,
+    };
+    _classById = {
+      for (final c in (nextCache['classes'] ?? const <RowData>[]))
+        safeStr(c['id']).toLowerCase(): c,
+    };
+    final cByRoom = <String, List<RowData>>{};
+    for (final c in (nextCache['courses'] ?? const <RowData>[])) {
+      cByRoom.putIfAbsent(safeStr(c['room']), () => <RowData>[]).add(c);
+    }
+    _coursesByRoom = cByRoom;
+
+    final bByRoom = <String, List<RowData>>{};
+    for (final b in (nextCache['busy'] ?? const <RowData>[])) {
+      bByRoom.putIfAbsent(safeStr(b['room']), () => <RowData>[]).add(b);
+    }
+    _busyByRoom = bByRoom;
+
+    final mByBld = <String, List<RowData>>{};
+    for (final m in (nextCache['maintenance'] ?? const <RowData>[])) {
+      mByBld.putIfAbsent(safeStr(m['building']), () => <RowData>[]).add(m);
+    }
+    _maintByBuilding = mByBld;
+
+    // Keep route endpoints valid against real buildings
+    final bList = nextCache['buildings'] ?? const <RowData>[];
+    if (bList.isNotEmpty) {
+      if (!_buildingById.containsKey(routeA)) {
+        routeA = safeStr(bList.first['id']);
+      }
+      if (!_buildingById.containsKey(routeB) || routeB == routeA) {
+        final other = bList.firstWhere(
+          (b) => safeStr(b['id']) != routeA,
+          orElse: () => bList.first,
+        );
+        routeB = safeStr(other['id']);
+      }
+    }
+    _syncBookingTemplatesWithRooms();
+    dataRevision.value++;
   }
+
+  void _loadPersistedBookingTemplates() {
+    final raw = loadSavedBookingTemplates().trim();
+    if (raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        final loaded = <_BookingTemplate>[];
+        for (final item in decoded) {
+          if (item is Map) {
+            final roomId = safeStr(item['roomId']).trim();
+            final title = safeStr(item['title']).trim();
+            final purpose = safeStr(item['purpose']).trim();
+            final st = safeInt(item['start'], 840).clamp(0, 1410);
+            final en = safeInt(item['end'], 960).clamp(st + 30, 1440);
+            if (roomId.isNotEmpty && title.isNotEmpty) {
+              loaded.add(
+                _BookingTemplate(
+                  title: title,
+                  roomId: roomId,
+                  start: st,
+                  end: en,
+                  purpose: purpose.isNotEmpty ? purpose : title,
+                ),
+              );
+            }
+          }
+        }
+        bookingTemplates = loaded;
+      }
+    } catch (_) {}
+  }
+
+  void _syncBookingTemplatesWithRooms() {
+    if (bookingTemplates.isNotEmpty) return;
+    final teaching = rooms
+        .where((r) => !const ['房间', '场地'].contains(safeStr(r['kind'])))
+        .toList();
+    if (teaching.isEmpty) return;
+    final first = teaching.first;
+    final second = teaching.length > 1 ? teaching[1] : teaching.first;
+    bookingTemplates = [
+      _BookingTemplate(
+        title: '研讨自习预约',
+        roomId: safeStr(first['id']),
+        start: 840,
+        end: 960,
+        purpose: '课程小组研讨与自习',
+      ),
+      if (second['id'] != first['id'])
+        _BookingTemplate(
+          title: '晚间活动例会',
+          roomId: safeStr(second['id']),
+          start: 1140,
+          end: 1260,
+          purpose: '学生社团与团队例会',
+        ),
+    ];
+  }
+
+  void persistBookingTemplates(List<_BookingTemplate> next) {
+    bookingTemplates = next.take(6).toList();
+    final encoded = jsonEncode([
+      for (final t in bookingTemplates)
+        {
+          'title': t.title,
+          'roomId': t.roomId,
+          'start': t.start,
+          'end': t.end,
+          'purpose': t.purpose,
+        },
+    ]);
+    saveBookingTemplates(encoded);
+  }
+
+  void resetRoomFilters({
+    String building = '',
+    String query = '',
+    bool finder = false,
+    bool resetDate = false,
+  }) {
+    roomQueryCtrl.text = query;
+    updateView(() {
+      roomFinderMode = finder;
+      roomBuilding = building;
+      floor = 0;
+      capacity = 0;
+      roomDevice = '';
+      roomQuery = query;
+      onlyFree = false;
+      if (resetDate) {
+        date = campusToday;
+      }
+    });
+  }
+
+  List<RowData> rows(String k) => _rowsCache[k] ?? const [];
 
   bool get signed => data?['user'] != null;
   bool get admin => data?['admin'] == true;
   bool get teacher => data?['teacher'] == true;
   bool get mustChangePassword => signed && data?['mustChangePassword'] == true;
   String get currentRole => safeStr(data?['role']);
+  List<String> get permissions =>
+      (data?['permissions'] as List? ?? const []).map((e) => e.toString()).toList();
+  bool hasPermission(String perm) =>
+      admin || permissions.contains('*') || permissions.contains(perm);
   int get unreadNotifications => safeInt(data?['unreadNotifications']);
 
   DateTime get campusNow => timeSync.campusNow;
@@ -426,8 +624,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   List<RowData> get classes => rows('classes');
   String className(String id) {
     if (id.isEmpty) return '未分配班级';
-    final c = classes.firstWhere((c) => c['id'] == id, orElse: () => {});
-    return safeStr(c['name']).isNotEmpty ? safeStr(c['name']) : id;
+    final c = _classById[id.toLowerCase()];
+    final n = safeStr(c?['name']);
+    return n.isNotEmpty ? n : id;
   }
 
   String get userRealOrAccount {
@@ -444,16 +643,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   List<RowData> get buildings => rows('buildings');
   List<RowData> get rooms => rows('rooms');
-  RowData building(String id) =>
-      buildings.firstWhere((b) => b['id'] == id, orElse: () => {});
+  RowData building(String id) => _buildingById[id] ?? const {};
   String buildingName(String id) {
-    final n = safeStr(building(id)['name']);
+    final n = safeStr(_buildingById[id]?['name']);
     return n.isNotEmpty ? n : id;
   }
 
   String roomName(String id) {
-    final r = rooms.firstWhere((r) => r['id'] == id, orElse: () => {});
-    return r.isEmpty
+    final r = _roomById[id];
+    return r == null
         ? '整栋建筑'
         : '${buildingName(safeStr(r['building']))} · ${safeStr(r['name'])}';
   }
@@ -479,12 +677,56 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   );
 
   void _onTimeTick() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    // Update lightweight clock listeners without rebuilding entire widget tree every tick (F-29)
+    clockRevision.value++;
+
+    final today = campusToday;
+    final curWeek = currentAcademicWeek;
+    bool needRootRebuild = false;
+
+    // On first valid NTP sync, align default slot to NTP campusNow unless user manually picked one (F-27)
+    if (!_ntpSlotSynced && !_userPickedSlot && timeSync.lastCalibratedAt != null) {
+      _ntpSlotSynced = true;
+      final now = campusNow;
+      final nextStart = (((now.hour * 60 + now.minute + 29) ~/ 30) * 30).clamp(480, 1350);
+      if (start != nextStart || !DateTime(date.year, date.month, date.day).isAtSameMomentAs(today)) {
+        date = today;
+        start = nextStart;
+        end = (nextStart + 90).clamp(30, 1440);
+        needRootRebuild = true;
+      }
+    }
+
+    // Auto-advance date & academic week across midnight (F-27, F-34)
+    if (_lastCampusDay == null || !_lastCampusDay!.isAtSameMomentAs(today)) {
+      _lastCampusDay = today;
+      if (DateTime(date.year, date.month, date.day).isBefore(today)) {
+        date = today;
+        needRootRebuild = true;
+      }
+      if (!_userPinnedWeek && viewingWeek != curWeek) {
+        viewingWeek = curWeek;
+        needRootRebuild = true;
+      }
+      _lastAcademicWeek = curWeek;
+    } else if (_lastAcademicWeek != curWeek) {
+      _lastAcademicWeek = curWeek;
+      if (!_userPinnedWeek) {
+        viewingWeek = curWeek;
+        needRootRebuild = true;
+      }
+    }
+
+    if (needRootRebuild) {
+      setState(() {});
+    }
   }
 
   @override
   void initState() {
     super.initState();
+    _loadPersistedBookingTemplates();
     for (final ctrl in [reveal, navCtrl, settingsCtrl]) {
       ctrl.addStatusListener((_) {
         if (mounted) setState(() {});
@@ -497,12 +739,158 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     });
     timeSync.addListener(_onTimeTick);
     timeSync.start(
-      timeEndpointBuilder: () => api.endpoint('time'),
+      timeEndpointBuilder: () => api.endpoint(ApiPaths.time),
       client: api.client,
     );
     date = timeSync.campusToday;
-    refresh();
+    _lastCampusDay = date;
+    _bootstrapSessionAndLoad();
     syncTimer = Timer.periodic(const Duration(seconds: 30), (_) => refresh());
+  }
+
+  /// Cold-start persistent session verification (F-41): validates any stored cookie
+  /// via `/api/session`, clears stale credentials on expiry/revocation, then loads state.
+  Future<void> _bootstrapSessionAndLoad() async {
+    bool expiredDetected = false;
+    try {
+      final hadLocal = await api.hasLocalSessionCookie();
+      final res = await api.session();
+      final isAuth = res['authenticated'] == true;
+      final isExpired = res['expired'] == true;
+      if (isExpired || (hadLocal && !isAuth)) {
+        await api.clearLocalSession();
+        expiredDetected = true;
+      }
+    } catch (_) {
+      // Offline or unreachable at startup: fall through to refresh() error handling
+    }
+    await refresh();
+    unawaited(_loadWeather());
+    if (expiredDetected && mounted) {
+      message('登录状态已过期或已在其他设备失效，请重新登录');
+    }
+  }
+
+  Future<void> _loadWeather({bool showNotice = false}) async {
+    try {
+      final w = await api.weather();
+      if (mounted) {
+        setState(() => weatherInfo = w);
+        if (showNotice) {
+          message('已同步气象：${safeStr(w['label'], '晴朗')} ${w['tempC'] ?? '--'}°C');
+        }
+      }
+    } catch (_) {
+      if (showNotice && mounted) {
+        message('气象服务暂不可用，已切换至离线默认晴朗模式');
+      }
+    }
+  }
+
+  String get effectiveDayPhase {
+    if (dayPhaseOverride != 'auto') return dayPhaseOverride;
+    final fromApi = safeStr(weatherInfo?['dayPhase']);
+    if (fromApi.isNotEmpty) return fromApi;
+    final h = campusNow.hour;
+    if (h >= 6 && h < 9) return 'dawn';
+    if (h >= 9 && h < 17) return 'noon';
+    if (h >= 17 && h < 19) return 'dusk';
+    return 'night';
+  }
+
+  String get effectiveWeather {
+    if (weatherOverride != 'auto') return weatherOverride;
+    final fromApi = safeStr(weatherInfo?['condition']);
+    return fromApi.isNotEmpty ? fromApi : 'clear';
+  }
+
+  String _dayPhaseLabel(String phase) => switch (phase) {
+    'dawn' => '晨曦',
+    'noon' => '正午',
+    'dusk' => '黄昏',
+    'night' => '夜间',
+    _ => '自动',
+  };
+
+  String _weatherLabel(String w) => switch (w) {
+    'clear' => '晴朗',
+    'rain' => '降雨',
+    'snow' => '降雪',
+    'fog' => '轻雾',
+    _ => '自动',
+  };
+
+  List<List<List<double>>> _ensureFlowPaths() {
+    if (_cachedFlowPaths != null && _cachedFlowPaths!.isNotEmpty) {
+      return _cachedFlowPaths!;
+    }
+    if (buildings.isEmpty) return const [];
+    final paths = CampusNavigator.buildCampusFlowPaths(buildings);
+    if (paths.isNotEmpty) _cachedFlowPaths = paths;
+    return paths;
+  }
+
+  Map<String, dynamic>? _buildEvacScenePayload() {
+    if (!evacActive || evacIncidentId.isEmpty) return null;
+    final b = _buildingById[evacIncidentId];
+    if (b == null) return null;
+    final assembly = CampusNavigator.safeAssemblyPoints.firstWhere(
+      (p) => p['id'] == evacAssemblyId,
+      orElse: () => CampusNavigator.safeAssemblyPoints.first,
+    );
+    return {
+      'active': true,
+      'incident': [
+        ((b['x'] as num?) ?? 0).toDouble(),
+        ((b['z'] as num?) ?? 0).toDouble(),
+      ],
+      'radius': evacBlockRadius,
+      'assembly': [
+        (assembly['x'] as double),
+        (assembly['z'] as double),
+      ],
+      'routes': evacRoutes,
+    };
+  }
+
+  void _applyInitialDeepLinkIfNeeded() {
+    if (_deepLinkApplied || buildings.isEmpty) return;
+    _deepLinkApplied = true;
+    final params = readInitialShareParams();
+    final kind = params['share'] ?? '';
+    if (kind.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (kind == 'building') {
+        final bid = params['id'] ?? '';
+        final b = _buildingById[bid];
+        if (b != null) {
+          choose(bid, locate: true);
+          buildingDetails(b);
+        }
+      } else if (kind == 'room') {
+        final rid = params['id'] ?? '';
+        final r = _roomById[rid];
+        if (r != null) {
+          choose(safeStr(r['building']), locate: true);
+          schedule(r);
+        }
+      } else if (kind == 'route') {
+        final from = params['from'] ?? '';
+        final to = params['to'] ?? '';
+        if (_buildingById.containsKey(from) &&
+            _buildingById.containsKey(to) &&
+            from != to) {
+          setState(() {
+            routeA = from;
+            routeB = to;
+            navigating = true;
+            navFocus++;
+          });
+          message('已加载分享导航：${buildingName(from)} → ${buildingName(to)}');
+        }
+      }
+    });
   }
 
   @override
@@ -512,6 +900,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     timeSync.dispose();
     globalSearchCtrl.dispose();
     globalSearchFocus.dispose();
+    roomQueryCtrl.dispose();
+    dataRevision.dispose();
+    clockRevision.dispose();
     reveal.dispose();
     navCtrl.dispose();
     profileCtrl.dispose();
@@ -520,28 +911,48 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     super.dispose();
   }
 
-  Future<void> refresh() async {
-    final version = ++requestVersion;
+  Future<bool>? _latestRefresh;
+
+  /// A superseded call resolves with the outcome of the newest refresh, never a bare `true`.
+  Future<bool> refresh() {
+    final run = _refreshOnce(++requestVersion);
+    _latestRefresh = run;
+    return run.then((ok) {
+      final latest = _latestRefresh;
+      if (latest == null || identical(latest, run)) return ok;
+      return latest;
+    });
+  }
+
+  Future<bool> _refreshOnce(int version) async {
     try {
+      await api.flushPendingLogout();
       final fresh = await api.state();
       if (mounted && version == requestVersion) {
+        final prevUser = safeStr(data?['user']);
+        final nextUser = safeStr(fresh['user']);
+        if (prevUser.isNotEmpty && prevUser != nextUser) _clearPrivateCaches();
         final cal = fresh['timeCalibration'];
         if (cal is Map) {
           timeSync.absorbBackendFallback(
             cal['epochMs'],
             cal['source'] as String?,
+            cal['warning'] as String?,
           );
         }
         final needsForcedPwd =
             fresh['user'] != null && fresh['mustChangePassword'] == true;
         setState(() {
           data = fresh;
+          _rebuildDataIndexes(fresh);
           error = '';
           syncStale = false;
           if (!needsForcedPwd) _promptedForcePassword = false;
-          if (viewingWeek <= 0) {
-            viewingWeek = currentAcademicWeek;
+          final curW = currentAcademicWeek;
+          if (viewingWeek <= 0 || (!_userPinnedWeek && _lastAcademicWeek != curW)) {
+            viewingWeek = curW;
           }
+          _lastAcademicWeek = curW;
           if (DateTime(date.year, date.month, date.day).isBefore(campusToday)) {
             date = campusToday;
           }
@@ -553,6 +964,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             reveal.value = 0;
           }
         });
+        _applyInitialDeepLinkIfNeeded();
         if (needsForcedPwd && !_promptedForcePassword) {
           _promptedForcePassword = true;
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -561,7 +973,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             }
           });
         }
+        return true;
       }
+      return version != requestVersion;
     } catch (_) {
       if (mounted && version == requestVersion) {
         setState(() {
@@ -572,6 +986,78 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           }
         });
       }
+      return false;
+    }
+  }
+
+  /// Drops everything that belongs to the previous account, including the one-time initial
+  /// password CSV and import reports, so a different user on this device can never see them.
+  void _clearPrivateCaches() {
+    lastUserImportSummary = '';
+    lastUserImportExportToken = '';
+    lastUserImportCsvCache = '';
+    lastCourseImportSummary = '';
+    lastClassRoomImportSummary = '';
+    lastUserImportRows = const [];
+    lastCourseImportRows = const [];
+    lastClassRoomImportRows = const [];
+    adminSelectedClassId = '';
+    adminSelectedTeacherId = '';
+    adminSelectedRoomId = '';
+  }
+
+  void _clearLocalAuthView() {
+    _clearPrivateCaches();
+    if (data == null) return;
+    final cleared = Map<String, dynamic>.from(data!);
+    cleared['user'] = null;
+    cleared['role'] = '';
+    cleared['realName'] = '';
+    cleared['classId'] = '';
+    cleared['code'] = '';
+    cleared['phone'] = '';
+    cleared['admin'] = false;
+    cleared['teacher'] = false;
+    cleared['mustChangePassword'] = false;
+    cleared['unreadNotifications'] = 0;
+    cleared['notifications'] = const [];
+    cleared['bookings'] = const [];
+    cleared['waitlists'] = const [];
+    cleared['repairs'] = const [];
+    cleared['accounts'] = const [];
+    setState(() {
+      data = cleared;
+      _rebuildDataIndexes(cleared);
+      _promptedForcePassword = false;
+      if (page == 5 || page == 7) {
+        page = 0;
+        _targetPage = 0;
+        reveal.value = 0;
+      }
+    });
+  }
+
+  Future<void> logout() async {
+    const lockKey = 'logout';
+    if (_inFlightSubmits.contains(lockKey)) return;
+    _inFlightSubmits.add(lockKey);
+    bool serverOk = true;
+    try {
+      await api.send(ApiPaths.logout, {});
+    } catch (_) {
+      serverOk = false;
+      await api.logoutOffline();
+    } finally {
+      _inFlightSubmits.remove(lockKey);
+    }
+    _clearLocalAuthView();
+    final synced = await refresh();
+    if (!serverOk) {
+      message('本地登录状态已清除（离线退出），联网后将自动同步访客数据');
+    } else if (!synced) {
+      message('已退出登录（访客模式），但刷新公开数据失败，请稍后重试');
+    } else {
+      message('已退出登录');
     }
   }
 
@@ -584,13 +1070,33 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   }
 
   Future<bool> submit(String path, RowData body) async {
+    final normalizedPath = path.trim().replaceFirst(RegExp(r'^/+'), '');
+    if (mustChangePassword &&
+        !ApiPaths.passwordGateExempt.contains(normalizedPath)) {
+      message('当前账号需先修改初始密码，完成修改后方可执行业务操作');
+      changePassword(forced: true);
+      return false;
+    }
+    // Lock per identical request so a double tap is ignored, while approving a second
+    // item on the same endpoint is still sent.
+    final lockKey = '$normalizedPath ${jsonEncode(body)}';
+    if (_inFlightSubmits.contains(lockKey)) {
+      message('该操作正在提交中，请稍候');
+      return false;
+    }
+    _inFlightSubmits.add(lockKey);
     try {
       await api.send(path, body);
-      await refresh();
+      final synced = await refresh();
+      if (!synced) {
+        message('操作已写入服务器，但同步最新数据失败，请稍后手动刷新');
+      }
       return true;
     } catch (e) {
       message(e.toString().replaceFirst('Exception: ', ''));
       return false;
+    } finally {
+      _inFlightSubmits.remove(lockKey);
     }
   }
 
@@ -624,19 +1130,72 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     });
   }
 
+  /// Computes the nearest active class date for course [c] (respecting startWeek/endWeek,
+  /// odd/even week parity, and holiday suspensions) for accurate search navigation (F-25).
+  DateTime _nearestCourseDate(RowData c) {
+    final targetWeekday = safeInt(c['day'], 1).clamp(1, 7);
+    final today = campusToday;
+    final sw = safeInt(c['startWeek'], 1).clamp(1, totalSemesterWeeks);
+    final ew = safeInt(c['endWeek'], totalSemesterWeeks).clamp(sw, totalSemesterWeeks);
+    final curW = currentAcademicWeek;
+
+    for (int w = math.max(sw, curW); w <= ew; w++) {
+      if (!courseMatchesWeek(c, w)) continue;
+      final candidate = semesterStartMonday.add(
+        Duration(days: (w - 1) * 7 + (targetWeekday - 1)),
+      );
+      if (!candidate.isBefore(today) && holidayOn(candidate) == null) {
+        return candidate;
+      }
+    }
+    for (int w = sw; w <= ew; w++) {
+      if (!courseMatchesWeek(c, w)) continue;
+      final candidate = semesterStartMonday.add(
+        Duration(days: (w - 1) * 7 + (targetWeekday - 1)),
+      );
+      if (holidayOn(candidate) == null) return candidate;
+    }
+    final diff = (targetWeekday - today.weekday + 7) % 7;
+    return today.add(Duration(days: diff));
+  }
+
+  void _focusCourseSlotAndOpenRoom(RowData c, RowData rm) {
+    final targetDate = _nearestCourseDate(c);
+    final cStart = safeInt(c['start'], start).clamp(0, 1410);
+    final cEnd = safeInt(c['end'], end).clamp(cStart + 30, 1440);
+    final targetWeek = weekOfDate(targetDate).clamp(1, totalSemesterWeeks);
+    setState(() {
+      date = targetDate;
+      start = cStart;
+      end = cEnd;
+      viewingWeek = targetWeek;
+      _userPickedSlot = true;
+      _userPinnedWeek = true;
+    });
+    choose(safeStr(rm['building']), locate: true);
+    schedule(rm);
+  }
+
   List<_GlobalSearchHit> buildGlobalSearchHits(String rawQuery) {
     final q = rawQuery.trim().toLowerCase();
     if (q.isEmpty || data == null) return const [];
     final hits = <_GlobalSearchHit>[];
+    final today = campusToday;
+    final now = campusNow;
+    final nowMin = (now.hour * 60 + now.minute).clamp(0, 1439);
+    final curW = currentAcademicWeek;
 
-    // 1. Buildings
+    // 1. Buildings (independent quota: 6)
+    int bCount = 0;
     for (final b in buildings) {
+      if (bCount >= 6) break;
       final bid = safeStr(b['id']);
       final name = safeStr(b['name']);
       final kind = safeStr(b['kind']);
       if (name.toLowerCase().contains(q) ||
           kind.toLowerCase().contains(q) ||
           bid.toLowerCase().contains(q)) {
+        bCount++;
         final occ = buildingSceneData(b);
         final st = safeStr(occ['occState']);
         hits.add(
@@ -658,9 +1217,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       }
     }
 
-    // 2. Classrooms (173 rooms)
+    // 2. Classrooms (independent quota: 8)
+    int rCount = 0;
     for (final r in rooms) {
-      if (hits.length >= 22) break;
+      if (rCount >= 8) break;
       final rid = safeStr(r['id']);
       final rName = safeStr(r['name']);
       final bId = safeStr(r['building']);
@@ -673,23 +1233,21 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           fullLabel.toLowerCase().contains(q) ||
           equip.toLowerCase().contains(q) ||
           kind.toLowerCase().contains(q)) {
-        final st = status(r, date, start, end);
+        rCount++;
+        final st = status(r, today, nowMin, nowMin + 1);
         hits.add(
           _GlobalSearchHit(
             category: '教室',
             icon: Icons.meeting_room_rounded,
             title: '$bName · $rName',
-            subtitle: '${safeInt(r['floor'])} 层 · ${safeInt(r['capacity'])} 座 · $kind · $equip',
+            subtitle:
+                '${safeInt(r['floor'])} 层 · ${safeInt(r['capacity'])} 座 · $kind · $equip',
             badge: st,
             badgeColor: statusColor(st),
             onSelect: () {
               collapseGlobalSearch();
               choose(bId, locate: true);
-              roomFinderMode = false;
-              roomBuilding = bId;
-              floor = 0;
-              roomQuery = rName;
-              onlyFree = false;
+              resetRoomFilters(building: bId, query: rName, finder: false);
               go(3);
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (mounted) schedule(r);
@@ -700,43 +1258,53 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       }
     }
 
-    // 3. Teachers
+    // 3. Teachers (independent quota: 6; count strictly active courses in currentAcademicWeek, F-37)
+    int tCount = 0;
     for (final t in rows('teachers')) {
-      if (hits.length >= 28) break;
+      if (tCount >= 6) break;
       final tid = safeStr(t['id']);
       final tName = safeStr(t['name']);
       final tCode = safeStr(t['code']);
       if (tName.toLowerCase().contains(q) ||
           tid.toLowerCase().contains(q) ||
           tCode.toLowerCase().contains(q)) {
-        final count = rows('courses')
+        tCount++;
+        final teacherCourses = rows('courses')
             .where((c) => safeStr(c['teacherId']).toLowerCase() == tid.toLowerCase())
-            .length;
+            .toList();
+        final weekActiveCnt = teacherCourses.where((c) {
+          if (!courseMatchesWeek(c, curW)) return false;
+          final d = semesterStartMonday.add(
+            Duration(days: (curW - 1) * 7 + (safeInt(c['day'], 1) - 1)),
+          );
+          return holidayOn(d) == null;
+        }).length;
         hits.add(
           _GlobalSearchHit(
             category: '教师',
             icon: Icons.person_rounded,
             title: '$tName（$tCode）',
-            subtitle: '账号 $tid · 本周共 $count 节授课安排',
+            subtitle: '账号 $tid · 第$curW周 $weekActiveCnt 节（本学期共 ${teacherCourses.length} 门）',
             onSelect: () {
               collapseGlobalSearch();
               if (admin) {
-                adminTimetableMode = 'teacher';
-                adminSelectedTeacherId = tid;
+                setState(() {
+                  adminTimetableMode = 'teacher';
+                  adminSelectedTeacherId = tid;
+                  viewingWeek = curW;
+                });
                 go(2);
               } else {
-                final firstCourse = rows('courses').firstWhere(
-                  (c) => safeStr(c['teacherId']).toLowerCase() == tid.toLowerCase(),
-                  orElse: () => {},
+                final activeFirst = teacherCourses.firstWhere(
+                  (c) => courseMatchesWeek(c, curW),
+                  orElse: () => teacherCourses.isNotEmpty
+                      ? teacherCourses.first
+                      : const {},
                 );
-                if (firstCourse.isNotEmpty) {
-                  final rm = rooms.firstWhere(
-                    (r) => r['id'] == firstCourse['room'],
-                    orElse: () => {},
-                  );
-                  if (rm.isNotEmpty) {
-                    choose(safeStr(rm['building']), locate: true);
-                    schedule(rm);
+                if (activeFirst.isNotEmpty) {
+                  final rm = _roomById[safeStr(activeFirst['room'])];
+                  if (rm != null) {
+                    _focusCourseSlotAndOpenRoom(activeFirst, rm);
                     return;
                   }
                 }
@@ -748,15 +1316,17 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       }
     }
 
-    // 4. Courses
+    // 4. Courses (independent quota: 8; F-25 targets nearest active date/slot!)
+    int cCount = 0;
     for (final c in rows('courses')) {
-      if (hits.length >= 34) break;
+      if (cCount >= 8) break;
       final cName = safeStr(c['name']);
       final tName = safeStr(c['teacher']);
       final clsLabel = className(safeStr(c['classId']));
       if (cName.toLowerCase().contains(q) ||
           tName.toLowerCase().contains(q) ||
           clsLabel.toLowerCase().contains(q)) {
+        cCount++;
         final dIdx = (safeInt(c['day'], 1) - 1).clamp(0, 6);
         final rmId = safeStr(c['room']);
         hits.add(
@@ -768,10 +1338,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 '星期${'一二三四五六日'[dIdx]} ${clock(safeInt(c['start']))}-${clock(safeInt(c['end']))} · ${roomName(rmId)} · $clsLabel',
             onSelect: () {
               collapseGlobalSearch();
-              final rm = rooms.firstWhere((r) => r['id'] == rmId, orElse: () => {});
-              if (rm.isNotEmpty) {
-                choose(safeStr(rm['building']), locate: true);
-                schedule(rm);
+              final rm = _roomById[rmId];
+              if (rm != null) {
+                _focusCourseSlotAndOpenRoom(c, rm);
               } else {
                 go(2);
               }
@@ -781,12 +1350,14 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       }
     }
 
-    // 5. Announcements
+    // 5. Announcements (independent quota: 6)
+    int aCount = 0;
     for (final a in rows('announcements')) {
-      if (hits.length >= 40) break;
+      if (aCount >= 6) break;
       final title = safeStr(a['title']);
       final body = safeStr(a['body']);
       if (title.toLowerCase().contains(q) || body.toLowerCase().contains(q)) {
+        aCount++;
         hits.add(
           _GlobalSearchHit(
             category: '公告',
@@ -954,36 +1525,55 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     });
   }
 
+  bool isMaintenanceActiveAt(RowData x, DateTime slotDt) {
+    final rawExp = safeStr(x['expectedEnd']).trim();
+    if (rawExp.isEmpty) return true;
+    final parsed = DateTime.tryParse(rawExp);
+    if (parsed == null) return true;
+    final expCampus = parsed.toUtc().add(const Duration(hours: 8));
+    final expWall = DateTime(
+      expCampus.year,
+      expCampus.month,
+      expCampus.day,
+      expCampus.hour,
+      expCampus.minute,
+    );
+    return slotDt.isBefore(expWall);
+  }
+
   String status(RowData r, DateTime d, int a, int e) {
+    final rid = safeStr(r['id']);
+    final bid = safeStr(r['building']);
     final slotDt = DateTime(d.year, d.month, d.day).add(Duration(minutes: a));
-    if (rows('maintenance').any((x) {
-      final match =
-          x['building'] == r['building'] &&
-          (safeStr(x['room']).isEmpty || x['room'] == r['id']);
-      if (!match) return false;
-      final rawExp = safeStr(x['expectedEnd']).trim();
-      if (rawExp.isEmpty) return true;
-      final parsed = DateTime.tryParse(rawExp);
-      if (parsed == null) return true;
-      final expCampus = parsed.toUtc().add(const Duration(hours: 8));
-      final expWall = DateTime(
-        expCampus.year,
-        expCampus.month,
-        expCampus.day,
-        expCampus.hour,
-        expCampus.minute,
-      );
-      return slotDt.isBefore(expWall);
-    })) {
-      return '维护中';
+    final bMaint = _maintByBuilding[bid];
+    if (bMaint != null) {
+      for (final x in bMaint) {
+        final mRoom = safeStr(x['room']);
+        if ((mRoom.isEmpty || mRoom == rid) && isMaintenanceActiveAt(x, slotDt)) {
+          return '维护中';
+        }
+      }
     }
-    bool overlap(RowData x) =>
-        x['room'] == r['id'] && safeInt(x['start']) < e && safeInt(x['end']) > a;
-    if (rows('courses').any((x) => isCourseActiveOnDate(x, d) && overlap(x))) {
-      return '上课';
+    final rCourses = _coursesByRoom[rid];
+    if (rCourses != null) {
+      for (final x in rCourses) {
+        if (safeInt(x['start']) < e &&
+            safeInt(x['end']) > a &&
+            isCourseActiveOnDate(x, d)) {
+          return '上课';
+        }
+      }
     }
-    if (rows('busy').any((x) => x['date'] == day(d) && overlap(x))) {
-      return '已预约';
+    final rBusy = _busyByRoom[rid];
+    if (rBusy != null) {
+      final dStr = day(d);
+      for (final x in rBusy) {
+        if (x['date'] == dStr &&
+            safeInt(x['start']) < e &&
+            safeInt(x['end']) > a) {
+          return '已预约';
+        }
+      }
     }
     return '空闲';
   }
@@ -994,13 +1584,19 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     _ => pal.busyColor,
   };
 
+  /// Live current-time building occupancy summary using NTP-calibrated campusNow (F-27).
   Map<String, dynamic> buildingSceneData(RowData b) {
     final bid = safeStr(b['id']);
     final bRooms = rooms.where((r) => r['building'] == bid).toList();
+    final now = campusNow;
+    final today = campusToday;
+    final nowMin = (now.hour * 60 + now.minute).clamp(0, 1439);
+    final nowDt = DateTime(today.year, today.month, today.day)
+        .add(Duration(minutes: nowMin));
 
     int inClass = 0, booked = 0, maint = 0, free = 0;
     for (final r in bRooms) {
-      switch (status(r, date, start, end)) {
+      switch (status(r, today, nowMin, nowMin + 1)) {
         case '维护中':
           maint++;
         case '上课':
@@ -1012,12 +1608,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       }
     }
     final total = bRooms.length;
+    final bMaint = _maintByBuilding[bid] ?? const <RowData>[];
+    final wholeBuildingMaint = bMaint.any(
+      (m) => safeStr(m['room']).isEmpty && isMaintenanceActiveAt(m, nowDt),
+    );
     final String occState;
-    if (maint > 0 &&
-        (maint == total ||
-            rows('maintenance').any(
-              (m) => m['building'] == bid && safeStr(m['room']).isEmpty,
-            ))) {
+    if (maint > 0 && (maint == total || wholeBuildingMaint)) {
       occState = '维护中';
     } else if (inClass > 0) {
       occState = '上课';
@@ -1182,6 +1778,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       'focus': focus,
       'navFocus': navFocus,
       'route': navigating ? currentRoutePoints() : const [],
+      'dayPhase': dayPhaseOverride == 'auto'
+          ? (widget.darkMode ? 'night' : effectiveDayPhase)
+          : dayPhaseOverride,
+      'weather': effectiveWeather,
+      'flowEnabled': flowEnabled,
+      'flowDirection': flowDirection,
+      'flowPaths': flowEnabled ? _ensureFlowPaths() : const [],
+      'evac': _buildEvacScenePayload(),
+      'evacFocus': evacFocusCount,
     },
     onEvent: (e) {
       if (e['kind'] == 'select') {
@@ -1191,6 +1796,202 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       }
     },
   );
+
+  Future<void> openAtmosphereModal() async {
+    await showGlassModal(
+      builder: (c) => StatefulBuilder(
+        builder: (c, setModalState) {
+          final temp = weatherInfo?['tempC'];
+          final apiLabel = safeStr(weatherInfo?['label'], '晴朗');
+          final apiSrc = safeStr(weatherInfo?['source']);
+          return GlassDialog(
+            maxWidth: 460,
+            title: '昼夜光影与实时气象',
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: pal.cardFill,
+                    borderRadius: BorderRadius.circular(HigTokens.rControl),
+                    border: Border.all(color: pal.glassBorder),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.wb_cloudy_outlined, size: 22, color: pal.ink),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            label(
+                              '$apiLabel${temp != null ? ' · $temp°C' : ''}',
+                              size: 14.5,
+                              weight: FontWeight.w700,
+                              tabularFigures: true,
+                            ),
+                            label(
+                              apiSrc == 'open-meteo'
+                                  ? '实时气象同步 · 自动时段：${_dayPhaseLabel(effectiveDayPhase)}'
+                                  : '离线默认气象 · 自动时段：${_dayPhaseLabel(effectiveDayPhase)}',
+                              size: 12.5,
+                              color: pal.muted,
+                            ),
+                          ],
+                        ),
+                      ),
+                      GlassButton(
+                        compact: true,
+                        icon: Icons.refresh_rounded,
+                        text: '同步',
+                        onPressed: () async {
+                          await _loadWeather(showNotice: true);
+                          if (c.mounted) setModalState(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                label('昼夜光照时段', size: 13.5, weight: FontWeight.w700),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final p in const [
+                      ('auto', '自动同步'),
+                      ('dawn', '晨曦'),
+                      ('noon', '正午'),
+                      ('dusk', '黄昏'),
+                      ('night', '夜间'),
+                    ])
+                      ChoiceChip(
+                        label: Text(p.$2),
+                        selected: dayPhaseOverride == p.$1,
+                        showCheckmark: false,
+                        onSelected: (_) {
+                          setState(() => dayPhaseOverride = p.$1);
+                          setModalState(() {});
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                label('气象粒子效果', size: 13.5, weight: FontWeight.w700),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final w in const [
+                      ('auto', '自动同步'),
+                      ('clear', '晴朗'),
+                      ('rain', '降雨'),
+                      ('snow', '降雪'),
+                      ('fog', '轻雾'),
+                    ])
+                      ChoiceChip(
+                        label: Text(w.$2),
+                        selected: weatherOverride == w.$1,
+                        showCheckmark: false,
+                        onSelected: (_) {
+                          setState(() => weatherOverride = w.$1);
+                          setModalState(() {});
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                label(
+                  '仅调整环境光影、夜间建筑窗格暖光及气象粒子，不改变建筑材质本色。',
+                  size: 12.5,
+                  color: pal.muted,
+                ),
+              ],
+            ),
+            actions: [
+              GlassButton(
+                primary: true,
+                text: '完成',
+                onPressed: () => Navigator.of(c).pop(),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget sceneHudBar(bool narrow) {
+    final tempStr = weatherInfo?['tempC'] != null
+        ? '${weatherInfo!['tempC']}°C'
+        : _weatherLabel(effectiveWeather);
+    final phaseShort = dayPhaseOverride == 'auto'
+        ? _dayPhaseLabel(effectiveDayPhase)
+        : _dayPhaseLabel(dayPhaseOverride);
+    return Glass(
+      radius: 24,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GlassButton(
+            compact: true,
+            primary: flowEnabled,
+            icon: Icons.grain_rounded,
+            text: flowEnabled
+                ? (flowDirection == 'out' ? '下课人流' : '上课人流')
+                : '人流',
+            onPressed: () => setState(() {
+              if (!flowEnabled) {
+                flowEnabled = true;
+                _ensureFlowPaths();
+              } else if (flowDirection == 'out') {
+                flowDirection = 'in';
+              } else {
+                flowEnabled = false;
+                flowDirection = 'out';
+              }
+            }),
+          ),
+          const SizedBox(width: 6),
+          GlassButton(
+            compact: true,
+            icon: switch (effectiveWeather) {
+              'rain' => Icons.water_drop_outlined,
+              'snow' => Icons.ac_unit_rounded,
+              'fog' => Icons.blur_on_rounded,
+              _ => (effectiveDayPhase == 'night'
+                  ? Icons.nights_stay_outlined
+                  : Icons.wb_sunny_outlined),
+            },
+            text: narrow ? phaseShort : '$phaseShort · $tempStr',
+            onPressed: openAtmosphereModal,
+          ),
+          if (admin || teacher || hasPermission('evac:run')) ...[
+            const SizedBox(width: 6),
+            GlassButton(
+              compact: true,
+              primary: evacActive,
+              icon: Icons.emergency_share_rounded,
+              text: evacActive ? '疏散中' : '疏散',
+              onPressed: openEvacuationDrillModal,
+            ),
+          ],
+          const SizedBox(width: 6),
+          GlassButton(
+            compact: true,
+            icon: Icons.auto_awesome_outlined,
+            text: narrow ? '问答' : '智能问答',
+            onPressed: openAiAssistantModal,
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget modelOverlay(bool narrow, Size screenSize) {
     final navW = sidebarOpen ? 268.0 : 68.0;
@@ -1218,9 +2019,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             child: PointerInterceptor(
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
-                onTap: () => collapseGlobalSearch(
-                  clearText: globalSearchQuery.trim().isEmpty,
-                ),
+                onTap: () => collapseGlobalSearch(clearText: true),
                 child: const SizedBox.expand(),
               ),
             ),
@@ -1414,6 +2213,17 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               child: wrapUiPauseRegion(
                 globalSearchResultsCard(searchHits, screenSize.height),
               ),
+            ),
+          ),
+
+        // 7b. Bottom-right Liquid Glass 3D Scene HUD (C4 Campus Flow / C5 Daylight & Weather / C6 Evacuation Drill)
+        if (page == 0 && !settingsOpen && !(narrow && searchExpanded) && !(narrow && navOpen))
+          Positioned(
+            key: const ValueKey('overlay-scene-hud'),
+            right: 14,
+            bottom: narrow ? (portraitPopupBottom - 6) : (16 + bottomSafe),
+            child: PointerInterceptor(
+              child: wrapUiPauseRegion(sceneHudBar(narrow)),
             ),
           ),
 
@@ -2273,10 +3083,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               onPressed: () async {
                 closeProfilePopover();
                 closeSettingsPopover();
-                if (await submit('logout', {})) {
-                  _promptedForcePassword = false;
-                  message('已退出登录');
-                }
+                await logout();
               },
             ),
           ],
@@ -2769,17 +3576,40 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
           ),
           const SizedBox(height: 14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.end,
             children: [
-              if (navigating) ...[
+              if (!samePoint && !unreachable)
+                GlassButton(
+                  icon: Icons.qr_code_2_rounded,
+                  text: '路线二维码',
+                  onPressed: () {
+                    final url = buildCampusShareUrl(
+                      {
+                        'share': 'route',
+                        'from': routeA,
+                        'to': routeB,
+                      },
+                      api.resolvedOrigin,
+                    );
+                    showShareQrModal(
+                      context: context,
+                      darkMode: widget.darkMode,
+                      title: '分享校内步行路线',
+                      subtitle: '${buildingName(routeA)} → ${buildingName(routeB)}（约 $meters 米）',
+                      url: url,
+                      onNotice: message,
+                    );
+                  },
+                ),
+              if (navigating)
                 GlassButton(
                   icon: Icons.stop_circle_outlined,
                   text: '结束导航',
                   onPressed: stopNavigation,
                 ),
-                const SizedBox(width: 8),
-              ],
               GlassButton(
                 primary: true,
                 icon: Icons.navigation_rounded,
@@ -3070,6 +3900,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
         ],
       ),
+      action: admin
+          ? GlassButton(
+              primary: true,
+              compact: true,
+              icon: Icons.add_business_rounded,
+              text: '新增建筑',
+              onPressed: createBuilding,
+            )
+          : null,
     );
   }
 
@@ -3119,9 +3958,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   Future<void> openNotificationsModal() async {
     bool onlyUnread = false;
     await showGlassModal<void>(
-      builder: (modalCtx) => StatefulBuilder(
-        builder: (c, setModalState) {
-          final allItems = rows('notifications');
+      builder: (modalCtx) => ValueListenableBuilder<int>(
+        valueListenable: dataRevision,
+        builder: (modalCtx, _, __) => StatefulBuilder(
+          builder: (c, setModalState) {
+            final allItems = rows('notifications');
           final unreadCnt = allItems
               .where((n) => safeInt(n['isRead']) == 0)
               .length;
@@ -3164,7 +4005,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     icon: Icons.done_all_rounded,
                     text: '全部已读',
                     onPressed: () async {
-                      await submit('notification/read', {'all': true});
+                      await submit(ApiPaths.notificationRead, {'all': true});
                       if (c.mounted) setModalState(() {});
                     },
                   )
@@ -3323,7 +4164,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                     ),
                                     onTap: () async {
                                       if (unread) {
-                                        await submit('notification/read', {
+                                        await submit(ApiPaths.notificationRead, {
                                           'id': n['id'],
                                         });
                                       }
@@ -3444,71 +4285,118 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           );
         },
       ),
+      ),
     );
   }
 
   void buildingDetails(RowData b) {
     if (b.isEmpty) return;
-    final occ = buildingSceneData(b);
-    final st = safeStr(occ['occState']);
+    final bid = safeStr(b['id']);
     showGlassModal(
-      builder: (c) => GlassDialog(
-        title: safeStr(b['name']),
-        content: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            label('用途：${safeStr(b['kind'])} · 共 ${safeInt(b['floors'])} 层'),
-            if (st.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              label(
-                '当前房间占用：$st（使用中 ${occ['busyRooms']} 间 · 空闲 ${occ['freeRooms']} 间'
-                '${safeInt(occ['maintRooms']) > 0 ? ' · 维护 ${occ['maintRooms']} 间' : ''}）',
-                size: 14.5,
-                color: statusColor(st),
-                weight: FontWeight.w600,
+      builder: (c) => ValueListenableBuilder<int>(
+        valueListenable: dataRevision,
+        builder: (c, _, __) {
+          final liveB = _buildingById[bid] ?? b;
+          final occ = buildingSceneData(liveB);
+          final st = safeStr(occ['occState']);
+          return GlassDialog(
+            title: safeStr(liveB['name']),
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                label('用途：${safeStr(liveB['kind'])} · 共 ${safeInt(liveB['floors'])} 层'),
+                if (st.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  label(
+                    '当前房间占用：$st（使用中 ${occ['busyRooms']} 间 · 空闲 ${occ['freeRooms']} 间'
+                    '${safeInt(occ['maintRooms']) > 0 ? ' · 维护 ${occ['maintRooms']} 间' : ''}）',
+                    size: 14.5,
+                    color: statusColor(st),
+                    weight: FontWeight.w600,
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              GlassButton(
+                text: '分享二维码',
+                icon: Icons.qr_code_2_rounded,
+                onPressed: () {
+                  Navigator.pop(c);
+                  final url = buildCampusShareUrl(
+                    {
+                      'share': 'building',
+                      'id': bid,
+                    },
+                    api.resolvedOrigin,
+                  );
+                  showShareQrModal(
+                    context: context,
+                    darkMode: widget.darkMode,
+                    title: safeStr(liveB['name']),
+                    subtitle: '${safeStr(liveB['kind'])} · 共 ${safeInt(liveB['floors'])} 层',
+                    url: url,
+                    onNotice: message,
+                  );
+                },
+              ),
+              GlassButton(
+                text: '设为导航终点',
+                icon: Icons.alt_route_rounded,
+                onPressed: () {
+                  Navigator.pop(c);
+                  setState(() {
+                    if (routeA == bid) {
+                      final fallback = buildings.firstWhere(
+                        (x) => safeStr(x['id']) != bid,
+                        orElse: () => liveB,
+                      );
+                      routeA = safeStr(fallback['id']);
+                    }
+                    routeB = bid;
+                  });
+                  if (!navOpen) toggleNavPopover();
+                },
+              ),
+              if (admin) ...[
+                GlassButton(
+                  text: '编辑建筑',
+                  onPressed: () {
+                    Navigator.pop(c);
+                    editBuilding(liveB);
+                  },
+                ),
+                GlassButton(
+                  text: '删除建筑',
+                  onPressed: () async {
+                    Navigator.pop(c);
+                    if (await confirmAction(
+                      title: '确认删除建筑',
+                      body:
+                          '确定要删除「${safeStr(liveB['name'])}」吗？若该建筑下仍有教室或未完成报修工单，系统将自动拦截保护。',
+                      confirmText: '确认删除',
+                    )) {
+                      if (await submit(ApiPaths.adminBuildingDelete, {'id': bid})) {
+                        if (selected == bid) setState(() => selected = '');
+                        message('建筑已删除');
+                      }
+                    }
+                  },
+                ),
+              ],
+              GlassButton(
+                primary: true,
+                text: '查看教室',
+                onPressed: () {
+                  Navigator.pop(c);
+                  resetRoomFilters(building: bid, query: '', finder: false);
+                  go(3);
+                },
               ),
             ],
-          ],
-        ),
-        actions: [
-          GlassButton(
-            text: '设为导航终点',
-            icon: Icons.alt_route_rounded,
-            onPressed: () {
-              Navigator.pop(c);
-              final bid = safeStr(b['id']);
-              setState(() {
-                if (routeA == bid) {
-                  routeA = bid == 'main' ? 'home' : 'main';
-                }
-                routeB = bid;
-              });
-              if (!navOpen) toggleNavPopover();
-            },
-          ),
-          if (admin)
-            GlassButton(
-              text: '编辑建筑',
-              onPressed: () {
-                Navigator.pop(c);
-                editBuilding(b);
-              },
-            ),
-          GlassButton(
-            primary: true,
-            text: '查看教室',
-            onPressed: () {
-              Navigator.pop(c);
-              roomFinderMode = false;
-              roomBuilding = safeStr(b['id']);
-              floor = 0;
-              roomQuery = '';
-              onlyFree = false;
-              go(3);
-            },
-          ),
-        ],
+          );
+        },
       ),
     );
   }

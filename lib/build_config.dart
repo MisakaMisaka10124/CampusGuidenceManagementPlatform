@@ -6,9 +6,6 @@ class BuildConfig {
     defaultValue: 'dev',
   );
 
-  /// Explicit backend API origin (empty on Web means same-origin `Uri.base.origin`).
-  static const String apiOrigin = String.fromEnvironment('CAMPUS_API');
-
   /// Display title per build variant.
   static const String appName = String.fromEnvironment(
     'CAMPUS_APP_NAME',

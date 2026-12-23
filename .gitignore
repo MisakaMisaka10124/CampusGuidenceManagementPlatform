@@ -13,3 +13,4 @@ ios/Flutter/flutter_export_environment.sh
 ios/Flutter/ephemeral/
 ios/Flutter/ActiveEnv.xcconfig
 *.iml
+ios/Flutter/LocalSigning.xcconfig

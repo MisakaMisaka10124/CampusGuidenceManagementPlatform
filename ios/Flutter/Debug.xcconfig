@@ -1,4 +1,7 @@
 #include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
 #include "Generated.xcconfig"
+
+// Default environment for this configuration; build_ios.sh may override it via ActiveEnv.xcconfig.
 #include "Dev.xcconfig"
 #include? "ActiveEnv.xcconfig"
+#include? "LocalSigning.xcconfig"

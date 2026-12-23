@@ -6,7 +6,21 @@ import 'package:pointer_interceptor/pointer_interceptor.dart';
 import 'glass_native.dart' if (dart.library.js_interop) 'glass_web.dart';
 
 export 'glass_native.dart' if (dart.library.js_interop) 'glass_web.dart'
-    show loadSavedDarkMode, saveDarkMode, useAppleNativeLiquidGlass;
+    show
+        buildCampusShareUrl,
+        downloadTextFile,
+        initSavedBookingTemplates,
+        initSavedDarkMode,
+        loadSavedBookingTemplates,
+        loadSavedDarkMode,
+        pickLocalImageDataUrl,
+        pickLocalTextFile,
+        readInitialShareParams,
+        readLocalTextFileByPath,
+        saveBookingTemplates,
+        saveDarkMode,
+        supportsBrowserFileUpload,
+        useAppleNativeLiquidGlass;
 
 /// Apple Human Interface Guidelines (Materials & Typography) Design Tokens.
 abstract final class HigTokens {
@@ -713,6 +727,7 @@ class GlassDialog extends StatelessWidget {
   final List<Widget> actions;
   final double maxWidth;
   final bool dismissible;
+  final VoidCallback? onClose;
 
   const GlassDialog({
     super.key,
@@ -722,6 +737,7 @@ class GlassDialog extends StatelessWidget {
     this.actions = const [],
     this.maxWidth = 460,
     this.dismissible = true,
+    this.onClose,
   });
 
   @override
@@ -764,7 +780,7 @@ class GlassDialog extends StatelessWidget {
                         IconButton(
                           visualDensity: VisualDensity.compact,
                           tooltip: '关闭',
-                          onPressed: () => Navigator.of(context).maybePop(),
+                          onPressed: onClose ?? () => Navigator.of(context).maybePop(),
                           icon: Icon(Icons.close_rounded, color: p.muted, size: 21),
                         ),
                     ],
