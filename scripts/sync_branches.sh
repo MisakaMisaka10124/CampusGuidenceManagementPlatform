@@ -76,7 +76,7 @@ sync_branch() {
   local src="$REPO_ROOT/frontend"
 
   if ! git show-ref --verify --quiet "refs/heads/$branch"; then
-    echo "错误：本地分支 $branch 不存在（先 git fetch && git branch $branch origin/$branch）。" >&2
+    echo "错误：本地分支 ${branch} 不存在（先 git fetch && git branch ${branch} origin/${branch}）。" >&2
     FAILED=1
     return
   fi
@@ -114,7 +114,7 @@ sync_branch() {
   done
   for f in "${SHARED_FILES[@]}" "${files[@]}"; do
     if [[ ! -f "$src/$f" ]]; then
-      echo "  [缺失] main 上不存在 frontend/$f，跳过" >&2
+      echo "  [缺失] main 上不存在 frontend/${f}，跳过" >&2
       continue
     fi
     if cmp -s "$src/$f" "$wt/$f" 2>/dev/null; then continue; fi
@@ -126,7 +126,7 @@ sync_branch() {
   done
 
   if [[ "$APPLY" == "true" ]]; then
-    echo "  已写入 $wt。请在其中运行 flutter analyze 与构建，确认后再 commit / push。"
+    echo "  已写入 ${wt}，请在其中运行 flutter analyze 与构建，确认后再 commit / push。"
   else
     echo "  （dry-run：未修改任何文件）"
   fi
