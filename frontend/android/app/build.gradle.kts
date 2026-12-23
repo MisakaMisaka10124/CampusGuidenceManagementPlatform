@@ -15,8 +15,9 @@ val hasReleaseKeystore = keystoreProperties.getProperty("storeFile")?.isNotBlank
 
 android {
     namespace = "cn.campusatlas.campus_atlas"
-    compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    // 显式钉版，避免升级 Flutter SDK 时 compile/target 静默漂移（当前与 Flutter 3.50 默认一致）
+    compileSdk = 36
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -25,8 +26,8 @@ android {
 
     defaultConfig {
         applicationId = "cn.campusatlas.campus_atlas"
-        minSdk = flutter.minSdkVersion
-        targetSdk = flutter.targetSdkVersion
+        minSdk = 24
+        targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }

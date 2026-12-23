@@ -54,6 +54,7 @@ IOS_FILES=(
   ios/Runner/AppDelegate.swift
   ios/Runner/SceneDelegate.swift
   ios/Runner/Info.plist
+  ios/Runner/PrivacyInfo.xcprivacy
   ios/Runner.xcodeproj/project.pbxproj
   ios/Runner.xcworkspace/contents.xcworkspacedata
   ios/Podfile
@@ -81,6 +82,10 @@ sync_branch() {
   fi
 
   local wt="$REPO_ROOT/../$(basename "$REPO_ROOT")-sync/$branch"
+  # 分支已在别的 worktree 检出时 git 不允许再检出一次，直接复用那个 worktree
+  local existing
+  existing="$(git worktree list --porcelain | awk -v ref="branch refs/heads/$branch" '/^worktree /{p=substr($0,10)} $0==ref{print p}')"
+  [[ -n "$existing" ]] && wt="$existing"
   echo "=========================================="
   echo "目标分支：$branch  worktree：$wt  apply=$APPLY"
   echo "=========================================="
