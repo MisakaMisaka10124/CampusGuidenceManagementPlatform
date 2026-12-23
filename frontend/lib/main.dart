@@ -241,23 +241,17 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       finderBuilding = '';
   int page = 0,
       _targetPage = 0,
-      heatTab = 0,
-      hour = DateTime.now().hour,
       start = _initialSlotStart(),
       end = (_initialSlotStart() + 90).clamp(30, 1440),
       capacity = 0,
       floor = 0,
       focus = 0,
       navFocus = 0,
-      introReplay = 0,
       viewingWeek = 0,
       finderDurationMin = 90,
       finderMinSeats = 0;
   DateTime date = DateTime.now();
-  DateTime? heatPreviewDate;
-  bool heat = false,
-      heatExpanded = false,
-      navOpen = false,
+  bool navOpen = false,
       navigating = false,
       profileOpen = false,
       settingsOpen = false,
@@ -291,7 +285,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     ),
   ];
   double navButtonY = 230;
-  Timer? timer, syncTimer;
+  Timer? syncTimer;
   int requestVersion = 0;
   final scaffold = GlobalKey<ScaffoldState>();
   final TextEditingController globalSearchCtrl = TextEditingController();
@@ -306,11 +300,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   late final AnimationController navCtrl = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 300),
-    reverseDuration: const Duration(milliseconds: 220),
-  );
-  late final AnimationController heatCtrl = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 320),
     reverseDuration: const Duration(milliseconds: 220),
   );
   late final AnimationController profileCtrl = AnimationController(
@@ -345,8 +334,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   DateTime get campusNow => timeSync.campusNow;
 
   DateTime get campusToday => timeSync.campusToday;
-
-  DateTime get activeHeatDate => heatPreviewDate ?? campusToday;
 
   RowData get _semesterMap {
     final raw = data?['semester'];
@@ -478,7 +465,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       isFullPageCoveringScene ||
       reveal.isAnimating ||
       navCtrl.isAnimating ||
-      heatCtrl.isAnimating ||
       settingsCtrl.isAnimating ||
       uiHovering;
 
@@ -499,7 +485,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    for (final ctrl in [reveal, navCtrl, heatCtrl, settingsCtrl]) {
+    for (final ctrl in [reveal, navCtrl, settingsCtrl]) {
       ctrl.addStatusListener((_) {
         if (mounted) setState(() {});
       });
@@ -515,14 +501,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       client: api.client,
     );
     date = timeSync.campusToday;
-    hour = timeSync.campusNow.hour;
     refresh();
     syncTimer = Timer.periodic(const Duration(seconds: 30), (_) => refresh());
   }
 
   @override
   void dispose() {
-    timer?.cancel();
     syncTimer?.cancel();
     timeSync.removeListener(_onTimeTick);
     timeSync.dispose();
@@ -530,7 +514,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     globalSearchFocus.dispose();
     reveal.dispose();
     navCtrl.dispose();
-    heatCtrl.dispose();
     profileCtrl.dispose();
     settingsCtrl.dispose();
     api.client.close();
@@ -829,7 +812,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     } else {
       collapseGlobalSearch(clearText: false);
       closeNavPopover();
-      closeHeatPopover();
       closeProfilePopover();
       if (page != 0) go(0);
       setState(() => settingsOpen = true);
@@ -856,7 +838,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       _returnToPortraitSettings = fromPortraitSettings;
       collapseGlobalSearch(clearText: false);
       closeNavPopover();
-      closeHeatPopover();
       closeProfilePopover();
       closeSettingsPopover();
     }
@@ -892,7 +873,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       closeNavPopover();
     } else {
       collapseGlobalSearch(clearText: false);
-      closeHeatPopover();
       closeProfilePopover();
       closeSettingsPopover();
       if (page != 0) go(0);
@@ -934,46 +914,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     setState(() => navigating = false);
   }
 
-  void replayIntroFlyover() {
-    closeSettingsPopover();
-    closeNavPopover();
-    closeProfilePopover();
-    if (page != 0) go(0);
-    setState(() {
-      selected = '';
-      introReplay++;
-    });
-  }
-
-  void closeHeatPopover() {
-    if (!heat) return;
-    timer?.cancel();
-    timer = null;
-    if (heatCtrl.value > 0) {
-      heatCtrl.reverse().whenComplete(() {
-        if (mounted && heatCtrl.status == AnimationStatus.dismissed) {
-          setState(() => heat = false);
-        }
-      });
-    } else {
-      setState(() => heat = false);
-    }
-  }
-
-  void toggleHeat() {
-    if (heat) {
-      closeHeatPopover();
-    } else {
-      collapseGlobalSearch(clearText: false);
-      closeNavPopover();
-      closeProfilePopover();
-      closeSettingsPopover();
-      if (page != 0) go(0);
-      setState(() => heat = true);
-      heatCtrl.forward(from: 0);
-    }
-  }
-
   void toggleProfile({required bool narrow}) {
     if (!signed) {
       account();
@@ -988,7 +928,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     } else {
       collapseGlobalSearch(clearText: false);
       closeNavPopover();
-      closeHeatPopover();
       closeSettingsPopover();
       setState(() => profileOpen = true);
       profileCtrl.forward(from: 0);
@@ -1013,73 +952,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       selected = id;
       if (locate) focus++;
     });
-  }
-
-  int people(RowData b, int h, [DateTime? forDate]) {
-    final evalD = forDate ?? activeHeatDate;
-    final bid = safeStr(b['id']);
-    final kind = safeStr(b['kind']);
-    final isHol = holidayOn(evalD) != null;
-    final slotStart = h * 60;
-    final slotEnd = math.min(1440, slotStart + 60);
-
-    // 1. Authoritative course-driven attendance in this building during [slotStart, slotEnd)
-    final roomIds = {
-      for (final r in rooms)
-        if (r['building'] == bid) safeStr(r['id']),
-    };
-    final classSizesRaw = data?['classSizes'];
-    final classSizes = classSizesRaw is Map ? classSizesRaw : const {};
-    int scheduledStudents = 0;
-    if (roomIds.isNotEmpty) {
-      for (final c in rows('courses')) {
-        if (!roomIds.contains(safeStr(c['room']))) continue;
-        if (!isCourseActiveOnDate(c, evalD)) continue;
-        if (safeInt(c['start']) < slotEnd && safeInt(c['end']) > slotStart) {
-          final regCnt = safeInt(classSizes[safeStr(c['classId'])], 0);
-          scheduledStudents += regCnt >= 10 ? regCnt : (38 + regCnt);
-        }
-      }
-      for (final bk in rows('busy')) {
-        if (!roomIds.contains(safeStr(bk['room']))) continue;
-        if (bk['date'] == day(evalD) &&
-            safeInt(bk['start']) < slotEnd &&
-            safeInt(bk['end']) > slotStart) {
-          scheduledStudents += 26;
-        }
-      }
-    }
-
-    // 2. Campus daily schedule & regional baseline curve
-    double gauss(double center, double width) =>
-        math.exp(-math.pow((h - center) / width, 2));
-
-    double baseline = switch (kind) {
-      '教学' =>
-        14 +
-            (h >= 7 && h <= 22 ? 48 * gauss(10.2, 3.2) + 46 * gauss(15.2, 3.4) + 32 * gauss(19.8, 2.2) : 0),
-      '餐饮' =>
-        24 +
-            230 * gauss(7.6, 1.1) +
-            510 * gauss(12.1, 1.25) +
-            470 * gauss(18.0, 1.35),
-      '生活' =>
-        85 +
-            435 * (h <= 7 ? gauss(3.5, 4.2) : (h >= 21 ? gauss(23.0, 2.4) : 0)) +
-            195 * gauss(13.2, 1.3),
-      '运动' =>
-        20 + 115 * gauss(10.0, 2.4) + 310 * gauss(17.4, 2.1),
-      '文体' =>
-        28 + 140 * gauss(14.8, 2.8) + 275 * gauss(19.2, 2.2),
-      '交通' =>
-        22 + 195 * gauss(8.0, 1.2) + 140 * gauss(12.2, 1.3) + 215 * gauss(18.0, 1.5),
-      _ => 40 + 180 * gauss(14.0, 3.5),
-    };
-
-    if (isHol) {
-      baseline *= (kind == '教学' ? 0.42 : 0.68);
-    }
-    return (scheduledStudents + baseline).round();
   }
 
   String status(RowData r, DateTime d, int a, int e) {
@@ -1125,13 +997,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   Map<String, dynamic> buildingSceneData(RowData b) {
     final bid = safeStr(b['id']);
     final bRooms = rooms.where((r) => r['building'] == bid).toList();
-    final evalDate = heat ? activeHeatDate : date;
-    final evalStart = heat ? hour * 60 : start;
-    final evalEnd = heat ? math.min(1440, hour * 60 + 60) : end;
 
     int inClass = 0, booked = 0, maint = 0, free = 0;
     for (final r in bRooms) {
-      switch (status(r, evalDate, evalStart, evalEnd)) {
+      switch (status(r, date, start, end)) {
         case '维护中':
           maint++;
         case '上课':
@@ -1163,7 +1032,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
     return {
       ...b,
-      'people': people(b, hour),
       'occState': occState,
       'totalRooms': total,
       'busyRooms': inClass + booked,
@@ -1184,8 +1052,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       !searchExpanded &&
       !settingsOpen &&
       !profileOpen &&
-      !navOpen &&
-      !heat;
+      !navOpen;
 
   void _handleSystemBack() {
     if (searchExpanded || globalSearchFocus.hasFocus) {
@@ -1196,8 +1063,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       closeProfilePopover();
     } else if (navOpen) {
       closeNavPopover();
-    } else if (heat) {
-      closeHeatPopover();
     } else if (page != 0) {
       go(0);
     }
@@ -1309,16 +1174,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   Widget scene() => CampusScene(
     config: {
-      'buildings': [for (final b in buildings) buildingSceneData(b)],
+      'buildings': buildings,
       'selected': selected,
-      'hour': hour,
-      'heat': heat,
       'dark': widget.darkMode,
       'paused': isScenePaused,
       'fullPageOpen': isFullPageCoveringScene,
       'focus': focus,
       'navFocus': navFocus,
-      'introReplay': introReplay,
       'route': navigating ? currentRoutePoints() : const [],
     },
     onEvent: (e) {
@@ -1327,7 +1189,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         choose(id);
         if (page == 0) buildingDetails(building(id));
       }
-      if (e['kind'] == 'layer') setState(() => heat = e['heat'] == true);
     },
   );
 
@@ -1365,40 +1226,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
           ),
 
-        // 1. Floating Heat Analysis + Timeline Panel
-        if (heat)
-          Positioned(
-            key: const ValueKey('overlay-heat-panel'),
-            bottom: narrow ? portraitPopupBottom : 16,
-            left: narrow ? 12 : navW + 28,
-            right: narrow ? 12 : 16,
-            child: FadeTransition(
-              opacity: CurvedAnimation(
-                parent: heatCtrl,
-                curve: Curves.easeOutCubic,
-              ),
-              child: SlideTransition(
-                position: Tween<Offset>(
-                  begin: const Offset(0, 0.16),
-                  end: Offset.zero,
-                ).animate(
-                  CurvedAnimation(parent: heatCtrl, curve: Curves.easeOutCubic),
-                ),
-                child: PointerInterceptor(
-                  child: wrapUiPauseRegion(
-                    ConstrainedBox(
-                      constraints: BoxConstraints(maxHeight: maxPopoverHeight),
-                      child: SingleChildScrollView(
-                        child: heatOverlayPanel(narrow),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-
-        // 2. Extended Campus Navigation Frosted Mini-Window
+        // 1. Extended Campus Navigation Frosted Mini-Window
         if (navOpen)
           Positioned(
             key: const ValueKey('overlay-nav-popover'),
@@ -2028,24 +1856,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                 ),
                               ),
                             ),
-                            IconButton(
-                              tooltip: heat ? '关闭人流热力' : '人流热力',
-                              onPressed: toggleHeat,
-                              icon: Icon(
-                                heat
-                                    ? Icons.thermostat_rounded
-                                    : Icons.layers_outlined,
-                                color: heat ? pal.accent : pal.muted,
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: '重播俯视至大门主楼 FPV 运镜',
-                              onPressed: replayIntroFlyover,
-                              icon: Icon(
-                                Icons.flight_takeoff_rounded,
-                                color: pal.muted,
-                              ),
-                            ),
                           ],
                         ),
                       ),
@@ -2168,18 +1978,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 },
                 onTap: () => toggleNavPopover(),
               ),
-            ),
-            _sidebarEntry(
-              icon: heat ? Icons.thermostat_rounded : Icons.layers_outlined,
-              title: heat ? '人流热力 · 已开启' : '人流热力',
-              active: heat,
-              onTap: toggleHeat,
-            ),
-            _sidebarEntry(
-              icon: Icons.flight_takeoff_rounded,
-              title: '俯视导览运镜',
-              active: false,
-              onTap: replayIntroFlyover,
             ),
           ],
         ),
@@ -2527,7 +2325,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               child: _bottomNavItem(
                 icon: Icons.grid_view_rounded,
                 title: '更多',
-                active: settingsOpen || heat || inSecondaryPage,
+                active: settingsOpen || inSecondaryPage,
                 onTap: toggleSettingsPopover,
               ),
             ),
@@ -2748,36 +2546,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   ),
                 ],
               ),
-              const SizedBox(height: 9),
-
-              // 2. 3D Digital Twin Tools Row (人流热力 & 俯视导览 FPV 运镜)
-              Row(
-                children: [
-                  Expanded(
-                    child: featureTile(
-                      icon: heat
-                          ? Icons.thermostat_rounded
-                          : Icons.layers_outlined,
-                      title: heat ? '热力已开启' : '人流热力',
-                      sub: '24h 时间轴与分布',
-                      active: heat,
-                      onTap: toggleHeat,
-                    ),
-                  ),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: featureTile(
-                      icon: Icons.flight_takeoff_rounded,
-                      title: '导览运镜',
-                      sub: '俯视转大门主楼',
-                      onTap: replayIntroFlyover,
-                    ),
-                  ),
-                ],
-              ),
               const SizedBox(height: 11),
 
-              // 3. Account & Admin Management Card
+              // 2. Account & Admin Management Card
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
@@ -3022,252 +2793,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     );
   }
 
-  Widget heatOverlayPanel(bool narrow) => Glass(
-    radius: HigTokens.rPanel,
-    padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-    AnimatedSize(
-      duration: const Duration(milliseconds: 260),
-      curve: Curves.easeOutCubic,
-      alignment: Alignment.bottomCenter,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (heatExpanded) ...[
-            Row(
-              children: [
-                Expanded(
-                  child: GlassSegmentedControl<int>(
-                    value: heatTab,
-                    segments: const [
-                      (0, '概览', Icons.dashboard_outlined),
-                      (1, '24h 趋势', Icons.show_chart_rounded),
-                      (2, '区域排行', Icons.bar_chart_rounded),
-                    ],
-                    onChanged: (idx) => setState(() => heatTab = idx),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  tooltip: '收起详情',
-                  onPressed: () => setState(() => heatExpanded = false),
-                  icon: Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    color: pal.muted,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            if (heatTab == 0)
-              metricChips()
-            else if (heatTab == 1)
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(
-                    height: 96,
-                    child: CustomPaint(
-                      painter: _Trend(
-                        [
-                          for (int h = 0; h < 24; h++)
-                            buildings.fold<int>(0, (n, b) => n + people(b, h)),
-                        ],
-                        hour,
-                        pal.accent,
-                      ),
-                    ),
-                  ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      for (final h in [0, 6, 12, 18, 23])
-                        label(
-                          clock(h * 60),
-                          size: 13.5,
-                          color: pal.muted,
-                          tabularFigures: true,
-                        ),
-                    ],
-                  ),
-                ],
-              )
-            else
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 190),
-                child: SingleChildScrollView(
-                  child: Column(
-                    children: [
-                      for (final b in ([...buildings]..sort(
-                        (a, c) => people(c, hour).compareTo(people(a, hour)),
-                      )))
-                        bar(safeStr(b['name']), people(b, hour), 700, '人'),
-                    ],
-                  ),
-                ),
-              ),
-            const SizedBox(height: 8),
-          ],
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Wrap(
-              spacing: 10,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                GlassButton(
-                  compact: true,
-                  icon: Icons.event_rounded,
-                  text: () {
-                    final d = activeHeatDate;
-                    final w = weekOfDate(d);
-                    final hol = holidayOn(d);
-                    final wTag = hol != null
-                        ? '休·${safeStr(hol['title'])}'
-                        : (w >= 1 && w <= totalSemesterWeeks
-                              ? '第$w周·${w.isOdd ? '单周' : '双周'}'
-                              : '非教学周');
-                    return '推演日：${day(d)}（$wTag）';
-                  }(),
-                  onPressed: () async {
-                    final picked = await showDatePicker(
-                      context: context,
-                      initialDate: activeHeatDate,
-                      firstDate: semesterStartMonday.subtract(
-                        const Duration(days: 30),
-                      ),
-                      lastDate: DateTime(campusToday.year + 2, 12, 31),
-                      builder: (c, child) => PointerInterceptor(child: child!),
-                    );
-                    if (picked != null) {
-                      setState(() => heatPreviewDate = picked);
-                    }
-                  },
-                ),
-                if (heatPreviewDate != null &&
-                    !DateTime(
-                      heatPreviewDate!.year,
-                      heatPreviewDate!.month,
-                      heatPreviewDate!.day,
-                    ).isAtSameMomentAs(campusToday))
-                  GlassButton(
-                    compact: true,
-                    icon: Icons.today_rounded,
-                    text: '回到今日',
-                    onPressed: () => setState(() {
-                      heatPreviewDate = null;
-                      hour = campusNow.hour;
-                    }),
-                  ),
-                _legendDot(pal.freeColor, '低密 <240人'),
-                _legendDot(pal.warnColor, '中密 240–490人'),
-                _legendDot(pal.busyColor, '高密 >490人'),
-                label(
-                  '注：建筑着色同步所选日期生效排课/预约（含单双周与假期停课），人流按排课班级规模与作息推演',
-                  size: HigTokens.footnote,
-                  color: pal.muted,
-                ),
-              ],
-            ),
-          ),
-          Row(
-            children: [
-              Expanded(child: timeline()),
-              GlassButton(
-                compact: true,
-                icon: heatExpanded
-                    ? Icons.expand_more_rounded
-                    : Icons.insights_rounded,
-                text: heatExpanded ? '收起数据' : '模拟详情',
-                onPressed: () => setState(() => heatExpanded = !heatExpanded),
-              ),
-              const SizedBox(width: 6),
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                tooltip: '关闭人流热力',
-                onPressed: toggleHeat,
-                icon: Icon(Icons.close_rounded, size: 20, color: pal.muted),
-              ),
-            ],
-          ),
-        ],
-      ),
-    ),
-  );
-
-  Widget _legendDot(Color color, String text) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Container(
-        width: 9,
-        height: 9,
-        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-      ),
-      const SizedBox(width: 5),
-      label(text, size: HigTokens.footnote, color: pal.muted),
-    ],
-  );
-
-  Widget metricChips() {
-    final evalDate = activeHeatDate;
-    final evalMin = hour * 60;
-    final free = rooms
-        .where(
-          (r) =>
-              status(r, evalDate, evalMin, math.min(1440, evalMin + 60)) ==
-              '空闲',
-        )
-        .length;
-    final activeClassesNow = rows('courses')
-        .where(
-          (c) =>
-              isCourseActiveOnDate(c, evalDate) &&
-              safeInt(c['start']) < math.min(1440, evalMin + 60) &&
-              safeInt(c['end']) > evalMin,
-        )
-        .length;
-    final items = [
-      (activeClassesNow, '${clock(evalMin)} 在授课堂', Icons.menu_book_rounded),
-      (free, '${clock(evalMin)} 空闲空间', Icons.door_sliding_outlined),
-      (
-        buildings.fold<int>(0, (v, b) => v + people(b, hour, evalDate)),
-        '课表与作息推演人数',
-        Icons.groups_outlined,
-      ),
-    ];
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        for (final it in items)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(
-              color: pal.cardFill,
-              borderRadius: BorderRadius.circular(HigTokens.rControl),
-              border: Border.all(color: pal.glassBorder),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(it.$3, size: 18, color: pal.accent),
-                const SizedBox(width: 8),
-                label(
-                  '${it.$1}',
-                  size: 17,
-                  weight: FontWeight.w700,
-                  tabularFigures: true,
-                ),
-                const SizedBox(width: 5),
-                label(it.$2, size: HigTokens.subhead, color: pal.muted),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-
   Widget dataVersionBar() {
     final ver = safeInt(data?['version'], 1);
     final updated = formatTimestamp(data?['updatedAt']);
@@ -3445,48 +2970,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     ),
   );
 
-  Widget timeline() => Row(
-    children: [
-      IconButton(
-        visualDensity: VisualDensity.compact,
-        tooltip: timer == null ? '播放全天变化' : '暂停',
-        onPressed: () {
-          if (timer != null) {
-            timer!.cancel();
-            setState(() => timer = null);
-          } else {
-            setState(
-              () => timer = Timer.periodic(
-                const Duration(milliseconds: 1200),
-                (_) => setState(() => hour = (hour + 1) % 24),
-              ),
-            );
-          }
-        },
-        icon: Icon(
-          timer == null ? Icons.play_arrow_rounded : Icons.pause_rounded,
-          color: pal.accent,
-        ),
-      ),
-      label(
-        clock(hour * 60),
-        size: HigTokens.body,
-        weight: FontWeight.w700,
-        tabularFigures: true,
-      ),
-      Expanded(
-        child: Slider(
-          value: hour.toDouble(),
-          min: 0,
-          max: 23,
-          divisions: 23,
-          semanticFormatterCallback: (v) => '${v.round()}时',
-          onChanged: (v) => setState(() => hour = v.round()),
-        ),
-      ),
-    ],
-  );
-
   Widget buildingPanel() {
     final matches = buildings.where((b) {
       final n = safeStr(b['name']);
@@ -3510,7 +2993,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             child: ListView(
               scrollDirection: Axis.horizontal,
               children: [
-                for (final v in ['全部', '教学', '生活', '餐饮', '文体', '运动', '交通'])
+                for (final v in ['全部', '教学', '生活', '餐饮', '文体', '运动'])
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
                     child: ChoiceChip(
@@ -3986,14 +3469,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 weight: FontWeight.w600,
               ),
             ],
-            if (heat) ...[
-              const SizedBox(height: 6),
-              label(
-                '${clock(hour * 60)} 模拟估算人数：${people(b, hour)} 人',
-                size: 14.5,
-                color: pal.muted,
-              ),
-            ],
           ],
         ),
         actions: [
@@ -4099,55 +3574,4 @@ class _CircleClipper extends CustomClipper<Path> {
   @override
   bool shouldReclip(_CircleClipper old) =>
       old.center != center || old.radius != radius;
-}
-
-class _Trend extends CustomPainter {
-  final List<int> values;
-  final int active;
-  final Color color;
-  const _Trend(this.values, this.active, this.color);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (values.isEmpty) return;
-    final top = values.reduce(math.max).clamp(1, 999999);
-    Offset pt(int i) => Offset(
-      values.length <= 1 ? 0 : i * size.width / (values.length - 1),
-      size.height - (values[i] / top) * (size.height - 14) - 6,
-    );
-    final line = Path()..moveTo(pt(0).dx, pt(0).dy);
-    for (int i = 1; i < values.length; i++) {
-      line.lineTo(pt(i).dx, pt(i).dy);
-    }
-    final fill = Path.from(line)
-      ..lineTo(size.width, size.height)
-      ..lineTo(0, size.height)
-      ..close();
-    canvas.drawPath(
-      fill,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [color.withValues(alpha: 0.28), color.withValues(alpha: 0.0)],
-        ).createShader(Offset.zero & size),
-    );
-    canvas.drawPath(
-      line,
-      Paint()
-        ..color = color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.4,
-    );
-    if (active >= 0 && active < values.length) {
-      final p = pt(active);
-      canvas.drawCircle(p, 5, Paint()..color = color);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_Trend old) =>
-      old.active != active ||
-      old.color != color ||
-      old.values.length != values.length;
 }

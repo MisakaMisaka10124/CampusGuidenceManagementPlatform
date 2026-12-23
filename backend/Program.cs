@@ -1814,6 +1814,35 @@ class Store : IDisposable {
     readonly object gate = new();
     readonly ICampusDatabase db;
 
+    static readonly Building[] CanonicalBuildings = [
+        new("main", "A座教学楼", "教学", 8, -23, -155),
+        new("east", "B座教学楼", "教学", 5, 68, -121),
+        new("west", "C座教学楼", "教学", 5, -108, -195),
+        new("home", "一公寓", "生活", 6, -66, 189),
+        new("dorm2", "二公寓", "生活", 6, 28, 216),
+        new("home3", "三公寓", "生活", 6, -51, 365),
+        new("dorm4", "四公寓", "生活", 6, 23, 363),
+        new("home5", "五公寓", "生活", 6, 29, 472),
+        new("arts", "艺体中心", "文体", 3, 109, 314),
+        new("dining", "学生食堂", "餐饮", 2, 197, 270),
+        new("cafe", "小食堂", "餐饮", 2, -153, 342),
+        new("track", "田径场", "运动", 1, -330, -316),
+        new("courts", "篮球场", "运动", 1, 232, 484)
+    ];
+
+    static readonly Dictionary<string, string> LegacyBuildingRenames = new(StringComparer.OrdinalIgnoreCase) {
+        ["main"] = "A座教学楼",
+        ["east"] = "B座教学楼",
+        ["west"] = "C座教学楼",
+        ["home"] = "一公寓",
+        ["home3"] = "三公寓",
+        ["home5"] = "五公寓"
+    };
+
+    static readonly HashSet<string> LegacyOldBuildingNames = new(StringComparer.Ordinal) {
+        "中央主楼", "东翼教学楼", "西翼教学楼", "学生公寓", "第三公寓", "第五公寓"
+    };
+
     static readonly (string Id, string Name, string Grade, string Dept)[] StandardClasses = [
         ("cs2301", "计算机2301班", "2023", "计算机学院"),
         ("cs2302", "计算机2302班", "2023", "计算机学院"),
@@ -1966,20 +1995,7 @@ class Store : IDisposable {
         SeedSemesterAndCalendar(state);
 
         state.Announcements.Add(new(Guid.NewGuid(), "欢迎使用校园图景数字孪生平台", "系统已接入 NTP 标准授时与教学周校历引擎：支持按起止周与单双周查看周课表网格、智能找空教室及候补自动递补。", "admin", CampusClock.Now, 1));
-        state.Buildings = [
-            new("main", "中央主楼", "教学", 8, -23, -155),
-            new("east", "东翼教学楼", "教学", 5, 80, -115),
-            new("west", "西翼教学楼", "教学", 5, -120, -190),
-            new("arts", "艺体中心", "文体", 3, 109, 318),
-            new("dining", "学生食堂", "餐饮", 2, 201, 275),
-            new("home", "学生公寓", "生活", 6, -88, 192),
-            new("track", "田径场", "运动", 1, -330, -316),
-            new("courts", "篮球场", "运动", 1, 232, 484),
-            new("cafe", "小食堂", "餐饮", 2, -165, 319),
-            new("home3", "第三公寓", "生活", 6, -71, 357),
-            new("home5", "第五公寓", "生活", 6, 6, 469),
-            new("bridge", "白桥", "交通", 1, -231, 0)
-        ];
+        state.Buildings = [.. CanonicalBuildings];
 
         var rawCourseSlots = new List<(string Id, string RoomId, int Day, int SlotIdx, int Start, int End, string Subject)>();
         var subjects = new[] { "高等数学", "大学英语", "大学物理", "设计基础", "数据结构", "操作系统", "计算机网络", "软件工程" };
@@ -2058,6 +2074,45 @@ class Store : IDisposable {
                     : st.Code;
                 state.Users.Add(Account.Create(st.Account, RandomPassword(), "teacher", st.RealName, code, "", st.Phone, mustChangePassword: 1));
                 changed = true;
+            }
+        }
+
+        // Standardize building names (A/B/C座教学楼, 一~五公寓), add 二公寓/四公寓 if missing, and remove non-building 白桥 (bridge)
+        if (state.Buildings.Any(b => b.Id == "bridge")) {
+            state.Waitlists.RemoveAll(w => w.Room.StartsWith("bridge", StringComparison.OrdinalIgnoreCase));
+            state.Bookings.RemoveAll(bk => bk.Room.StartsWith("bridge", StringComparison.OrdinalIgnoreCase));
+            state.Repairs.RemoveAll(rp => rp.Building == "bridge" || rp.Room.StartsWith("bridge", StringComparison.OrdinalIgnoreCase));
+            state.Courses.RemoveAll(cr => cr.Room.StartsWith("bridge", StringComparison.OrdinalIgnoreCase));
+            state.Rooms.RemoveAll(rm => rm.Building == "bridge");
+            state.Buildings.RemoveAll(b => b.Id == "bridge");
+            changed = true;
+        }
+
+        foreach (var canon in CanonicalBuildings) {
+            var idx = state.Buildings.FindIndex(b => b.Id == canon.Id);
+            if (idx < 0) {
+                state.Buildings.Add(canon);
+                if (canon.Floors > 1) {
+                    for (int f = 1; f <= canon.Floors; f++) {
+                        for (int rIdx = 1; rIdx <= 2; rIdx++) {
+                            var rName = $"{f}0{rIdx}";
+                            var rId = canon.Id + rName;
+                            if (!state.Rooms.Any(rm => rm.Id == rId)) {
+                                state.Rooms.Add(new(rId, canon.Id, f, rName, 20, "房间", "无"));
+                            }
+                        }
+                    }
+                }
+                changed = true;
+            } else {
+                var cur = state.Buildings[idx];
+                var nextName = (LegacyBuildingRenames.TryGetValue(cur.Id, out var stdName) && LegacyOldBuildingNames.Contains(cur.Name))
+                    ? stdName
+                    : cur.Name;
+                if (cur.Name != nextName || Math.Abs(cur.X - canon.X) > 0.5 || Math.Abs(cur.Z - canon.Z) > 0.5) {
+                    state.Buildings[idx] = cur with { Name = nextName, X = canon.X, Z = canon.Z };
+                    changed = true;
+                }
             }
         }
 
@@ -2191,17 +2246,38 @@ class Store : IDisposable {
     };
 
     void Save(State old, State current) {
+        // Phase 1: Bottom-up deletions first so child foreign keys never block parent row removal
+        List<T> PruneDeleted<T, TKey>(string table, List<T> before, List<T> after, Func<T, TKey> keyOf)
+            where T : notnull
+            where TKey : notnull {
+            if (before.Count == 0) return before;
+            var keepKeys = after.Select(keyOf).ToHashSet();
+            if (before.All(x => keepKeys.Contains(keyOf(x)))) return before;
+            var remaining = before.Where(x => keepKeys.Contains(keyOf(x))).ToList();
+            db.Sync(table, before, remaining);
+            return remaining;
+        }
+
+        var oldNotifs = PruneDeleted("Notifications", old.Notifications, current.Notifications, x => x.Id);
+        var oldWaits = PruneDeleted("Waitlists", old.Waitlists, current.Waitlists, x => x.Id);
+        var oldBooks = PruneDeleted("Bookings", old.Bookings, current.Bookings, x => x.Id);
+        var oldRepairs = PruneDeleted("Repairs", old.Repairs, current.Repairs, x => x.Id);
+        var oldCourses = PruneDeleted("Courses", old.Courses, current.Courses, x => x.Id);
+        var oldAnns = PruneDeleted("Announcements", old.Announcements, current.Announcements, x => x.Id);
+        var oldRooms = PruneDeleted("Rooms", old.Rooms, current.Rooms, x => x.Id);
+
+        // Phase 2: Top-down upserts & remaining syncs so parent foreign keys always exist before child inserts
         db.Sync("Users", old.Users, current.Users);
-        db.Sync("Buildings", old.Buildings, current.Buildings);
-        db.Sync("Rooms", old.Rooms, current.Rooms);
-        db.Sync("Courses", old.Courses, current.Courses);
-        db.Sync("Bookings", old.Bookings, current.Bookings);
-        db.Sync("Waitlists", old.Waitlists, current.Waitlists);
-        db.Sync("Repairs", old.Repairs, current.Repairs);
         db.Sync("Classes", old.Classes, current.Classes);
-        db.Sync("Announcements", old.Announcements, current.Announcements);
+        db.Sync("Buildings", old.Buildings, current.Buildings);
+        db.Sync("Rooms", oldRooms, current.Rooms);
+        db.Sync("Courses", oldCourses, current.Courses);
+        db.Sync("Bookings", oldBooks, current.Bookings);
+        db.Sync("Waitlists", oldWaits, current.Waitlists);
+        db.Sync("Repairs", oldRepairs, current.Repairs);
+        db.Sync("Announcements", oldAnns, current.Announcements);
         db.Sync("CalendarEvents", old.CalendarEvents, current.CalendarEvents);
-        db.Sync("Notifications", old.Notifications, current.Notifications);
+        db.Sync("Notifications", oldNotifs, current.Notifications);
         db.Sync("Meta", old.Meta, current.Meta);
     }
 

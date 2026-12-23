@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id), canvas=document.querySelector('canvas'), fallbackImg=$('fallback');
 const gl=canvas.getContext('webgl2',{antialias:true,alpha:false})||canvas.getContext('webgl2');
-const ASSET_VER='?v=10';
+const ASSET_VER='?v=11';
 const FOV_Y=48*Math.PI/180;
 const MIN_DIST=28, MAX_DIST=430;
 const MIN_PITCH=0.16, MAX_PITCH=1.10;
@@ -13,17 +13,15 @@ const TOP_YAW=Math.PI, TOP_PITCH=1.495, TOP_DIST=760, TOP_TX=6, TOP_TY=8, TOP_TZ
 
 // 95 wall-aligned 3D oriented building boxes [ux,uz,u0,u1,v0,v1,y0,y1,bid] + measured roof heights
 const OBBS=[[0.92897,0.37015,-136.5,-104.2,-149.5,-121.9,0.0,34.5,"main"],[0.92897,0.37015,-93.1,-24.5,-149.5,-121.9,0.0,42.2,"main"],[0.92897,0.37015,-127.4,-70.0,-145.0,-126.5,0.5,39.9,"main"],[0.92897,0.37015,-32.3,-20.5,-149.5,-121.9,0.0,33.8,"main"],[0.92897,0.37015,-132.5,-100.1,-148.8,-122.6,39.5,47.0,"main"],[0.92897,0.37015,-98.5,-66.1,-148.8,-122.6,39.5,46.9,"main"],[0.92897,0.37015,-64.4,-32.4,-148.8,-122.6,39.5,47.0,"main"],[0.92897,0.37015,-91.4,-65.6,-156.2,-144.8,0.1,9.8,"main"],[-0.92897,-0.37015,66.8,90.2,114.3,125.9,0.0,6.7,"main"],[0.92897,0.37015,-91.4,-65.6,-126.6,-115.2,7.5,9.8,"main"],[0.92897,0.37015,-32.5,-24.5,-149.3,-122.1,1.5,25.0,"main"],[0.92897,0.37015,-66.4,-34.1,-149.3,-122.1,1.2,27.9,"main"],[0.92897,0.37015,-134.5,-102.1,-149.3,-122.1,1.2,25.8,"main"],[0.92897,0.37015,-100.5,-68.7,-144.7,-126.7,1.4,27.9,"main"],[0.92897,0.37015,26.0,41.5,-154.4,-122.0,0.0,29.5,"east"],[0.92897,0.37015,-8.5,38.4,-188.4,-148.1,0.0,24.8,"east"],[0.92897,0.37015,-10.1,22.3,-188.4,-163.4,0.0,24.8,"east"],[0.92897,0.37015,19.5,38.4,-106.4,-84.0,0.0,22.1,"east"],[0.92897,0.37015,18.3,38.4,-153.1,-88.0,0.0,24.5,"east"],[0.92897,0.37015,17.9,22.3,-85.9,-84.0,0.0,22.1,"east"],[-0.37015,0.92897,-142.7,-128.7,-46.9,-39.6,0.0,7.8,"east"],[0.37015,-0.92897,119.9,151.5,15.4,44.4,29.5,37.6,"east"],[0.92897,0.37015,14.9,44.9,-146.2,-125.2,29.5,36.8,"east"],[0.92897,0.37015,-19.5,1.7,-169.0,-136.7,0.0,16.1,"east"],[0.92897,0.37015,-19.4,1.7,-134.8,-132.1,0.0,16.3,"east"],[0.92897,0.37015,-198.5,-166.7,-187.5,-121.4,0.0,28.4,"west"],[0.92897,0.37015,-195.4,-148.5,-188.4,-148.1,0.0,24.8,"west"],[0.92897,0.37015,-161.4,-146.9,-188.4,-169.4,0.0,24.8,"west"],[0.92897,0.37015,-195.4,-174.9,-106.4,-84.0,0.0,22.1,"west"],[0.92897,0.37015,-195.4,-176.5,-123.3,-88.0,0.0,24.5,"west"],[0.92897,0.37015,-194.4,-176.0,-119.3,-88.0,0.1,18.7,"west"],[0.37015,-0.92897,128.7,142.7,-203.9,-196.6,0.0,7.8,"west"],[0.37015,-0.92897,119.9,151.5,-201.4,-172.4,29.5,37.6,"west"],[0.92897,0.37015,-201.9,-171.9,-146.2,-125.2,29.5,36.8,"west"],[0.92897,0.37015,-158.7,-137.6,-134.8,-132.1,0.0,16.3,"west"],[0.92897,0.37015,-158.7,-137.5,-169.0,-136.7,0.0,16.1,"west"],[0.92897,0.37015,-187.8,-177.2,-96.6,-89.4,21.1,21.6,"wings"],[0.92897,0.37015,-198.2,-175.6,-148.9,-123.4,21.1,28.7,"wings"],[0.92897,0.37015,-191.8,-167.3,-183.0,-150.6,21.1,21.6,"wings"],[0.92897,0.37015,-161.7,-151.2,-183.0,-172.4,21.1,21.6,"wings"],[0.92897,0.37015,20.2,30.8,-96.6,-89.4,21.1,21.6,"wings"],[0.92897,0.37015,18.6,37.5,-148.9,-123.4,21.1,28.7,"wings"],[0.92897,0.37015,-5.8,0.7,-183.0,-172.4,21.1,21.6,"wings"],[0.92897,0.37015,6.3,34.8,-183.0,-150.6,21.1,21.6,"wings"],[0.99979,-0.02059,-99.5,-84.9,154.7,187.3,0.0,23.7,"home"],[0.99979,-0.02059,-99.0,-85.5,189.6,221.4,0.2,18.6,"home"],[0.99979,-0.02059,-53.7,-39.2,154.7,187.3,0.0,23.7,"home"],[0.99979,-0.02059,-53.2,-39.7,189.6,221.4,0.2,18.6,"home"],[0.99979,-0.02059,-85.0,-53.4,153.9,172.3,0.0,6.9,"home"],[0.99979,-0.02059,-6.2,8.4,183.1,215.7,0.0,23.7,"dorm2"],[0.99979,-0.02059,-5.6,7.9,218.0,249.8,0.2,18.6,"dorm2"],[0.99979,-0.02059,39.6,54.2,183.1,215.7,0.0,23.7,"dorm2"],[0.99979,-0.02059,40.1,53.7,218.0,249.8,0.2,18.6,"dorm2"],[0.99979,-0.02059,8.3,39.9,182.3,200.7,0.0,6.9,"dorm2"],[0.99979,-0.02059,-86.6,-70.0,326.5,359.2,0.0,23.8,"home3"],[0.99979,-0.02059,-86.6,-70.0,361.6,383.6,0.0,23.8,"home3"],[0.02059,0.99979,384.3,400.6,29.9,62.4,0.0,23.8,"home3"],[0.72152,0.6924,210.4,232.1,311.0,331.9,0.0,23.5,"home3"],[0.99979,-0.02059,25.4,42.0,326.6,359.3,0.0,23.8,"dorm4"],[0.99979,-0.02059,25.4,42.0,361.7,383.7,0.0,23.8,"dorm4"],[0.02059,0.99979,384.3,400.5,-21.4,11.2,0.0,23.8,"dorm4"],[0.6924,-0.72152,-264.1,-242.4,279.1,300.0,0.0,23.5,"dorm4"],[0.99979,-0.02059,-183.1,-158.2,301.5,329.6,0.0,11.4,"cafe"],[0.99979,-0.02059,-162.3,-136.9,350.9,375.0,0.0,8.8,"cafe"],[0.99979,-0.02059,61.4,80.6,312.6,342.5,0.0,13.6,"arts"],[0.99979,-0.02059,61.4,93.6,380.1,397.9,0.0,13.2,"arts"],[0.99979,-0.02059,61.4,134.5,233.2,282.8,0.0,15.2,"arts"],[0.99979,-0.02059,61.4,80.6,276.6,308.3,0.0,13.6,"arts"],[0.99979,-0.02059,130.9,143.5,240.5,274.6,0.0,13.6,"arts"],[0.99979,-0.02059,129.8,143.5,380.1,397.9,0.0,13.8,"arts"],[0.99979,-0.02059,95.8,127.6,394.0,396.5,0.0,13.2,"arts"],[0.99979,-0.02059,61.4,134.5,319.1,376.4,0.0,15.6,"arts"],[0.99979,-0.02059,95.8,127.6,345.5,356.4,0.0,14.2,"arts"],[0.99979,-0.02059,129.8,143.5,319.9,376.4,0.2,15.2,"arts"],[0.99979,-0.02059,136.6,143.5,284.9,342.5,0.2,15.3,"arts"],[0.99979,-0.02059,141.4,143.5,276.6,308.3,0.2,13.7,"arts"],[0.99979,-0.02059,95.7,128.1,233.2,249.4,0.0,13.2,"arts"],[0.99979,-0.02059,116.2,134.5,268.0,316.8,0.0,16.0,"arts"],[0.99979,-0.02059,115.8,119.1,336.3,348.4,0.0,9.8,"arts"],[0.99979,-0.02059,115.8,123.0,302.0,334.4,0.1,14.5,"arts"],[0.99979,-0.02059,173.9,204.1,239.6,270.7,0.0,14.2,"dining"],[0.99979,-0.02059,208.5,216.7,239.6,270.7,0.0,14.2,"dining"],[0.99979,-0.02059,174.9,204.1,278.3,301.1,0.0,13.5,"dining"],[0.99979,-0.02059,208.5,215.7,278.3,301.1,0.0,13.5,"dining"],[-0.02059,-0.99979,-309.2,-291.0,164.8,174.5,0.2,8.6,"dining"],[0.99979,-0.02059,219.9,251.3,328.9,361.2,0.0,11.5,"service"],[0.99979,-0.02059,254.0,275.4,329.2,361.0,0.0,10.9,"service"],[0.99979,-0.02059,253.9,275.5,378.2,391.1,0.0,5.8,"service"],[0.99979,-0.02059,-10.7,3.8,428.3,460.8,0.0,23.3,"home5"],[0.99979,-0.02059,-10.7,3.8,496.9,509.5,0.0,23.3,"home5"],[0.99979,-0.02059,-10.2,3.3,463.2,494.7,0.4,17.7,"home5"],[0.99979,-0.02059,34.9,49.5,426.8,459.4,0.0,23.3,"home5"],[0.99979,-0.02059,34.9,49.5,495.3,521.0,0.0,23.3,"home5"],[0.99979,-0.02059,35.5,49.0,463.1,492.0,0.4,17.7,"home5"],[0.99979,-0.02059,10.9,29.3,424.5,439.5,0.0,8.6,"home5"]];
-const ROOF_Y={"main":47.0,"east":23.5,"west":23.5,"arts":17.5,"dining":13.5,"home":21.5,"track":4.5,"courts":4.5,"cafe":10.5,"home3":21.5,"home5":21.5,"bridge":15.5};
-const BLD_RADIUS={"main":68,"east":48,"west":48,"arts":58,"dining":36,"home":42,"track":56,"courts":46,"cafe":30,"home3":42,"home5":42,"bridge":24};
+const ROOF_Y={"main":47.0,"east":37.6,"west":37.6,"arts":17.5,"dining":14.5,"home":23.7,"dorm2":23.7,"home3":23.8,"dorm4":23.8,"home5":23.5,"cafe":11.5,"track":4.5,"courts":4.5};
 const SHADOW_FLAGS=[0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,1,1,1,0,1,1,0,1,1,1,0,1,1,1,0,0,0,1,1,0,1,0,0,0,1,1,0,0,0,0,0,0,1,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,1,1,1,1,1,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,1,1,1,1,0,1,1,1,1,1,1,1,1,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,1,1,1,1,0,0,1,1,1,1,1,0,1,0,1,1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0];
 
 // Start immediately in Top-Down South-Up bird's-eye pose before FPV fly-in begins!
 let yaw=TOP_YAW, pitch=TOP_PITCH, dist=TOP_DIST, targetX=TOP_TX, targetY=TOP_TY, targetZ=TOP_TZ, fpvRoll=0;
 let introActive=false, introRaf=0, introStartTs=0, fullPageOpen=false;
-let geometry=[], shadowGeometry=[], buildings=[], selected='', heat=false, dark=false, paused=false, dirtyWhilePaused=false, interacting=false;
-let hour=10, route=[], scheduled=false, ready=false, contextLost=false, idleTimer=null;
+let geometry=[], shadowGeometry=[], buildings=[], selected='', dark=false, paused=false, dirtyWhilePaused=false, interacting=false;
+let route=[], scheduled=false, ready=false, contextLost=false, idleTimer=null;
 let texAtlas=null, texSkybox=null, vpMat=new Float32Array(16);
-const occPosBuf=new Float32Array(12*4), occColBuf=new Float32Array(12*3);
 const pinPool=new Map();
 
 function polarToEye(tx,ty,tz,y,p,d){
@@ -132,14 +130,12 @@ function startIntro(){
    if(rawT>=1){
     stopIntro(true);
     updateVPMatrix();
-    updateOccupancyUniforms();
     render();
     drawLabels();
     return;
    }
   }
   updateVPMatrix();
-  updateOccupancyUniforms();
   render();
   drawLabels();
   introRaf=requestAnimationFrame(step);
@@ -155,31 +151,7 @@ const notify=(kind,data={})=>{
   parent.postMessage(JSON.stringify({kind,...data}),'*');
  }
 };
-const visible=['main','track','home','arts','dining','courts'];
-
-function occSemantic(b){
- const st=b.occState||'';
- if(st==='维护中')return {cls:'occ-maint',rgb:dark?[0.984,0.749,0.141]:[0.851,0.467,0.024],tag:'维护中'};
- if(st==='上课'||st==='已预约')return {cls:'occ-busy',rgb:dark?[0.973,0.443,0.443]:[0.863,0.149,0.149],tag:st};
- if(st==='空闲')return {cls:'occ-free',rgb:dark?[0.204,0.827,0.600]:[0.020,0.588,0.412],tag:'空闲'};
- return {cls:'',rgb:[0,0,0],tag:''};
-}
-
-function updateOccupancyUniforms(){
- occPosBuf.fill(0); occColBuf.fill(0);
- for(let i=0;i<Math.min(12,buildings.length);i++){
-  const b=buildings[i];
-  const sem=occSemantic(b);
-  const active=sem.cls!==''?1.0:0.0;
-  occPosBuf[i*4+0]=Number(b.x)||0;
-  occPosBuf[i*4+1]=Number(b.z)||0;
-  occPosBuf[i*4+2]=BLD_RADIUS[b.id]||42;
-  occPosBuf[i*4+3]=active;
-  occColBuf[i*3+0]=sem.rgb[0];
-  occColBuf[i*3+1]=sem.rgb[1];
-  occColBuf[i*3+2]=sem.rgb[2];
- }
-}
+const BUILDING_IDS=new Set(['main','east','west','home','dorm2','home3','dorm4','home5','arts','dining','cafe']);
 
 function markInteracting(){
  if(introActive)stopIntro(false);
@@ -314,14 +286,13 @@ function ensurePinElement(b){
  btn.type='button';
  const dot=document.createElement('span'); dot.className='dot';
  const title=document.createElement('span');
- const tag=document.createElement('span'); tag.className='occ-tag';
- btn.append(dot,title,tag);
+ btn.append(dot,title);
  btn.addEventListener('click',()=>{
   const cur=buildings.find(v=>v.id===b.id)||b;
   pick(cur);
  });
  $('pins').append(btn);
- rec={btn,title,tag,cls:'',titleTxt:'',tagTxt:'',tx:-9999,ty:-9999,hidden:true};
+ rec={btn,title,cls:'',titleTxt:'',tx:-9999,ty:-9999,hidden:true};
  pinPool.set(b.id,rec);
  return rec;
 }
@@ -330,35 +301,41 @@ function drawLabels(){
  const overlay=$('overlay'); overlay.replaceChildren();
  const [ex,ey,ez]=getEye();
  const used=[];
- const showAll=dist<185||(introActive&&pitch>1.2);
  const shownIds=new Set();
+ const candidates=[];
 
- for(const b of [...buildings].sort((a,b)=>Number(b.id===selected)-Number(a.id===selected))){
-  if(!visible.includes(b.id)&&b.id!==selected&&!showAll)continue;
+ for(const b of buildings){
+  // Strictly mark actual campus buildings only (never bridges or open-air fields unless explicitly selected)
+  const isActualBuilding=BUILDING_IDS.has(b.id)||(b.kind!=='运动'&&b.kind!=='交通'&&b.id!=='bridge');
+  if(!isActualBuilding&&b.id!==selected)continue;
   const labelY=buildingRoofY(b)+3.5;
   const p=project(b.x,labelY,b.z);
   if(!p)continue;
   const [x,y,w]=p;
   if(x<-60||x>canvas.clientWidth+60||y<-40||y>canvas.clientHeight+40)continue;
+  // At low horizon angles (e.g. facing North Gate), avoid cluttering distant 600m+ background buildings near the horizon
+  if(b.id!==selected&&pitch<0.40&&w>520)continue;
   if(isBuildingOccluded(b,ex,ey,ez))continue;
-  const sem=occSemantic(b);
-  if(heat){
-   const v=people(b);
-   const rScale=Math.max(0.45,Math.min(2.2,240/w));
-   overlay.append(svg('ellipse',{cx:x,cy:y+12,rx:Math.round(42*rScale),ry:Math.round(23*rScale),fill:v>490?'#ef4444':v>240?'#f59e0b':'#10b981',opacity:.52}));
-  }
-  if(used.some(q=>Math.abs(q[0]-x)<106&&Math.abs(q[1]-y)<42))continue;
+  candidates.push({b,x,y,w});
+ }
+
+ // Sort selected first, then front-to-back by camera depth so foreground buildings always take label priority
+ candidates.sort((a,c)=>{
+  const selDiff=Number(c.b.id===selected)-Number(a.b.id===selected);
+  return selDiff!==0?selDiff:(a.w-c.w);
+ });
+
+ for(const {b,x,y} of candidates){
+  if(b.id!==selected&&used.some(q=>Math.abs(q[0]-x)<82&&Math.abs(q[1]-y)<35))continue;
   used.push([x,y]);
   shownIds.add(b.id);
 
   const rec=ensurePinElement(b);
-  const nextCls='pin'+(sem.cls?' '+sem.cls:'')+(b.id===selected?' sel':'');
-  const nextTitle=b.name+(heat?' '+people(b)+'人':'');
-  const nextTag=sem.tag;
+  const nextCls='pin'+(b.id===selected?' sel':'');
+  const nextTitle=b.name;
   if(rec.hidden){rec.btn.hidden=false;rec.hidden=false;}
   if(rec.cls!==nextCls){rec.btn.className=nextCls;rec.cls=nextCls;}
   if(rec.titleTxt!==nextTitle){rec.title.textContent=nextTitle;rec.titleTxt=nextTitle;}
-  if(rec.tagTxt!==nextTag){rec.tag.textContent=nextTag;rec.tagTxt=nextTag;}
   const rx=Math.round(x*2)/2, ry=Math.round(y*2)/2;
   if(rec.tx!==rx||rec.ty!==ry){
    rec.tx=rx; rec.ty=ry;
@@ -390,22 +367,8 @@ function drawLabels(){
    const et=svg('text',{x:e[0],y:e[1],class:'nav-marker'});et.textContent='终';overlay.append(et);
   }
  }
- if(heat){
-  const from=buildings.find(b=>b.id==='home'),to=buildings.find(b=>b.id===(hour>=11&&hour<=13?'dining':'main'));
-  if(from&&to){
-   const [a,b]=hour>17?[to,from]:[from,to];
-   const p=project(a.x,10,a.z),q=project(b.x,10,b.z);
-   if(p&&q){
-    const col=dark?'#e4e4e7':'#27272a';
-    overlay.append(svg('line',{x1:p[0],y1:p[1],x2:q[0],y2:q[1],stroke:col,'stroke-width':3.5,'stroke-dasharray':'7 6'}));
-    const theta=Math.atan2(q[1]-p[1],q[0]-p[0]);
-    overlay.append(svg('path',{d:'M 0 0 L -15 -6 L -15 6 Z',fill:col,transform:'translate('+q[0]+' '+q[1]+') rotate('+theta*180/Math.PI+')'}));
-   }
-  }
- }
 }
 
-function people(b){return b.people||0;}
 function pick(b){if(introActive)stopIntro(false);selected=b.id;notify('select',{id:b.id});update(true);}
 function update(force=false){
  if(contextLost||introActive)return;
@@ -416,7 +379,6 @@ function update(force=false){
    scheduled=false;
    if(contextLost||introActive||(paused&&!force))return;
    updateVPMatrix();
-   updateOccupancyUniforms();
    render();
    drawLabels();
   });
@@ -471,8 +433,6 @@ uniform sampler2D atlas;
 uniform sampler2D skybox;
 uniform int pass;
 uniform float uDark;
-uniform vec4 uOccPos[12];
-uniform vec3 uOccCol[12];
 out vec4 color;
 void main(){
  vec3 skyTop=mix(vec3(0.567,0.688,0.790),vec3(0.09,0.14,0.22),uDark);
@@ -495,31 +455,11 @@ void main(){
  if(material>=20&&material<=24)albedo=material==20?vec3(0.42,0.36,0.29):vec3(0.34,0.52,0.31);
  if(material==79||material==85)albedo=vec3(0.36,0.63,0.70);
  vec3 lit=albedo*mix(vLight,vLight*vec3(0.42,0.48,0.62),uDark);
-
- if(world.y>2.2 && material!=9 && !(material>=20&&material<=24) && material!=79 && material!=85){
-  float bestW=0.0;
-  vec3 bestCol=vec3(0.0);
-  for(int i=0;i<12;i++){
-   if(uOccPos[i].w<0.5)continue;
-   float d=length(world.xz-uOccPos[i].xy);
-   float rad=uOccPos[i].z;
-   if(d<rad){
-    float w=1.0-smoothstep(rad*0.45,rad,d);
-    if(w>bestW){bestW=w;bestCol=uOccCol[i];}
-   }
-  }
-  if(bestW>0.01){
-   float heightBoost=smoothstep(2.2,16.0,world.y);
-   float tintStrength=bestW*(0.16+0.16*heightBoost);
-   lit=mix(lit,lit*0.62+bestCol*0.52,tintStrength);
-  }
- }
-
  vec3 fogCol=mix(vec3(0.68,0.77,0.85),vec3(0.11,0.16,0.25),uDark);
  color=vec4(mix(lit,fogCol,vFog),1.0);
 }`;
 
-let prog,uVP,uEye,uPass,uDark,uOccPos,uOccCol;
+let prog,uVP,uEye,uPass,uDark;
 function shader(type,src){const obj=gl.createShader(type);gl.shaderSource(obj,src);gl.compileShader(obj);if(!gl.getShaderParameter(obj,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(obj));return obj;}
 function buffer(target,data){const b=gl.createBuffer();gl.bindBuffer(target,b);gl.bufferData(target,data,gl.STATIC_DRAW);return b;}
 function mesh(vb,offset,ib,indexOffset,count,instances){
@@ -555,8 +495,6 @@ function render(){
  gl.uniformMatrix4fv(uVP,false,vpMat);
  gl.uniform3f(uEye,ex,ey,ez);
  gl.uniform1f(uDark,dark?1.0:0.0);
- gl.uniform4fv(uOccPos,occPosBuf);
- gl.uniform3fv(uOccCol,occColBuf);
  gl.uniform1i(uPass,1);
  for(let i=0;i<shadowGeometry.length;i++)draw(shadowGeometry[i]);
  gl.uniform1i(uPass,0);
@@ -593,8 +531,6 @@ async function init(){
  uEye=gl.getUniformLocation(prog,'uEye');
  uPass=gl.getUniformLocation(prog,'pass');
  uDark=gl.getUniformLocation(prog,'uDark');
- uOccPos=gl.getUniformLocation(prog,'uOccPos');
- uOccCol=gl.getUniformLocation(prog,'uOccCol');
 
  const asset='scene-assets/';
  const [manifest,bin,atlasImg,skyImg]=await Promise.all([
@@ -763,7 +699,7 @@ canvas.onkeydown=e=>{
  else if(e.key===']'){markInteracting();yaw-=0.12;update(true);}
 };
 
-let lastOccSignature='';
+let lastBldSignature='';
 window.receiveCampusConfig=function(raw){
  const d=typeof raw==='string'?JSON.parse(raw):raw;
  const wasPaused=paused;
@@ -780,21 +716,15 @@ window.receiveCampusConfig=function(raw){
   }
   return;
  }
- const prevDark=dark, prevHeat=heat, prevHour=hour, prevSel=selected;
+ const prevDark=dark, prevSel=selected;
  const prevRouteLen=route.length;
- const nextOccSig=d.buildings.map(b=>(b.id||'')+':'+(b.occState||'')).join('|');
- const occChanged=nextOccSig!==lastOccSignature;
- lastOccSignature=nextOccSig;
+ const nextBldSig=d.buildings.map(b=>(b.id||'')+':'+(b.name||'')).join('|');
+ const bldChanged=nextBldSig!==lastBldSignature;
+ lastBldSignature=nextBldSig;
 
- buildings=d.buildings;selected=d.selected;hour=d.hour;route=d.route||[];
- dark=!!d.dark;heat=!!d.heat;
+ buildings=d.buildings;selected=d.selected;route=d.route||[];
+ dark=!!d.dark;
  document.body.classList.toggle('dark',dark);
-
- if(d.introReplay&&d.introReplay!==window.lastIntroReplay){
-  window.lastIntroReplay=d.introReplay;
-  startIntro();
-  return;
- }
 
  let cameraChanged=false;
  if(d.focus&&d.focus!==window.lastFocus){
@@ -818,7 +748,7 @@ window.receiveCampusConfig=function(raw){
 
  if(introActive)return;
 
- const visualChanged=cameraChanged||occChanged||prevDark!==dark||prevHeat!==heat||(heat&&prevHour!==hour)||prevSel!==selected||prevRouteLen!==route.length||route.length>0;
+ const visualChanged=cameraChanged||bldChanged||prevDark!==dark||prevSel!==selected||prevRouteLen!==route.length||route.length>0;
 
  if(paused){
   if(visualChanged)dirtyWhilePaused=true;
