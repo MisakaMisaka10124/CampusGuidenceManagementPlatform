@@ -1,20 +1,148 @@
-const $=id=>document.getElementById(id), canvas=document.querySelector('canvas');
+const $=id=>document.getElementById(id), canvas=document.querySelector('canvas'), fallbackImg=$('fallback');
 const gl=canvas.getContext('webgl2',{antialias:true,alpha:false})||canvas.getContext('webgl2');
-const ASSET_VER='?v=8';
+const ASSET_VER='?v=11';
 const FOV_Y=48*Math.PI/180;
 const MIN_DIST=28, MAX_DIST=430;
 const MIN_PITCH=0.16, MAX_PITCH=1.10;
 const SKY_CX=0, SKY_CZ=140;
 
+// Hero destination pose: dead-center facing North Front Gate plaza & Central Main Building
+const HERO_YAW=2.7624, HERO_PITCH=0.29, HERO_DIST=215, HERO_TX=4, HERO_TY=10, HERO_TZ=-215;
+// Initial Top-Down South-Up plan view pose (screen top = +Z South dorms/arts/courts, screen bottom = -Z North Gate & Main Building)
+const TOP_YAW=Math.PI, TOP_PITCH=1.495, TOP_DIST=760, TOP_TX=6, TOP_TY=8, TOP_TZ=85;
+
 // 95 wall-aligned 3D oriented building boxes [ux,uz,u0,u1,v0,v1,y0,y1,bid] + measured roof heights
 const OBBS=[[0.92897,0.37015,-136.5,-104.2,-149.5,-121.9,0.0,34.5,"main"],[0.92897,0.37015,-93.1,-24.5,-149.5,-121.9,0.0,42.2,"main"],[0.92897,0.37015,-127.4,-70.0,-145.0,-126.5,0.5,39.9,"main"],[0.92897,0.37015,-32.3,-20.5,-149.5,-121.9,0.0,33.8,"main"],[0.92897,0.37015,-132.5,-100.1,-148.8,-122.6,39.5,47.0,"main"],[0.92897,0.37015,-98.5,-66.1,-148.8,-122.6,39.5,46.9,"main"],[0.92897,0.37015,-64.4,-32.4,-148.8,-122.6,39.5,47.0,"main"],[0.92897,0.37015,-91.4,-65.6,-156.2,-144.8,0.1,9.8,"main"],[-0.92897,-0.37015,66.8,90.2,114.3,125.9,0.0,6.7,"main"],[0.92897,0.37015,-91.4,-65.6,-126.6,-115.2,7.5,9.8,"main"],[0.92897,0.37015,-32.5,-24.5,-149.3,-122.1,1.5,25.0,"main"],[0.92897,0.37015,-66.4,-34.1,-149.3,-122.1,1.2,27.9,"main"],[0.92897,0.37015,-134.5,-102.1,-149.3,-122.1,1.2,25.8,"main"],[0.92897,0.37015,-100.5,-68.7,-144.7,-126.7,1.4,27.9,"main"],[0.92897,0.37015,26.0,41.5,-154.4,-122.0,0.0,29.5,"east"],[0.92897,0.37015,-8.5,38.4,-188.4,-148.1,0.0,24.8,"east"],[0.92897,0.37015,-10.1,22.3,-188.4,-163.4,0.0,24.8,"east"],[0.92897,0.37015,19.5,38.4,-106.4,-84.0,0.0,22.1,"east"],[0.92897,0.37015,18.3,38.4,-153.1,-88.0,0.0,24.5,"east"],[0.92897,0.37015,17.9,22.3,-85.9,-84.0,0.0,22.1,"east"],[-0.37015,0.92897,-142.7,-128.7,-46.9,-39.6,0.0,7.8,"east"],[0.37015,-0.92897,119.9,151.5,15.4,44.4,29.5,37.6,"east"],[0.92897,0.37015,14.9,44.9,-146.2,-125.2,29.5,36.8,"east"],[0.92897,0.37015,-19.5,1.7,-169.0,-136.7,0.0,16.1,"east"],[0.92897,0.37015,-19.4,1.7,-134.8,-132.1,0.0,16.3,"east"],[0.92897,0.37015,-198.5,-166.7,-187.5,-121.4,0.0,28.4,"west"],[0.92897,0.37015,-195.4,-148.5,-188.4,-148.1,0.0,24.8,"west"],[0.92897,0.37015,-161.4,-146.9,-188.4,-169.4,0.0,24.8,"west"],[0.92897,0.37015,-195.4,-174.9,-106.4,-84.0,0.0,22.1,"west"],[0.92897,0.37015,-195.4,-176.5,-123.3,-88.0,0.0,24.5,"west"],[0.92897,0.37015,-194.4,-176.0,-119.3,-88.0,0.1,18.7,"west"],[0.37015,-0.92897,128.7,142.7,-203.9,-196.6,0.0,7.8,"west"],[0.37015,-0.92897,119.9,151.5,-201.4,-172.4,29.5,37.6,"west"],[0.92897,0.37015,-201.9,-171.9,-146.2,-125.2,29.5,36.8,"west"],[0.92897,0.37015,-158.7,-137.6,-134.8,-132.1,0.0,16.3,"west"],[0.92897,0.37015,-158.7,-137.5,-169.0,-136.7,0.0,16.1,"west"],[0.92897,0.37015,-187.8,-177.2,-96.6,-89.4,21.1,21.6,"wings"],[0.92897,0.37015,-198.2,-175.6,-148.9,-123.4,21.1,28.7,"wings"],[0.92897,0.37015,-191.8,-167.3,-183.0,-150.6,21.1,21.6,"wings"],[0.92897,0.37015,-161.7,-151.2,-183.0,-172.4,21.1,21.6,"wings"],[0.92897,0.37015,20.2,30.8,-96.6,-89.4,21.1,21.6,"wings"],[0.92897,0.37015,18.6,37.5,-148.9,-123.4,21.1,28.7,"wings"],[0.92897,0.37015,-5.8,0.7,-183.0,-172.4,21.1,21.6,"wings"],[0.92897,0.37015,6.3,34.8,-183.0,-150.6,21.1,21.6,"wings"],[0.99979,-0.02059,-99.5,-84.9,154.7,187.3,0.0,23.7,"home"],[0.99979,-0.02059,-99.0,-85.5,189.6,221.4,0.2,18.6,"home"],[0.99979,-0.02059,-53.7,-39.2,154.7,187.3,0.0,23.7,"home"],[0.99979,-0.02059,-53.2,-39.7,189.6,221.4,0.2,18.6,"home"],[0.99979,-0.02059,-85.0,-53.4,153.9,172.3,0.0,6.9,"home"],[0.99979,-0.02059,-6.2,8.4,183.1,215.7,0.0,23.7,"dorm2"],[0.99979,-0.02059,-5.6,7.9,218.0,249.8,0.2,18.6,"dorm2"],[0.99979,-0.02059,39.6,54.2,183.1,215.7,0.0,23.7,"dorm2"],[0.99979,-0.02059,40.1,53.7,218.0,249.8,0.2,18.6,"dorm2"],[0.99979,-0.02059,8.3,39.9,182.3,200.7,0.0,6.9,"dorm2"],[0.99979,-0.02059,-86.6,-70.0,326.5,359.2,0.0,23.8,"home3"],[0.99979,-0.02059,-86.6,-70.0,361.6,383.6,0.0,23.8,"home3"],[0.02059,0.99979,384.3,400.6,29.9,62.4,0.0,23.8,"home3"],[0.72152,0.6924,210.4,232.1,311.0,331.9,0.0,23.5,"home3"],[0.99979,-0.02059,25.4,42.0,326.6,359.3,0.0,23.8,"dorm4"],[0.99979,-0.02059,25.4,42.0,361.7,383.7,0.0,23.8,"dorm4"],[0.02059,0.99979,384.3,400.5,-21.4,11.2,0.0,23.8,"dorm4"],[0.6924,-0.72152,-264.1,-242.4,279.1,300.0,0.0,23.5,"dorm4"],[0.99979,-0.02059,-183.1,-158.2,301.5,329.6,0.0,11.4,"cafe"],[0.99979,-0.02059,-162.3,-136.9,350.9,375.0,0.0,8.8,"cafe"],[0.99979,-0.02059,61.4,80.6,312.6,342.5,0.0,13.6,"arts"],[0.99979,-0.02059,61.4,93.6,380.1,397.9,0.0,13.2,"arts"],[0.99979,-0.02059,61.4,134.5,233.2,282.8,0.0,15.2,"arts"],[0.99979,-0.02059,61.4,80.6,276.6,308.3,0.0,13.6,"arts"],[0.99979,-0.02059,130.9,143.5,240.5,274.6,0.0,13.6,"arts"],[0.99979,-0.02059,129.8,143.5,380.1,397.9,0.0,13.8,"arts"],[0.99979,-0.02059,95.8,127.6,394.0,396.5,0.0,13.2,"arts"],[0.99979,-0.02059,61.4,134.5,319.1,376.4,0.0,15.6,"arts"],[0.99979,-0.02059,95.8,127.6,345.5,356.4,0.0,14.2,"arts"],[0.99979,-0.02059,129.8,143.5,319.9,376.4,0.2,15.2,"arts"],[0.99979,-0.02059,136.6,143.5,284.9,342.5,0.2,15.3,"arts"],[0.99979,-0.02059,141.4,143.5,276.6,308.3,0.2,13.7,"arts"],[0.99979,-0.02059,95.7,128.1,233.2,249.4,0.0,13.2,"arts"],[0.99979,-0.02059,116.2,134.5,268.0,316.8,0.0,16.0,"arts"],[0.99979,-0.02059,115.8,119.1,336.3,348.4,0.0,9.8,"arts"],[0.99979,-0.02059,115.8,123.0,302.0,334.4,0.1,14.5,"arts"],[0.99979,-0.02059,173.9,204.1,239.6,270.7,0.0,14.2,"dining"],[0.99979,-0.02059,208.5,216.7,239.6,270.7,0.0,14.2,"dining"],[0.99979,-0.02059,174.9,204.1,278.3,301.1,0.0,13.5,"dining"],[0.99979,-0.02059,208.5,215.7,278.3,301.1,0.0,13.5,"dining"],[-0.02059,-0.99979,-309.2,-291.0,164.8,174.5,0.2,8.6,"dining"],[0.99979,-0.02059,219.9,251.3,328.9,361.2,0.0,11.5,"service"],[0.99979,-0.02059,254.0,275.4,329.2,361.0,0.0,10.9,"service"],[0.99979,-0.02059,253.9,275.5,378.2,391.1,0.0,5.8,"service"],[0.99979,-0.02059,-10.7,3.8,428.3,460.8,0.0,23.3,"home5"],[0.99979,-0.02059,-10.7,3.8,496.9,509.5,0.0,23.3,"home5"],[0.99979,-0.02059,-10.2,3.3,463.2,494.7,0.4,17.7,"home5"],[0.99979,-0.02059,34.9,49.5,426.8,459.4,0.0,23.3,"home5"],[0.99979,-0.02059,34.9,49.5,495.3,521.0,0.0,23.3,"home5"],[0.99979,-0.02059,35.5,49.0,463.1,492.0,0.4,17.7,"home5"],[0.99979,-0.02059,10.9,29.3,424.5,439.5,0.0,8.6,"home5"]];
-const ROOF_Y={"main":47.0,"east":23.5,"west":23.5,"arts":17.5,"dining":13.5,"home":21.5,"track":4.5,"courts":4.5,"cafe":10.5,"home3":21.5,"home5":21.5,"bridge":15.5};
+const ROOF_Y={"main":47.0,"east":37.6,"west":37.6,"arts":17.5,"dining":14.5,"home":23.7,"dorm2":23.7,"home3":23.8,"dorm4":23.8,"home5":23.5,"cafe":11.5,"track":4.5,"courts":4.5};
 const SHADOW_FLAGS=[0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,1,1,1,0,1,1,0,1,1,1,0,1,1,1,0,0,0,1,1,0,1,0,0,0,1,1,0,0,0,0,0,0,1,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,1,1,1,1,1,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,1,1,1,1,0,1,1,1,1,1,1,1,1,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,1,1,1,1,0,0,1,1,1,1,1,0,1,0,1,1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0];
 
-let yaw=2.7624, pitch=0.29, dist=215, targetX=4, targetY=10, targetZ=-215;
-let geometry=[], shadowGeometry=[], buildings=[], selected='', heat=false, dark=false, paused=false, interacting=false;
-let hour=10, route=[], scheduled=false, ready=false, idleTimer=null;
+// Start immediately in Top-Down South-Up bird's-eye pose before FPV fly-in begins!
+let yaw=TOP_YAW, pitch=TOP_PITCH, dist=TOP_DIST, targetX=TOP_TX, targetY=TOP_TY, targetZ=TOP_TZ, fpvRoll=0;
+let introActive=false, introRaf=0, introStartTs=0, fullPageOpen=false;
+let geometry=[], shadowGeometry=[], buildings=[], selected='', dark=false, paused=false, dirtyWhilePaused=false, interacting=false;
+let route=[], scheduled=false, ready=false, contextLost=false, idleTimer=null;
 let texAtlas=null, texSkybox=null, vpMat=new Float32Array(16);
+const pinPool=new Map();
+
+function polarToEye(tx,ty,tz,y,p,d){
+ const cp=Math.cos(p);
+ return [tx+d*cp*Math.sin(y), ty+d*Math.sin(p), tz+d*cp*Math.cos(y)];
+}
+
+const INTRO_E0=polarToEye(TOP_TX,TOP_TY,TOP_TZ,TOP_YAW,TOP_PITCH,TOP_DIST);
+const INTRO_T0=[TOP_TX,TOP_TY,TOP_TZ];
+const INTRO_E3=polarToEye(HERO_TX,HERO_TY,HERO_TZ,HERO_YAW,HERO_PITCH,HERO_DIST);
+const INTRO_T3=[HERO_TX,HERO_TY,HERO_TZ];
+// Intermediate 3D Cubic Bezier waypoints for authentic FPV swoop from high top-down plan view down across North Plaza to Front Gate & Main Building
+const INTRO_E1=[42, 410, -255];
+const INTRO_E2=[96, 54, -442];
+const INTRO_T1=[2, 6, -70];
+const INTRO_T2=[-8, 14, -195];
+
+function cubicBezier3(p0,p1,p2,p3,t){
+ const u=1-t, uu=u*u, tt=t*t;
+ const w0=uu*u, w1=3*uu*t, w2=3*u*tt, w3=tt*t;
+ return [
+  w0*p0[0]+w1*p1[0]+w2*p2[0]+w3*p3[0],
+  w0*p0[1]+w1*p1[1]+w2*p2[1]+w3*p3[1],
+  w0*p0[2]+w1*p1[2]+w2*p2[2]+w3*p3[2],
+ ];
+}
+
+// Smooth S-curve with brisk FPV dive acceleration and silky cushioned arrival in front of Main Gate & Main Building
+function fpvEase(x){
+ if(x<=0)return 0; if(x>=1)return 1;
+ return x<0.42
+  ? 2.75*x*x*(1.08-0.55*x)
+  : 1-Math.pow(1-x,3.15)*Math.pow(1-0.42,-1.15)*0.485;
+}
+// Exact normalized C1 smoothstepquintic: 6t^5 - 15t^4 + 10t^3 blended with easeOutQuart for drone inertia
+function droneCurve(t){
+ const s=t*t*t*(t*(t*6-15)+10);
+ const out=1-Math.pow(1-t,3.4);
+ return s*0.62+out*0.38;
+}
+
+function stopIntro(snapToEnd=false){
+ if(introRaf){cancelAnimationFrame(introRaf);introRaf=0;}
+ if(!introActive&&!snapToEnd)return;
+ introActive=false;
+ fpvRoll=0;
+ const pinsEl=$('pins');
+ if(pinsEl)pinsEl.style.opacity='1';
+ if(snapToEnd){
+  yaw=HERO_YAW; pitch=HERO_PITCH; dist=HERO_DIST;
+  targetX=HERO_TX; targetY=HERO_TY; targetZ=HERO_TZ;
+ }else{
+  clampCamera();
+ }
+}
+
+function startIntro(){
+ if(!ready||contextLost)return;
+ if(introRaf){cancelAnimationFrame(introRaf);introRaf=0;}
+ introActive=true;
+ yaw=TOP_YAW; pitch=TOP_PITCH; dist=TOP_DIST;
+ targetX=TOP_TX; targetY=TOP_TY; targetZ=TOP_TZ;
+ fpvRoll=0;
+ introStartTs=performance.now();
+ const pinsEl=$('pins');
+ if(pinsEl)pinsEl.style.opacity='0.92';
+
+ const HOLD_MS=520;
+ const FLY_MS=2750;
+
+ const step=now=>{
+  if(!introActive||contextLost){introRaf=0;return;}
+  if(fullPageOpen){
+   // Wait gently if a full-screen page is temporarily covering the scene
+   introStartTs=now-HOLD_MS;
+   introRaf=requestAnimationFrame(step);
+   return;
+  }
+  const elapsed=Math.max(0,now-introStartTs);
+  if(elapsed<=HOLD_MS){
+   // Stage 1: Crisp Top-Down South-Up bird's-eye overview on screen
+   yaw=TOP_YAW; pitch=TOP_PITCH; dist=TOP_DIST;
+   targetX=TOP_TX; targetY=TOP_TY; targetZ=TOP_TZ;
+   fpvRoll=0;
+   if(pinsEl)pinsEl.style.opacity=String(Math.max(0,0.92*(1-elapsed/HOLD_MS)));
+  }else{
+   // Stage 2: FPV curving dive & horizon pull-up to Front Gate & Central Main Building
+   const rawT=Math.min(1,(elapsed-HOLD_MS)/FLY_MS);
+   const u=droneCurve(rawT);
+   const eye=cubicBezier3(INTRO_E0,INTRO_E1,INTRO_E2,INTRO_E3,u);
+   const tgt=cubicBezier3(INTRO_T0,INTRO_T1,INTRO_T2,INTRO_T3,u);
+   targetX=tgt[0]; targetY=tgt[1]; targetZ=tgt[2];
+   const dx=eye[0]-tgt[0], dy=eye[1]-tgt[1], dz=eye[2]-tgt[2];
+   const d=Math.hypot(dx,dy,dz)||1;
+   dist=d;
+   pitch=Math.asin(Math.max(-0.99,Math.min(0.999,dy/d)));
+   yaw=Math.atan2(dx,dz);
+   // Subtle authentic FPV banking roll into the northward swoop, decaying smoothly to 0°
+   const bankWave=Math.sin(rawT*Math.PI);
+   fpvRoll=-0.068*bankWave*bankWave*(1-rawT*0.35);
+
+   if(pinsEl){
+    pinsEl.style.opacity=rawT<0.70?'0':String(((rawT-0.70)/0.30).toFixed(3));
+   }
+
+   if(rawT>=1){
+    stopIntro(true);
+    updateVPMatrix();
+    render();
+    drawLabels();
+    return;
+   }
+  }
+  updateVPMatrix();
+  render();
+  drawLabels();
+  introRaf=requestAnimationFrame(step);
+ };
+
+ introRaf=requestAnimationFrame(step);
+}
 
 const notify=(kind,data={})=>{
  if(window.CampusBridge&&window.CampusBridge.postMessage){
@@ -23,9 +151,10 @@ const notify=(kind,data={})=>{
   parent.postMessage(JSON.stringify({kind,...data}),'*');
  }
 };
-const visible=['main','track','home','arts','dining','courts'];
+const BUILDING_IDS=new Set(['main','east','west','home','dorm2','home3','dorm4','home5','arts','dining','cafe']);
 
 function markInteracting(){
+ if(introActive)stopIntro(false);
  interacting=true;
  if(idleTimer)clearTimeout(idleTimer);
  idleTimer=setTimeout(()=>{
@@ -35,6 +164,7 @@ function markInteracting(){
 }
 
 function clampCamera(){
+ if(introActive)return;
  dist=Math.max(MIN_DIST,Math.min(MAX_DIST,dist));
  pitch=Math.max(MIN_PITCH,Math.min(MAX_PITCH,pitch));
  const dx=targetX-SKY_CX, dz=targetZ-60;
@@ -66,7 +196,14 @@ function updateVPMatrix(){
  const fl=Math.hypot(fx,fy,fz)||1; fx/=fl; fy/=fl; fz/=fl;
  let sx=-fz, sy=0, sz=fx;
  const sl=Math.hypot(sx,sz)||1; sx/=sl; sz/=sl;
- const ux=-sz*fy, uy=sz*fx-sx*fz, uz=sx*fy;
+ let ux=-sz*fy, uy=sz*fx-sx*fz, uz=sx*fy;
+ if(Math.abs(fpvRoll)>1e-5){
+  const cr=Math.cos(fpvRoll), sr=Math.sin(fpvRoll);
+  const rsx=cr*sx+sr*ux, rsy=cr*sy+sr*uy, rsz=cr*sz+sr*uz;
+  const rux=-sr*sx+cr*ux, ruy=-sr*sy+cr*uy, ruz=-sr*sz+cr*uz;
+  sx=rsx; sy=rsy; sz=rsz;
+  ux=rux; uy=ruy; uz=ruz;
+ }
  const view=[
   sx, ux, -fx, 0,
   sy, uy, -fy, 0,
@@ -101,7 +238,6 @@ function project(x,y,z){
  return [(cx/cw*0.5+0.5)*canvas.clientWidth, (0.5-cy/cw*0.5)*canvas.clientHeight, cw];
 }
 
-// Exact Oriented-Bounding-Box (OBB) ray intersection with owner building ID exclusion (never self-occludes!)
 function rayHitsOtherBuilding(ex,ey,ez,tx,ty,tz,skipBid){
  const dx=tx-ex, dy=ty-ey, dz=tz-ez;
  const invY=Math.abs(dy)>1e-6?1/dy:1e9;
@@ -121,7 +257,7 @@ function rayHitsOtherBuilding(ex,ey,ez,tx,ty,tz,skipBid){
   if(tmax<tmin)continue;
   t1=(o[6]-ey)*invY; t2=(o[7]-ey)*invY;
   tmin=Math.max(tmin,Math.min(t1,t2)); tmax=Math.min(tmax,Math.max(t1,t2));
-  if(tmax>=Math.max(0.01,tmin)&&tmin<0.97)return true;
+  if(tmax>=Math.max(0.01,tmin)&&tmin<0.98)return true;
  }
  return false;
 }
@@ -133,44 +269,87 @@ function buildingRoofY(b){
 function isBuildingOccluded(b,ex,ey,ez){
  if(b.id===selected)return false;
  const ry=buildingRoofY(b);
+ if(!rayHitsOtherBuilding(ex,ey,ez,b.x,ry+3.0,b.z,b.id))return false;
+ if(!rayHitsOtherBuilding(ex,ey,ez,b.x,Math.max(2.5,ry-0.8),b.z,b.id))return false;
  const fx=b.x-ex, fz=b.z-ez, fl=Math.hypot(fx,fz)||1;
  const rx=-fz/fl, rz=fx/fl;
- // Must block roof crown AND at least one horizontal shoulder to hide label
- if(!rayHitsOtherBuilding(ex,ey,ez,b.x,Math.max(2.5,ry-1.0),b.z,b.id))return false;
- const leftHit=rayHitsOtherBuilding(ex,ey,ez,b.x-rx*7,Math.max(2.0,ry*0.68),b.z-rz*7,b.id);
- if(leftHit)return true;
- return rayHitsOtherBuilding(ex,ey,ez,b.x+rx*7,Math.max(2.0,ry*0.68),b.z+rz*7,b.id);
+ return rayHitsOtherBuilding(ex,ey,ez,b.x-rx*6,Math.max(2.5,ry*0.75),b.z-rz*6,b.id)
+  && rayHitsOtherBuilding(ex,ey,ez,b.x+rx*6,Math.max(2.5,ry*0.75),b.z+rz*6,b.id);
 }
 
 const svg=(type,attrs)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',type);Object.entries(attrs).forEach(([k,v])=>e.setAttribute(k,v));return e};
 
+function ensurePinElement(b){
+ let rec=pinPool.get(b.id);
+ if(rec)return rec;
+ const btn=document.createElement('button');
+ btn.type='button';
+ const dot=document.createElement('span'); dot.className='dot';
+ const title=document.createElement('span');
+ btn.append(dot,title);
+ btn.addEventListener('click',()=>{
+  const cur=buildings.find(v=>v.id===b.id)||b;
+  pick(cur);
+ });
+ $('pins').append(btn);
+ rec={btn,title,cls:'',titleTxt:'',tx:-9999,ty:-9999,hidden:true};
+ pinPool.set(b.id,rec);
+ return rec;
+}
+
 function drawLabels(){
- const pins=$('pins'),overlay=$('overlay');pins.replaceChildren();overlay.replaceChildren();
+ const overlay=$('overlay'); overlay.replaceChildren();
  const [ex,ey,ez]=getEye();
  const used=[];
- const showAll=dist<185;
- for(const b of [...buildings].sort((a,b)=>Number(b.id===selected)-Number(a.id===selected))){
-  if(!visible.includes(b.id)&&b.id!==selected&&!showAll)continue;
+ const shownIds=new Set();
+ const candidates=[];
+
+ for(const b of buildings){
+  // Strictly mark actual campus buildings only (never bridges or open-air fields unless explicitly selected)
+  const isActualBuilding=BUILDING_IDS.has(b.id)||(b.kind!=='运动'&&b.kind!=='交通'&&b.id!=='bridge');
+  if(!isActualBuilding&&b.id!==selected)continue;
   const labelY=buildingRoofY(b)+3.5;
   const p=project(b.x,labelY,b.z);
   if(!p)continue;
   const [x,y,w]=p;
   if(x<-60||x>canvas.clientWidth+60||y<-40||y>canvas.clientHeight+40)continue;
+  // At low horizon angles (e.g. facing North Gate), avoid cluttering distant 600m+ background buildings near the horizon
+  if(b.id!==selected&&pitch<0.40&&w>520)continue;
   if(isBuildingOccluded(b,ex,ey,ez))continue;
-  if(heat){
-   const v=people(b,hour);
-   const rScale=Math.max(0.45,Math.min(2.2,240/w));
-   overlay.append(svg('ellipse',{cx:x,cy:y+12,rx:Math.round(42*rScale),ry:Math.round(23*rScale),fill:v>490?'#ef4444':v>240?'#f59e0b':'#10b981',opacity:.52}));
-  }
-  if(used.some(q=>Math.abs(q[0]-x)<103&&Math.abs(q[1]-y)<42))continue;
-  used.push([x,y]);
-  const btn=document.createElement('button');
-  btn.className='pin'+(b.id===selected?' sel':'');
-  btn.textContent=b.name+(heat?' '+people(b,hour)+'人':'');
-  btn.style.left=x+'px';btn.style.top=y+'px';
-  btn.onclick=()=>pick(b);
-  pins.append(btn);
+  candidates.push({b,x,y,w});
  }
+
+ // Sort selected first, then front-to-back by camera depth so foreground buildings always take label priority
+ candidates.sort((a,c)=>{
+  const selDiff=Number(c.b.id===selected)-Number(a.b.id===selected);
+  return selDiff!==0?selDiff:(a.w-c.w);
+ });
+
+ for(const {b,x,y} of candidates){
+  if(b.id!==selected&&used.some(q=>Math.abs(q[0]-x)<82&&Math.abs(q[1]-y)<35))continue;
+  used.push([x,y]);
+  shownIds.add(b.id);
+
+  const rec=ensurePinElement(b);
+  const nextCls='pin'+(b.id===selected?' sel':'');
+  const nextTitle=b.name;
+  if(rec.hidden){rec.btn.hidden=false;rec.hidden=false;}
+  if(rec.cls!==nextCls){rec.btn.className=nextCls;rec.cls=nextCls;}
+  if(rec.titleTxt!==nextTitle){rec.title.textContent=nextTitle;rec.titleTxt=nextTitle;}
+  const rx=Math.round(x*2)/2, ry=Math.round(y*2)/2;
+  if(rec.tx!==rx||rec.ty!==ry){
+   rec.tx=rx; rec.ty=ry;
+   rec.btn.style.transform=`translate3d(${rx}px,${ry}px,0) translate(-50%,-100%)`;
+  }
+ }
+
+ for(const [id,rec] of pinPool.entries()){
+  if(!shownIds.has(id)&&!rec.hidden){
+   rec.btn.hidden=true;
+   rec.hidden=true;
+  }
+ }
+
  if(route.length){
   const pts=route.map(r=>r.length>=3?project(r[0],r[1]+0.9,r[2]):project(r[0],2.2,r[1])).filter(Boolean);
   if(pts.length>1){
@@ -188,30 +367,17 @@ function drawLabels(){
    const et=svg('text',{x:e[0],y:e[1],class:'nav-marker'});et.textContent='终';overlay.append(et);
   }
  }
- if(heat){
-  const from=buildings.find(b=>b.id==='home'),to=buildings.find(b=>b.id===(hour>=11&&hour<=13?'dining':'main'));
-  if(from&&to){
-   const [a,b]=hour>17?[to,from]:[from,to];
-   const p=project(a.x,10,a.z),q=project(b.x,10,b.z);
-   if(p&&q){
-    const col=dark?'#e4e4e7':'#27272a';
-    overlay.append(svg('line',{x1:p[0],y1:p[1],x2:q[0],y2:q[1],stroke:col,'stroke-width':3.5,'stroke-dasharray':'7 6'}));
-    const theta=Math.atan2(q[1]-p[1],q[0]-p[0]);
-    overlay.append(svg('path',{d:'M 0 0 L -15 -6 L -15 6 Z',fill:col,transform:'translate('+q[0]+' '+q[1]+') rotate('+theta*180/Math.PI+')'}));
-   }
-  }
- }
 }
 
-function people(b){return b.people;}
-function pick(b){selected=b.id;notify('select',{id:b.id});update(true);}
+function pick(b){if(introActive)stopIntro(false);selected=b.id;notify('select',{id:b.id});update(true);}
 function update(force=false){
+ if(contextLost||introActive)return;
  if(paused&&!force)return;
  if(!scheduled){
   scheduled=true;
   requestAnimationFrame(()=>{
    scheduled=false;
-   if(paused&&!force)return;
+   if(contextLost||introActive||(paused&&!force))return;
    updateVPMatrix();
    render();
    drawLabels();
@@ -314,8 +480,8 @@ function mesh(vb,offset,ib,indexOffset,count,instances){
 function draw(m){gl.bindVertexArray(m.vao);gl.drawElementsInstanced(gl.TRIANGLES,m.count,gl.UNSIGNED_INT,m.indexOffset,m.n);}
 
 function render(){
- if(!ready)return;
- const maxDpr=interacting?1.35:2.0;
+ if(!ready||contextLost)return;
+ const maxDpr=(interacting||introActive)?1.45:2.0;
  const d=Math.min(devicePixelRatio||1,maxDpr), w=canvas.clientWidth, h=canvas.clientHeight;
  const tw=Math.max(1,Math.round(w*d)), th=Math.max(1,Math.round(h*d));
  if(canvas.width!==tw||canvas.height!==th){canvas.width=tw;canvas.height=th;}
@@ -336,6 +502,7 @@ function render(){
 }
 
 async function decompressGzip(resp){
+ if(!resp.ok)throw Error('HTTP_'+resp.status);
  const buf=await resp.arrayBuffer();
  const head=new Uint8Array(buf,0,Math.min(2,buf.byteLength));
  if(head.length===2&&head[0]===0x1f&&head[1]===0x8b&&typeof DecompressionStream!=='undefined'){
@@ -344,8 +511,16 @@ async function decompressGzip(resp){
  return buf;
 }
 
+async function fetchChecked(url){
+ const r=await fetch(url);
+ if(!r.ok)throw Error('HTTP_'+r.status);
+ return r;
+}
+
 async function init(){
- if(!gl)throw Error('此设备未启用 WebGL 2');
+ if(!gl){
+  const err=Error('NO_WEBGL2'); err.code='NO_WEBGL2'; throw err;
+ }
  prog=gl.createProgram();
  gl.attachShader(prog,shader(gl.VERTEX_SHADER,vert));
  gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,frag));
@@ -356,13 +531,15 @@ async function init(){
  uEye=gl.getUniformLocation(prog,'uEye');
  uPass=gl.getUniformLocation(prog,'pass');
  uDark=gl.getUniformLocation(prog,'uDark');
+
  const asset='scene-assets/';
  const [manifest,bin,atlasImg,skyImg]=await Promise.all([
-  fetch(asset+'scene.json'+ASSET_VER).then(r=>r.json()),
+  fetchChecked(asset+'scene.json'+ASSET_VER).then(r=>r.json()),
   fetch(asset+'campus.bin.gz'+ASSET_VER).then(decompressGzip),
-  createImageBitmap(await (await fetch(asset+'materials.jpg'+ASSET_VER)).blob()),
-  createImageBitmap(await (await fetch(asset+'skybox.jpg'+ASSET_VER)).blob()),
+  createImageBitmap(await (await fetchChecked(asset+'materials.jpg'+ASSET_VER)).blob()),
+  createImageBitmap(await (await fetchChecked(asset+'skybox.jpg'+ASSET_VER)).blob()),
  ]);
+
  texAtlas=gl.createTexture();
  gl.activeTexture(gl.TEXTURE0);
  gl.bindTexture(gl.TEXTURE_2D,texAtlas);
@@ -387,8 +564,22 @@ async function init(){
  geometry=manifest.map(([o,v,i,n,ms])=>mesh(vb,o,ib,i,n,ms));
  shadowGeometry=geometry.filter((_,idx)=>SHADOW_FLAGS[idx]===1);
  gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
- ready=true;$('err').hidden=true;update(true);
+ ready=true;$('err').hidden=true;
+ // Launch Top-Down South-Up overview -> FPV curving swoop to Front Gate & Central Main Building!
+ startIntro();
 }
+
+canvas.addEventListener('webglcontextlost',e=>{
+ e.preventDefault();
+ stopIntro(true);
+ contextLost=true; ready=false;
+ $('err').hidden=false;
+ $('err').textContent='三维渲染上下文暂时挂起，正在恢复…';
+});
+canvas.addEventListener('webglcontextrestored',()=>{
+ contextLost=false;
+ init().catch(handleInitError);
+});
 
 const changeZoom=factor=>{markInteracting();dist=Math.max(MIN_DIST,Math.min(MAX_DIST,dist/factor));update(true);};
 const pan=(dxPx,dyPx)=>{
@@ -406,8 +597,19 @@ const pan=(dxPx,dyPx)=>{
 const pointers=new Map();
 let mouseDrag=null, pinchState=null, tapCandidate=null;
 
+function pickClosestUnoccludedBuilding(clientX,clientY,maxPx){
+ const [ex,ey,ez]=getEye();
+ const pt=buildings.map(b=>{
+  if(isBuildingOccluded(b,ex,ey,ez))return null;
+  const p=project(b.x,12,b.z);
+  return p?[Math.hypot(p[0]-clientX,p[1]-clientY),b]:null;
+ }).filter(Boolean).sort((a,b)=>a[0]-b[0])[0];
+ if(pt&&pt[0]<maxPx)pick(pt[1]);
+}
+
 canvas.oncontextmenu=e=>e.preventDefault();
 canvas.onpointerdown=e=>{
+ if(introActive)stopIntro(false);
  paused=false;document.body.classList.remove('paused');
  try{canvas.setPointerCapture(e.pointerId);}catch(_){}
  if(e.pointerType==='touch'){
@@ -476,14 +678,12 @@ function handlePointerEnd(e){
   pointers.delete(e.pointerId);
   if(pointers.size<2)pinchState=null;
   if(tapCandidate&&tapCandidate.id===e.pointerId&&!tapCandidate.moved){
-   const pt=buildings.map(b=>{const p=project(b.x,12,b.z);return p?[Math.hypot(p[0]-e.clientX,p[1]-e.clientY),b]:null;}).filter(Boolean).sort((a,b)=>a[0]-b[0])[0];
-   if(pt&&pt[0]<42)pick(pt[1]);
+   pickClosestUnoccludedBuilding(e.clientX,e.clientY,42);
   }
   if(pointers.size===0)tapCandidate=null;
  }else if(mouseDrag){
   if(!mouseDrag.rotate&&Math.hypot(e.clientX-mouseDrag.sx,e.clientY-mouseDrag.sy)<6){
-   const pt=buildings.map(b=>{const p=project(b.x,12,b.z);return p?[Math.hypot(p[0]-e.clientX,p[1]-e.clientY),b]:null;}).filter(Boolean).sort((a,b)=>a[0]-b[0])[0];
-   if(pt&&pt[0]<36)pick(pt[1]);
+   pickClosestUnoccludedBuilding(e.clientX,e.clientY,36);
   }
   mouseDrag=null;
  }
@@ -491,7 +691,7 @@ function handlePointerEnd(e){
 canvas.onpointerup=handlePointerEnd;
 canvas.onpointercancel=handlePointerEnd;
 
-canvas.onwheel=e=>{paused=false;document.body.classList.remove('paused');e.preventDefault();changeZoom(Math.exp(-e.deltaY*0.0015));};
+canvas.onwheel=e=>{if(introActive)stopIntro(false);paused=false;document.body.classList.remove('paused');e.preventDefault();changeZoom(Math.exp(-e.deltaY*0.0015));};
 canvas.onkeydown=e=>{
  const delta={ArrowDown:[0,-30],ArrowUp:[0,30],ArrowLeft:[30,0],ArrowRight:[-30,0]}[e.key];
  if(delta){e.preventDefault();markInteracting();pan(...delta);update(true);}
@@ -499,30 +699,43 @@ canvas.onkeydown=e=>{
  else if(e.key===']'){markInteracting();yaw-=0.12;update(true);}
 };
 
-// Expose window.receiveCampusConfig for both Web postMessage and iOS/Android native WebView JS injection
+let lastBldSignature='';
 window.receiveCampusConfig=function(raw){
  const d=typeof raw==='string'?JSON.parse(raw):raw;
+ const wasPaused=paused;
+ if(typeof d.fullPageOpen==='boolean')fullPageOpen=d.fullPageOpen;
  if(typeof d.paused==='boolean'){
-  const wasPaused=paused;
   paused=d.paused;
   document.body.classList.toggle('paused',paused);
   if(paused&&d.onlyPause)return;
-  if(wasPaused&&!paused&&!d.buildings){update(true);return;}
  }
- if(!Array.isArray(d.buildings))return;
- const prevDark=dark, prevHeat=heat, prevHour=hour, prevSel=selected;
+ if(!Array.isArray(d.buildings)){
+  if(wasPaused&&!paused&&dirtyWhilePaused){
+   dirtyWhilePaused=false;
+   update(true);
+  }
+  return;
+ }
+ const prevDark=dark, prevSel=selected;
  const prevRouteLen=route.length;
- buildings=d.buildings;selected=d.selected;hour=d.hour;route=d.route||[];
- dark=!!d.dark;heat=!!d.heat;
+ const nextBldSig=d.buildings.map(b=>(b.id||'')+':'+(b.name||'')).join('|');
+ const bldChanged=nextBldSig!==lastBldSignature;
+ lastBldSignature=nextBldSig;
+
+ buildings=d.buildings;selected=d.selected;route=d.route||[];
+ dark=!!d.dark;
  document.body.classList.toggle('dark',dark);
+
  let cameraChanged=false;
  if(d.focus&&d.focus!==window.lastFocus){
   window.lastFocus=d.focus;
+  if(introActive)stopIntro(false);
   const b=buildings.find(v=>v.id===selected);
   if(b){targetX=b.x;targetZ=b.z;dist=Math.min(dist,150);clampCamera();cameraChanged=true;}
  }
  if(d.navFocus&&d.navFocus!==window.lastNavFocus&&route.length>=2){
   window.lastNavFocus=d.navFocus;
+  if(introActive)stopIntro(false);
   const a=route[0], b=route[route.length-1];
   const ax=a[0], az=a.length>=3?a[2]:a[1];
   const bx=b[0], bz=b.length>=3?b[2]:b[1];
@@ -532,7 +745,21 @@ window.receiveCampusConfig=function(raw){
   pitch=Math.max(pitch,0.52);
   clampCamera();cameraChanged=true;
  }
- if(cameraChanged||prevDark!==dark||prevHeat!==heat||(heat&&prevHour!==hour)||prevSel!==selected||prevRouteLen!==route.length||route.length>0){
+
+ if(introActive)return;
+
+ const visualChanged=cameraChanged||bldChanged||prevDark!==dark||prevSel!==selected||prevRouteLen!==route.length||route.length>0;
+
+ if(paused){
+  if(visualChanged)dirtyWhilePaused=true;
+  if(prevDark!==dark||cameraChanged)update(true);
+  return;
+ }
+
+ if(wasPaused&&dirtyWhilePaused){
+  dirtyWhilePaused=false;
+  update(true);
+ }else if(visualChanged){
   update(cameraChanged);
  }
 };
@@ -542,6 +769,18 @@ onmessage=e=>{
  try{window.receiveCampusConfig(e.data);}catch(_){}
 };
 
+function handleInitError(e){
+ console.warn(e);
+ $('err').hidden=false;
+ if(e&&e.code==='NO_WEBGL2'){
+  if(fallbackImg){fallbackImg.style.display='block';}
+  canvas.style.display='none';
+  $('err').textContent='当前浏览器未启用 WebGL 2，已切换为校园平面预览图';
+ }else{
+  $('err').textContent='三维场景资源加载失败，请检查网络连接后刷新重试';
+ }
+}
+
 new ResizeObserver(()=>update(false)).observe(canvas);
 notify('ready');
-init().catch(e=>{$('err').textContent='此设备环境未开启 WebGL 2 硬件渲染';console.warn(e);update(true);});
+init().catch(handleInitError);

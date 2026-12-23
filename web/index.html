@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta id="campus-theme-color" name="theme-color" content="#f5f5f7">
+  <title>校园图景 · 数字孪生管理平台</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <style>
+    html, body { margin: 0; background: #f5f5f7; }
+    html.dark, html.dark body { background: #111114; }
+  </style>
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem('campus_dark_mode') === '1') {
+          document.documentElement.classList.add('dark');
+          var m = document.getElementById('campus-theme-color');
+          if (m) m.setAttribute('content', '#111114');
+        }
+      } catch (_) {}
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistrations().then(function (rs) {
+          rs.forEach(function (r) {
+            if (r.scope && r.scope.indexOf(location.origin) === 0) r.unregister();
+          });
+        });
+      }
+      if (window.caches) {
+        caches.keys().then(function (ks) {
+          ks.forEach(function (k) {
+            if (k.indexOf('flutter-') === 0) caches.delete(k);
+          });
+        });
+      }
+    })();
+  </script>
+</head>
+<body>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>
