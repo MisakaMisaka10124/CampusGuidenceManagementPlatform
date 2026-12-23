@@ -8,9 +8,11 @@
 
 | 版本 (`--flavor`) | 包名 (`applicationId`) | 应用名 | 默认接口 (`config/*.json`) | 明文 HTTP | Release 混淆/分包 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `dev` | `cn.campusatlas.campus_atlas.dev` | 校园图景 Dev | `http://10.0.2.2:5180` | 允许（本地联调） | 关闭 |
-| `staging` | `cn.campusatlas.campus_atlas.staging` | 校园图景 Beta | `https://staging-campus.example.edu.cn` | 禁止（仅 HTTPS） | R8 资源压缩 |
-| `prod` | `cn.campusatlas.campus_atlas` | 校园图景 | `https://campus.example.edu.cn` | 禁止（仅 HTTPS） | R8 + ABI 分包 + Dart 符号混淆 |
+| `dev` | `cn.campusatlas.campus_atlas.dev` | 校园图景 Dev | 不写，由 `lib/api_config.dart` 推导为 `http://10.0.2.2:5180` | 仅 127.0.0.1 / localhost / 10.0.2.2 | 关闭 |
+| `staging` | `cn.campusatlas.campus_atlas.staging` | 校园图景 Beta | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 禁止（仅 HTTPS） | R8 资源压缩 |
+| `prod` | `cn.campusatlas.campus_atlas` | 校园图景 | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 禁止（仅 HTTPS） | R8 + ABI 分包 + Dart 符号混淆 |
+
+主机位与网络位统一在 `lib/api_config.dart`（`ApiHost` / `ApiPaths`）维护，本分支 `lib/` 由 main 的 `frontend/lib/` 镜像同步，不要在分支上单独改。
 
 ## 编译命令
 
@@ -20,18 +22,24 @@
 # 1. 开发联调版 Debug APK（连接宿主机 5180 端口）
 ./build_android.sh dev debug
 
+# 1b. 真机联调：把手机的 5180 反向代理到开发机，再走回环
+adb reverse tcp:5180 tcp:5180
+CAMPUS_DEV_HOST=127.0.0.1 ./build_android.sh dev debug
+
 # 2. 预发布测试版 Release APK
-./build_android.sh staging release
+CAMPUS_API=https://staging.真实域名 ./build_android.sh staging release
 
 # 3. 正式上线版 Release APK（自动按 ABI 分包并开启 Dart 代码混淆）
-./build_android.sh prod release
+CAMPUS_API=https://真实域名 ./build_android.sh prod release
 
 # 4. 正式上线版 Google Play AppBundle (.aab)
-./build_android.sh prod appbundle
+CAMPUS_API=https://真实域名 ./build_android.sh prod appbundle
 ```
 
-也可直接调用 `flutter` CLI 并覆盖自定义后端域名：
+正式签名：在 `android/key.properties` 写入 `storeFile` / `storePassword` / `keyAlias` / `keyPassword`（该文件与 keystore 均已 gitignore）。缺少时 staging 回退 debug 签名并告警，prod 直接拒绝构建。
+
+也可直接调用 `flutter` CLI：
 
 ```sh
-flutter run --flavor dev --dart-define-from-file=config/dev.json --dart-define=CAMPUS_API=http://192.168.1.100:5180
+flutter run --flavor dev --dart-define-from-file=config/dev.json --dart-define=CAMPUS_DEV_HOST=127.0.0.1
 ```

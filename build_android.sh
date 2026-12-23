@@ -1,32 +1,62 @@
 #!/usr/bin/env bash
+# 用法：./build_android.sh [dev|staging|prod] [debug|profile|release|appbundle]
+# 环境变量：
+#   CAMPUS_API=https://真实域名   覆盖 config/<env>.json 中的后端地址（staging/prod 的占位域名必须覆盖）
+#   CAMPUS_DEV_HOST=127.0.0.1     dev 真机联调：先执行 `adb reverse tcp:5180 tcp:5180`，再用本机回环访问开发机后端
 set -euo pipefail
+cd "$(dirname "$0")"
 
-FLAVOR="${1:-dev}"      # dev | staging | prod
-MODE="${2:-release}"    # debug | profile | release | appbundle
+FLAVOR="${1:-dev}"
+MODE="${2:-release}"
 
-if [[ ! -f "config/${FLAVOR}.json" ]]; then
-  echo "未知版本配置: ${FLAVOR}（可选: dev | staging | prod）" >&2
-  exit 1
+case "${FLAVOR}" in dev|staging|prod) ;; *)
+  echo "未知版本配置: ${FLAVOR}（可选: dev | staging | prod）" >&2; exit 1 ;;
+esac
+case "${MODE}" in debug|profile|release|appbundle) ;; *)
+  echo "未知构建模式: ${MODE}（可选: debug | profile | release | appbundle）" >&2; exit 1 ;;
+esac
+
+CONFIG="config/${FLAVOR}.json"
+mkdir -p build
+EFFECTIVE="build/campus-config-${FLAVOR}.json"
+if [[ -n "${CAMPUS_API:-}" ]]; then
+  python3 - "${CONFIG}" "${EFFECTIVE}" "${CAMPUS_API}" <<'PY'
+import json, sys
+src, dst, api = sys.argv[1:4]
+cfg = json.load(open(src, encoding="utf-8"))
+cfg["CAMPUS_API"] = api
+json.dump(cfg, open(dst, "w", encoding="utf-8"), ensure_ascii=False)
+PY
+else
+  cp "${CONFIG}" "${EFFECTIVE}"
+fi
+
+API="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1],encoding="utf-8")).get("CAMPUS_API",""))' "${EFFECTIVE}")"
+if [[ "${FLAVOR}" != "dev" ]]; then
+  if [[ -z "${API}" || "${API}" == *"example."* || "${API}" != https://* ]]; then
+    echo "拒绝构建 ${FLAVOR}：后端地址「${API:-未配置}」是占位或非 https，请用 CAMPUS_API=https://真实域名 ./build_android.sh ${FLAVOR} ${MODE}" >&2
+    exit 1
+  fi
+  if [[ "${FLAVOR}" == "prod" && "${MODE}" != "debug" && ! -f android/key.properties ]]; then
+    echo "拒绝构建 prod ${MODE}：缺少 android/key.properties 正式签名配置，debug 签名的包不能上架或覆盖升级" >&2
+    exit 1
+  fi
+fi
+
+ARGS=(--flavor "${FLAVOR}" "--dart-define-from-file=${EFFECTIVE}")
+if [[ "${FLAVOR}" == "dev" && -n "${CAMPUS_DEV_HOST:-}" ]]; then
+  ARGS+=("--dart-define=CAMPUS_DEV_HOST=${CAMPUS_DEV_HOST}")
+fi
+if [[ "${FLAVOR}" == "prod" && ( "${MODE}" == "release" || "${MODE}" == "appbundle" ) ]]; then
+  ARGS+=(--obfuscate --split-debug-info=build/symbols/android)
 fi
 
 flutter pub get
-
 if [[ "${MODE}" == "appbundle" ]]; then
-  EXTRA=()
-  if [[ "${FLAVOR}" == "prod" ]]; then
-    EXTRA=(--obfuscate --split-debug-info=build/symbols/android)
-  fi
-  flutter build appbundle --release \
-    --flavor "${FLAVOR}" \
-    --dart-define-from-file="config/${FLAVOR}.json" \
-    "${EXTRA[@]}"
+  flutter build appbundle --release "${ARGS[@]}"
 else
-  EXTRA=()
   if [[ "${FLAVOR}" == "prod" && "${MODE}" == "release" ]]; then
-    EXTRA=(--split-per-abi --obfuscate --split-debug-info=build/symbols/android)
+    ARGS+=(--split-per-abi)
   fi
-  flutter build apk "--${MODE}" \
-    --flavor "${FLAVOR}" \
-    --dart-define-from-file="config/${FLAVOR}.json" \
-    "${EXTRA[@]}"
+  flutter build apk "--${MODE}" "${ARGS[@]}"
 fi

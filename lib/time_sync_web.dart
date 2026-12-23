@@ -4,8 +4,8 @@ import 'package:http/http.dart' as http;
 
 /// Web platform standalone standard time calibrator using Cristian's RTT-compensated algorithm
 /// (since browser sandboxes do not permit raw UDP port 123 sockets, calibrates independently via
-/// NTP-backed `/api/time` and HTTP Date headers with half-RTT latency compensation).
-Future<(int offsetMs, String source)?> platformCalibrateStandardTime(
+/// NTP-backed `/api/time` with half-RTT latency compensation).
+Future<(int offsetMs, String source, String? warning)?> platformCalibrateStandardTime(
   Uri backendTimeUri,
   http.Client client,
 ) async {
@@ -24,9 +24,18 @@ Future<(int offsetMs, String source)?> platformCalibrateStandardTime(
           jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
       final remoteMs = (body['epochMs'] as num?)?.toInt();
       if (remoteMs != null) {
-        final midLocal = t0 + (sw.elapsedMilliseconds ~/ 2);
-        final backendSrc = (body['source'] as String?) ?? 'NTP';
-        return (remoteMs - midLocal, 'Web授时校准($backendSrc)');
+        final year =
+            DateTime.fromMillisecondsSinceEpoch(remoteMs, isUtc: true).year;
+        if (year >= 2024 && year <= 2100) {
+          final midLocal = t0 + (sw.elapsedMilliseconds ~/ 2);
+          final backendSrc = (body['source'] as String?) ?? 'NTP';
+          final serverWarn = (body['warning'] as String?)?.trim();
+          return (
+            remoteMs - midLocal,
+            'Web授时校准($backendSrc)',
+            (serverWarn != null && serverWarn.isNotEmpty) ? serverWarn : null,
+          );
+        }
       }
     }
   } catch (_) {}

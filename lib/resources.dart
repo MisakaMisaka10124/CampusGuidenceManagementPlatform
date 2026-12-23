@@ -47,11 +47,13 @@ extension Resources on _Campus {
     final key = GlobalKey<FormState>();
     return showGlassModal<Map<String, String>>(
       barrierDismissible: dismissible,
-      builder: (c) => StatefulBuilder(
-        builder: (c, setModalState) => GlassDialog(
-          title: title,
-          dismissible: dismissible,
-          content: Form(
+      builder: (c) => PopScope(
+        canPop: dismissible,
+        child: StatefulBuilder(
+          builder: (c, setModalState) => GlassDialog(
+            title: title,
+            dismissible: dismissible,
+            content: Form(
             key: key,
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -155,6 +157,7 @@ extension Resources on _Campus {
           ],
         ),
       ),
+      ),
     );
   }
 
@@ -193,11 +196,17 @@ extension Resources on _Campus {
       dismissible: !forced,
     );
     if (f != null) {
-      if (await submit('password', f)) {
+      if (await submit(ApiPaths.password, f)) {
         message('密码已安全更新，历史旧会话已失效');
       } else if (forced && mustChangePassword) {
         await changePassword(forced: true);
       }
+    } else if (forced && signed && mustChangePassword) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && signed && mustChangePassword) {
+          changePassword(forced: true);
+        }
+      });
     }
   }
 
@@ -218,7 +227,7 @@ extension Resources on _Campus {
         maxLength: 20,
       ),
     ]);
-    if (f != null && await submit('profile', f)) {
+    if (f != null && await submit(ApiPaths.profile, f)) {
       message('个人资料已更新');
     }
   }
@@ -259,7 +268,12 @@ extension Resources on _Campus {
       ],
       action: '创建账号',
     );
-    if (f != null && await submit('admin/user', f)) {
+    if (f == null) return;
+    if (f['role'] == 'student' && safeStr(f['classId']).trim().isEmpty) {
+      message('学生账号必须选择有效的所属班级');
+      return;
+    }
+    if (await submit(ApiPaths.adminUser, f)) {
       message('账号已创建（首次登录将要求修改初始密码）');
     }
   }
@@ -286,7 +300,7 @@ extension Resources on _Campus {
                   '${roleLabel(safeStr(user['role']))}'
                   '${safeStr(user['classId']).isNotEmpty ? ' · ${className(safeStr(user['classId']))}' : ''}'
                   '${safeStr(user['code']).isNotEmpty ? ' · ${safeStr(user['code'])}' : ''}'
-                  '${safeStr(user['phone']).isNotEmpty ? ' · ${safeStr(user['phone'])}' : ''}',
+                  '${safeStr(user['permissions']).isNotEmpty ? ' · 权限:${safeStr(user['permissions'])}' : ''}',
                   size: 13.5,
                   color: pal.muted,
                 ),
@@ -319,13 +333,20 @@ extension Resources on _Campus {
     if (chosen == null) return;
     final targetName = safeStr(chosen['name']);
     final isSelf = targetName.toLowerCase() == safeStr(data?['user']).toLowerCase();
+    final classOpts = {
+      '': '不分配（教师/管理员/专员）',
+      for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
+    };
+    final currentClassId = safeStr(chosen['classId']);
     final f = await form('管理用户 · $targetName', [
       _Field(
         'action',
         '执行操作',
         initial: 'role',
         options: {
-          'role': '调整角色或启停状态',
+          'role': '调整角色、班级归属或启停状态',
+          'permissions': '配置细粒度模块权限（E3 RBAC）',
+          'reset_password': '重置登录密码（生成一次性强随机临时密码）',
           if (!isSelf) 'delete': '永久删除该账号（自动校验无关联课程/预约）',
         },
       ),
@@ -336,24 +357,221 @@ extension Resources on _Campus {
         options: const {
           'student': '学生',
           'teacher': '教师',
-          'admin': '管理员',
+          'dept_admin': '院系管理员（排课/审预约/看报表）',
+          'maintainer': '维修专员（接单维修/看报表）',
+          'observer': '只读观察员（统计报表/审计日志）',
+          'admin': '系统管理员（全权限）',
           'disabled': '停用账号（立即吊销会话）',
         },
       ),
+      _Field(
+        'classId',
+        '学生所属班级（目标角色为学生时必填）',
+        initial: classOpts.containsKey(currentClassId) ? currentClassId : '',
+        options: classOpts,
+        optional: true,
+      ),
     ]);
     if (f == null) return;
+    if (f['action'] == 'permissions') {
+      await _editUserPermissionsModal(chosen);
+      return;
+    }
+    if (f['action'] == 'reset_password') {
+      final ok = await confirmAction(
+        title: '确认重置用户密码',
+        body:
+            '确定要为账号「$targetName（${safeStr(chosen['realName'])}）」生成新的随机临时密码吗？旧会话将立即吊销，且该用户下次登录时必须修改密码。',
+        confirmText: '确认重置',
+      );
+      if (!ok) return;
+      try {
+        final res = await api.send(ApiPaths.adminUserResetPassword, {
+          'name': targetName,
+        });
+        await refresh();
+        final tempPwd = safeStr(res['temporaryPassword'], safeStr(res['tempPassword']));
+        if (!mounted) return;
+        await showGlassModal<void>(
+          barrierDismissible: false,
+          builder: (dc) => GlassDialog(
+            title: '密码已重置 · $targetName',
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                label(
+                  '请立即复制并线下安全转交给该用户。该临时密码仅在此展示一次，用户下次登录时将被强制要求修改密码。',
+                  size: 13.5,
+                  color: pal.muted,
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: pal.inputFill,
+                    borderRadius: BorderRadius.circular(HigTokens.rControl),
+                    border: Border.all(color: pal.glassBorder),
+                  ),
+                  child: SelectableText(
+                    tempPwd,
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      fontFamily: 'monospace',
+                      color: pal.ink,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              GlassButton(
+                icon: Icons.copy_rounded,
+                text: '复制临时密码',
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: tempPwd));
+                  message('已复制临时密码到剪贴板');
+                },
+              ),
+              GlassButton(
+                primary: true,
+                text: '我已记录',
+                onPressed: () => Navigator.pop(dc),
+              ),
+            ],
+          ),
+        );
+      } catch (e) {
+        message(e.toString().replaceFirst('Exception: ', ''));
+      }
+      return;
+    }
     if (f['action'] == 'delete') {
       final ok = await confirmAction(
         title: '确认永久删除用户',
         body: '确定要删除账号「$targetName（${safeStr(chosen['realName'])}）」吗？若其名下仍关联授课或未完成预约，系统将自动拦截保护。',
         confirmText: '确认删除',
       );
-      if (ok && await submit('admin/user/delete', {'id': targetName})) {
+      if (ok && await submit(ApiPaths.adminUserDelete, {'id': targetName})) {
         message('已删除用户 $targetName');
       }
       return;
     }
-    await submit('admin/role', {'name': targetName, 'role': f['role']});
+    if (f['role'] == 'student' && safeStr(f['classId']).trim().isEmpty) {
+      message('将账号设为学生时，必须指定有效的所属班级');
+      return;
+    }
+    if (await submit(ApiPaths.adminRole, {
+      'name': targetName,
+      'role': f['role'],
+      'classId': f['classId'],
+    })) {
+      message('用户角色与状态已更新');
+    }
+  }
+
+  Future<void> _editUserPermissionsModal(RowData user) async {
+    const allPermLabels = <String, String>{
+      'course:write': '排课与调课管理 (course:write)',
+      'booking:approve': '教室预约审批 (booking:approve)',
+      'repair:manage': '报修工单接单与完工 (repair:manage)',
+      'announce:write': '校园公告发布与管理 (announce:write)',
+      'analytics:read': '统计分析报表与导出 (analytics:read)',
+      'audit:read': '系统与 AI 审计日志查看 (audit:read)',
+      'evac:run': '应急疏散沙盘推演 (evac:run)',
+    };
+    final targetName = safeStr(user['name']);
+    String pickedRole = safeStr(user['role'], 'student');
+    final selected = safeStr(user['permissions'])
+        .split(',')
+        .map((e) => e.trim())
+        .where(allPermLabels.containsKey)
+        .toSet();
+    bool busy = false;
+
+    await showGlassModal<void>(
+      builder: (ctx) => StatefulBuilder(
+        builder: (c, setModalState) => GlassDialog(
+          maxWidth: 520,
+          title: '细粒度权限配置 · $targetName',
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              label(
+                '角色模板提供默认权限集，下方勾选的附加权限将与角色模板合并生效，保存后会刷新该用户会话版本。',
+                size: 12.5,
+                color: pal.muted,
+              ),
+              const SizedBox(height: 10),
+              GlassSelectField(
+                title: '基础角色模板',
+                value: pickedRole,
+                expanded: true,
+                showLabelCaption: true,
+                choices: const {
+                  'student': '学生',
+                  'teacher': '教师',
+                  'dept_admin': '院系管理员',
+                  'maintainer': '维修专员',
+                  'observer': '只读观察员',
+                  'admin': '系统管理员（全权限）',
+                  'disabled': '停用账号',
+                },
+                onChanged: (v) => setModalState(() => pickedRole = v),
+              ),
+              const SizedBox(height: 10),
+              for (final entry in allPermLabels.entries)
+                CheckboxListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  value: pickedRole == 'admin' || selected.contains(entry.key),
+                  onChanged: pickedRole == 'admin'
+                      ? null
+                      : (v) => setModalState(() {
+                            if (v == true) {
+                              selected.add(entry.key);
+                            } else {
+                              selected.remove(entry.key);
+                            }
+                          }),
+                  title: label(entry.value, size: 13.5),
+                ),
+            ],
+          ),
+          actions: [
+            GlassButton(
+              text: '取消',
+              onPressed: () => Navigator.pop(c),
+            ),
+            GlassButton(
+              primary: true,
+              text: busy ? '保存中…' : '保存权限配置',
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setModalState(() => busy = true);
+                      final ok = await submit(ApiPaths.adminUserPermissions, {
+                        'name': targetName,
+                        'role': pickedRole,
+                        'permissions': selected.join(','),
+                        if (pickedRole == 'student' &&
+                            safeStr(user['classId']).isNotEmpty)
+                          'classId': safeStr(user['classId']),
+                      });
+                      if (!c.mounted) return;
+                      setModalState(() => busy = false);
+                      if (ok) {
+                        Navigator.pop(c);
+                        message('已更新「$targetName」的角色与细粒度权限');
+                      }
+                    },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> manageClasses() async {
@@ -405,7 +623,19 @@ extension Resources on _Campus {
         _Field('grade', '年级', maxLength: 64),
         _Field('department', '院系', maxLength: 128),
       ]);
-      if (f != null) await submit('admin/class', {...f, 'isEdit': false});
+      if (f != null) {
+        final newId = safeStr(f['id']).trim();
+        final dup = classes.any(
+          (x) => safeStr(x['id']).toLowerCase() == newId.toLowerCase(),
+        );
+        if (dup) {
+          message('班级编号「$newId」已存在，请更换编号或点击原班级进行编辑');
+          return;
+        }
+        if (await submit(ApiPaths.adminClass, {...f, 'id': newId, 'isEdit': false})) {
+          message('班级已添加');
+        }
+      }
       return;
     }
     final k = classes.firstWhere((x) => x['id'] == action, orElse: () => {});
@@ -437,12 +667,12 @@ extension Resources on _Campus {
         body: '确定要删除「${safeStr(k['name'])}（${safeStr(k['id'])}）」吗？',
         confirmText: '确认删除',
       );
-      if (ok && await submit('admin/class/delete', {'id': safeStr(k['id'])})) {
+      if (ok && await submit(ApiPaths.adminClassDelete, {'id': safeStr(k['id'])})) {
         message('班级已删除');
       }
       return;
     }
-    await submit('admin/class', {
+    await submit(ApiPaths.adminClass, {
       'id': safeStr(k['id']),
       'name': f['name'],
       'grade': f['grade'],
@@ -489,27 +719,28 @@ extension Resources on _Campus {
           safeStr(r['id']): roomName(safeStr(r['id'])),
       };
 
-      if (adminSelectedClassId.isEmpty && classMap.isNotEmpty) {
-        adminSelectedClassId = classMap.keys.first;
-      }
-      if (adminSelectedTeacherId.isEmpty && teacherMap.isNotEmpty) {
-        adminSelectedTeacherId = teacherMap.keys.first;
-      }
-      if (adminSelectedRoomId.isEmpty && roomMap.isNotEmpty) {
-        adminSelectedRoomId = roomMap.keys.first;
-      }
+      // Pure derived selection with auto-healing when deleted (never mutate state during build, F-37)
+      final effClassId = classMap.containsKey(adminSelectedClassId)
+          ? adminSelectedClassId
+          : (classMap.isNotEmpty ? classMap.keys.first : '');
+      final effTeacherId = teacherMap.containsKey(adminSelectedTeacherId)
+          ? adminSelectedTeacherId
+          : (teacherMap.isNotEmpty ? teacherMap.keys.first : '');
+      final effRoomId = roomMap.containsKey(adminSelectedRoomId)
+          ? adminSelectedRoomId
+          : (roomMap.isNotEmpty ? roomMap.keys.first : '');
 
       final mode = adminTimetableMode;
       final filtered = rows('courses').where((c) {
         if (mode == 'class') {
           return safeStr(c['classId']).toLowerCase() ==
-              adminSelectedClassId.toLowerCase();
+              effClassId.toLowerCase();
         }
         if (mode == 'teacher') {
           return safeStr(c['teacherId']).toLowerCase() ==
-              adminSelectedTeacherId.toLowerCase();
+              effTeacherId.toLowerCase();
         }
-        return safeStr(c['room']) == adminSelectedRoomId;
+        return safeStr(c['room']) == effRoomId;
       }).toList();
 
       return Column(
@@ -537,7 +768,7 @@ extension Resources on _Campus {
                 if (mode == 'class' && classMap.isNotEmpty)
                   GlassSelectField(
                     title: '选择班级',
-                    value: adminSelectedClassId,
+                    value: effClassId,
                     choices: classMap,
                     expanded: true,
                     showLabelCaption: true,
@@ -547,7 +778,7 @@ extension Resources on _Campus {
                 else if (mode == 'teacher' && teacherMap.isNotEmpty)
                   GlassSelectField(
                     title: '选择任课教师',
-                    value: adminSelectedTeacherId,
+                    value: effTeacherId,
                     choices: teacherMap,
                     expanded: true,
                     showLabelCaption: true,
@@ -560,7 +791,7 @@ extension Resources on _Campus {
                       Expanded(
                         child: GlassSelectField(
                           title: '选择教室',
-                          value: adminSelectedRoomId,
+                          value: effRoomId,
                           choices: roomMap,
                           expanded: true,
                           showLabelCaption: true,
@@ -574,11 +805,8 @@ extension Resources on _Campus {
                         icon: Icons.add_rounded,
                         text: '在此教室排课',
                         onPressed: () {
-                          final rm = rooms.firstWhere(
-                            (r) => r['id'] == adminSelectedRoomId,
-                            orElse: () => {},
-                          );
-                          if (rm.isNotEmpty) editCourse(rm);
+                          final rm = _roomById[effRoomId];
+                          if (rm != null) editCourse(rm);
                         },
                       ),
                     ],
@@ -589,6 +817,28 @@ extension Resources on _Campus {
               spacing: 8,
               runSpacing: 6,
               children: [
+                GlassButton(
+                  compact: true,
+                  icon: Icons.event_available_rounded,
+                  text: '导出 .ics 日历',
+                  onPressed: () => exportTimetableIcs(
+                    query: {
+                      if (mode == 'class' && effClassId.isNotEmpty)
+                        'classId': effClassId,
+                      if (mode == 'teacher' && effTeacherId.isNotEmpty)
+                        'teacherId': effTeacherId,
+                      if (mode == 'room' && effRoomId.isNotEmpty)
+                        'roomId': effRoomId,
+                    },
+                    fileName: 'campus-timetable-$mode.ics',
+                  ),
+                ),
+                GlassButton(
+                  compact: true,
+                  icon: Icons.fact_check_outlined,
+                  text: '冲突检测与调课',
+                  onPressed: openConflictAssistantModal,
+                ),
                 GlassButton(
                   compact: true,
                   primary: true,
@@ -617,11 +867,11 @@ extension Resources on _Campus {
     final mine = rows('courses').where((c) {
       if (isTeacher) {
         final tid = safeStr(c['teacherId']);
-        return tid.isNotEmpty
-            ? tid.toLowerCase() == userAccount.toLowerCase()
-            : safeStr(c['teacher']) == realName;
+        return tid.isNotEmpty &&
+            tid.toLowerCase() == userAccount.toLowerCase();
       }
-      return safeStr(c['classId']).toLowerCase() == classId.toLowerCase();
+      return classId.isNotEmpty &&
+          safeStr(c['classId']).toLowerCase() == classId.toLowerCase();
     }).toList();
 
     final title = isTeacher
@@ -636,9 +886,41 @@ extension Resources on _Campus {
           allMatchedCourses: mine,
           showClass: isTeacher,
           showTeacher: !isTeacher,
+          action: GlassButton(
+            compact: true,
+            icon: Icons.event_available_rounded,
+            text: '导出 .ics 日历',
+            onPressed: () => exportTimetableIcs(
+              fileName: 'campus-my-timetable.ics',
+            ),
+          ),
         ),
       ],
     );
+  }
+
+  Future<void> exportTimetableIcs({
+    Map<String, String>? query,
+    String fileName = 'campus-timetable.ics',
+  }) async {
+    try {
+      final ics = await api.getText(ApiPaths.timetableIcs, query);
+      final saved = await downloadTextFile(
+        fileName,
+        ics,
+        mimeType: 'text/calendar;charset=utf-8',
+      );
+      if (saved != null && saved.isNotEmpty) {
+        message('已导出 $saved，可直接导入系统日历（已跳过法定节假日）');
+      } else {
+        await Clipboard.setData(ClipboardData(text: ics));
+        message('已将标准 .ics 日历内容复制到剪贴板，保存为 .ics 文件即可导入系统日历');
+      }
+    } on ApiException catch (e) {
+      message(e.message);
+    } catch (_) {
+      message('导出课表日历失败，请检查网络连接');
+    }
   }
 
   Widget announcementsPage() {
@@ -661,11 +943,23 @@ extension Resources on _Campus {
             Builder(
               builder: (_) {
                 final isPinned = safeInt(a['pinned']) == 1;
+                final authorId = safeStr(a['authorId']).toLowerCase();
+                final targetScope = safeStr(a['targetScope'], 'all');
+                final targetValue = safeStr(a['targetValue']);
+                final publishAt = safeStr(a['publishAt']);
+                final expiresAt = safeStr(a['expiresAt']);
+                final schedStatus = safeStr(a['scheduleStatus'], '已发布');
+                final scopeText = targetScope == 'grade'
+                    ? '仅 $targetValue级'
+                    : (targetScope == 'class'
+                        ? '仅 ${className(targetValue)}'
+                        : '');
                 final canEdit =
                     admin ||
                     (teacher &&
-                        safeStr(a['author']).toLowerCase() == me &&
-                        me.isNotEmpty);
+                        me.isNotEmpty &&
+                        authorId.isNotEmpty &&
+                        authorId == me);
                 return Container(
                   margin: const EdgeInsets.only(bottom: 10),
                   padding: const EdgeInsets.all(15),
@@ -702,9 +996,12 @@ extension Resources on _Campus {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                if (isPinned) ...[
+                                if (isPinned)
                                   Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 7,
@@ -725,19 +1022,64 @@ extension Resources on _Campus {
                                       ),
                                     ),
                                   ),
-                                  const SizedBox(width: 7),
-                                ],
-                                Expanded(
-                                  child: label(
-                                    safeStr(a['title']),
-                                    size: HigTokens.headline,
-                                    weight: FontWeight.w700,
+                                if (scopeText.isNotEmpty)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: pal.accentSoft,
+                                      borderRadius: BorderRadius.circular(7),
+                                    ),
+                                    child: Text(
+                                      scopeText,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: pal.ink,
+                                      ),
+                                    ),
                                   ),
+                                if (schedStatus != '已发布')
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: pal.warnColor.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(7),
+                                    ),
+                                    child: Text(
+                                      schedStatus,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: pal.warnColor,
+                                      ),
+                                    ),
+                                  ),
+                                label(
+                                  safeStr(a['title']),
+                                  size: HigTokens.headline,
+                                  weight: FontWeight.w700,
                                 ),
                               ],
                             ),
                             const SizedBox(height: 6),
                             label(safeStr(a['body']), size: 14.5),
+                            if (publishAt.isNotEmpty || expiresAt.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              label(
+                                '${publishAt.isNotEmpty ? '定时发布：$publishAt' : ''}'
+                                '${publishAt.isNotEmpty && expiresAt.isNotEmpty ? ' · ' : ''}'
+                                '${expiresAt.isNotEmpty ? '自动下架：$expiresAt' : ''}',
+                                size: 12.5,
+                                color: pal.muted,
+                                tabularFigures: true,
+                              ),
+                            ],
                             const SizedBox(height: 8),
                             Wrap(
                               spacing: 8,
@@ -759,7 +1101,7 @@ extension Resources on _Campus {
                                         compact: true,
                                         text: isPinned ? '取消置顶' : '置顶',
                                         onPressed: () =>
-                                            submit('announce/update', {
+                                            submit(ApiPaths.announceUpdate, {
                                               'id': a['id'],
                                               'pinned': isPinned ? 0 : 1,
                                             }),
@@ -779,7 +1121,7 @@ extension Resources on _Campus {
                                                 '确定要删除公告《${safeStr(a['title'])}》吗？',
                                             confirmText: '删除',
                                           )) {
-                                            await submit('announce/delete', {
+                                            await submit(ApiPaths.announceDelete, {
                                               'id': a['id'],
                                             });
                                           }
@@ -811,61 +1153,248 @@ extension Resources on _Campus {
     );
   }
 
-  Future<void> postAnnouncement() async {
-    final f = await form('发布校园公告', const [
-      _Field('title', '公告标题', maxLength: 300),
-      _Field('body', '公告正文', maxLength: 2000, maxLines: 6),
-      _Field(
-        'pinned',
-        '重要程度',
-        initial: '0',
-        options: {'0': '普通校园公告', '1': '重要置顶公告'},
-      ),
-    ]);
-    if (f != null &&
-        await submit('announce', {
-          'title': f['title'],
-          'body': f['body'],
-          'pinned': int.parse(f['pinned'] ?? '0'),
-        })) {
-      message('公告已发布并推送至全校通知中心');
+  Future<void> _openAnnouncementEditor({RowData? existing}) async {
+    final isEdit = existing != null;
+    final titleCtrl = TextEditingController(text: safeStr(existing?['title']));
+    final bodyCtrl = TextEditingController(text: safeStr(existing?['body']));
+    final gradeCtrl = TextEditingController(
+      text: safeStr(existing?['targetScope']) == 'grade'
+          ? safeStr(existing?['targetValue'])
+          : '',
+    );
+    final pubCtrl = TextEditingController(
+      text: safeStr(existing?['publishAt']),
+    );
+    final expCtrl = TextEditingController(
+      text: safeStr(existing?['expiresAt']),
+    );
+    int pinned = safeInt(existing?['pinned']);
+    String scope = safeStr(existing?['targetScope'], 'all');
+    final classMap = {
+      for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
+    };
+    String selectedClassId =
+        scope == 'class' && classMap.containsKey(safeStr(existing?['targetValue']))
+            ? safeStr(existing?['targetValue'])
+            : (classMap.isNotEmpty ? classMap.keys.first : '');
+    String errMsg = '';
+    bool busy = false;
+
+    try {
+      await showGlassModal(
+        builder: (c) => StatefulBuilder(
+          builder: (c, setModalState) => GlassDialog(
+            maxWidth: 540,
+            title: isEdit ? '编辑校园公告' : '发布校园公告（支持定向与定时）',
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: titleCtrl,
+                  maxLength: 300,
+                  decoration: const InputDecoration(
+                    labelText: '公告标题',
+                    counterText: '',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: bodyCtrl,
+                  maxLength: 2000,
+                  maxLines: 5,
+                  minLines: 3,
+                  decoration: const InputDecoration(labelText: '公告正文'),
+                ),
+                const SizedBox(height: 10),
+                GlassSelectField(
+                  title: '重要程度',
+                  value: '$pinned',
+                  choices: const {'0': '普通校园公告', '1': '重要置顶公告'},
+                  expanded: true,
+                  showLabelCaption: true,
+                  onChanged: (v) =>
+                      setModalState(() => pinned = int.tryParse(v) ?? 0),
+                ),
+                const SizedBox(height: 10),
+                GlassSelectField(
+                  title: '投放范围',
+                  value: scope,
+                  choices: const {
+                    'all': '全校师生（公开可见）',
+                    'grade': '按年级定向投放',
+                    'class': '按班级定向投放',
+                  },
+                  expanded: true,
+                  showLabelCaption: true,
+                  onChanged: (v) => setModalState(() => scope = v),
+                ),
+                if (scope == 'grade') ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: gradeCtrl,
+                    maxLength: 16,
+                    decoration: const InputDecoration(
+                      labelText: '目标年级（例如 2023 或 2024）',
+                      hintText: '输入年级数字',
+                      counterText: '',
+                    ),
+                  ),
+                ] else if (scope == 'class' && classMap.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  GlassSelectField(
+                    title: '目标班级',
+                    value: selectedClassId,
+                    choices: classMap,
+                    expanded: true,
+                    showLabelCaption: true,
+                    onChanged: (v) => setModalState(() => selectedClassId = v),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: pubCtrl,
+                        decoration: const InputDecoration(
+                          labelText: '定时发布（可选）',
+                          hintText: 'YYYY-MM-DD HH:mm',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: expCtrl,
+                        decoration: const InputDecoration(
+                          labelText: '自动下架（可选）',
+                          hintText: 'YYYY-MM-DD HH:mm',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (errMsg.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  label(errMsg, size: 13.5, color: pal.busyColor),
+                ],
+              ],
+            ),
+            actions: [
+              GlassButton(
+                text: '取消',
+                onPressed: busy ? null : () => Navigator.of(c).pop(),
+              ),
+              GlassButton(
+                primary: true,
+                text: busy ? '提交中…' : (isEdit ? '保存更新' : '发布公告'),
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final t = titleCtrl.text.trim();
+                        final b = bodyCtrl.text.trim();
+                        if (t.isEmpty || b.isEmpty) {
+                          setModalState(() => errMsg = '请填写公告标题与正文');
+                          return;
+                        }
+                        final tv = scope == 'grade'
+                            ? gradeCtrl.text.trim()
+                            : (scope == 'class' ? selectedClassId : '');
+                        if (scope == 'grade' && tv.length < 2) {
+                          setModalState(() => errMsg = '请填写目标年级（如 2023）');
+                          return;
+                        }
+                        setModalState(() {
+                          busy = true;
+                          errMsg = '';
+                        });
+                        final payload = <String, dynamic>{
+                          if (isEdit) 'id': existing['id'],
+                          'title': t,
+                          'body': b,
+                          'pinned': pinned,
+                          'targetScope': scope,
+                          'targetValue': tv,
+                          'publishAt': pubCtrl.text.trim(),
+                          'expiresAt': expCtrl.text.trim(),
+                        };
+                        final ok = await submit(
+                          isEdit ? ApiPaths.announceUpdate : ApiPaths.announce,
+                          payload,
+                        );
+                        if (ok) {
+                          if (c.mounted) Navigator.of(c).pop();
+                          message(
+                            isEdit
+                                ? '公告已更新'
+                                : (pubCtrl.text.trim().isNotEmpty
+                                    ? '定时公告已创建，到达发布时间后自动对目标受众生效'
+                                    : '公告已发布并推送至目标通知中心'),
+                          );
+                        } else if (c.mounted) {
+                          setModalState(() => busy = false);
+                        }
+                      },
+              ),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      titleCtrl.dispose();
+      bodyCtrl.dispose();
+      gradeCtrl.dispose();
+      pubCtrl.dispose();
+      expCtrl.dispose();
     }
   }
 
-  Future<void> editAnnouncement(RowData a) async {
-    final f = await form('编辑公告', [
-      _Field(
-        'title',
-        '公告标题',
-        initial: safeStr(a['title']),
-        maxLength: 300,
-      ),
-      _Field(
-        'body',
-        '公告正文',
-        initial: safeStr(a['body']),
-        maxLength: 2000,
-        maxLines: 6,
-      ),
-      _Field(
-        'pinned',
-        '是否置顶',
-        initial: '${safeInt(a['pinned'])}',
-        options: const {'0': '普通公告', '1': '置顶公告'},
-      ),
-    ]);
-    if (f != null &&
-        await submit('announce/update', {
-          'id': a['id'],
-          'title': f['title'],
-          'body': f['body'],
-          'pinned': int.parse(f['pinned'] ?? '0'),
-        })) {
-      message('公告已更新');
-    }
-  }
+  Future<void> postAnnouncement() => _openAnnouncementEditor();
+
+  Future<void> editAnnouncement(RowData a) =>
+      _openAnnouncementEditor(existing: a);
 
   Future<bool> signedIn() async => signed || await account();
+
+  Future<void> createBuilding() async {
+    final f = await form(
+      '新增校园建筑',
+      const [
+        _Field('id', '建筑编码（英文/数字，如 lab_north）', maxLength: 48),
+        _Field('name', '建筑名称', maxLength: 128),
+        _Field(
+          'kind',
+          '用途分类',
+          initial: '教学',
+          options: {
+            '教学': '教学',
+            '生活': '生活',
+            '餐饮': '餐饮',
+            '文体': '文体',
+            '运动': '运动',
+          },
+        ),
+        _Field('floors', '楼层数', initial: '4', numeric: true),
+        _Field('x', '校园 X 坐标（可选，默认 0）', initial: '0', optional: true),
+        _Field('z', '校园 Z 坐标（可选，默认 0）', initial: '0', optional: true),
+      ],
+      action: '创建建筑',
+    );
+    if (f != null) {
+      if (await submit(ApiPaths.adminBuilding, {
+        'id': (f['id'] ?? '').trim(),
+        'name': (f['name'] ?? '').trim(),
+        'kind': (f['kind'] ?? '教学').trim(),
+        'floors': int.tryParse(f['floors'] ?? '1') ?? 1,
+        'x': double.tryParse(f['x'] ?? '0') ?? 0.0,
+        'z': double.tryParse(f['z'] ?? '0') ?? 0.0,
+        'isNew': true,
+      })) {
+        message('建筑已创建');
+      }
+    }
+  }
 
   Future<void> editBuilding(RowData b) async {
     final f = await form('编辑建筑资料', [
@@ -879,7 +1408,7 @@ extension Resources on _Campus {
       ),
     ]);
     if (f != null) {
-      await submit('admin/building', {
+      await submit(ApiPaths.adminBuilding, {
         ...b,
         ...f,
         'floors': int.parse(f['floors']!),
@@ -930,7 +1459,7 @@ extension Resources on _Campus {
       ),
     ]);
     if (f != null) {
-      await submit('admin/room', {
+      await submit(ApiPaths.adminRoom, {
         ...f,
         'id': safeStr(r?['id']),
         'floor': int.parse(f['floor']!),
@@ -1037,7 +1566,7 @@ extension Resources on _Campus {
       ),
     ]);
     if (f != null) {
-      if (await submit('admin/course', {
+      if (await submit(ApiPaths.adminCourse, {
         'id': safeStr(course?['id']),
         'room': r['id'],
         'name': f['name'],
@@ -1066,25 +1595,94 @@ extension Resources on _Campus {
     return false;
   }
 
+  Future<void> _showRepeatBookingResultsModal(
+    String title,
+    String summary,
+    List<RowData> results,
+  ) async {
+    await showGlassModal<void>(
+      builder: (c) => GlassDialog(
+        maxWidth: 500,
+        title: title,
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            label(summary, size: HigTokens.body, weight: FontWeight.w700),
+            const SizedBox(height: 10),
+            for (final item in results)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      item['ok'] == true
+                          ? Icons.check_circle_outline_rounded
+                          : Icons.error_outline_rounded,
+                      size: 17,
+                      color: item['ok'] == true ? pal.freeColor : pal.busyColor,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: label(
+                        '第 ${item['week'] ?? ''} 周（${safeStr(item['date'])}）：${item['ok'] == true ? '已提交待审核' : safeStr(item['error'])}',
+                        size: 13.5,
+                        color: item['ok'] == true ? pal.ink : pal.busyColor,
+                        tabularFigures: true,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+        actions: [
+          GlassButton(
+            primary: true,
+            text: '知道了',
+            onPressed: () => Navigator.pop(c),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> reserve(RowData r, {String initialPurpose = ''}) async {
     if (!await signedIn()) return;
-    if (isSelectedSlotInPast) {
+    if (mustChangePassword) {
+      message('当前账号需先修改初始密码，完成修改后方可预约');
+      changePassword(forced: true);
+      return;
+    }
+    // Snapshot room/date/start/end at open time so midnight ticks cannot drift submitted dates (F-33)
+    final snapRoomId = safeStr(r['id']);
+    final snapDate = DateTime(date.year, date.month, date.day);
+    final snapStart = start;
+    final snapEnd = end;
+    final today = campusToday;
+    if (snapDate.isBefore(today) ||
+        (snapDate.isAtSameMomentAs(today) &&
+            snapStart < (campusNow.hour * 60 + campusNow.minute))) {
       message('不能预约今天已过去的时段，请调整预约日期或开始时间');
       return;
     }
+    String repeatEndStr(int weeks) =>
+        day(snapDate.add(Duration(days: (weeks - 1) * 7)));
+
     final f = await form(
-      '预约 ${roomName(safeStr(r['id']))}（${day(date)} ${clock(start)}-${clock(end)}）',
+      '预约 ${roomName(snapRoomId)}（${day(snapDate)} ${clock(snapStart)}-${clock(snapEnd)}）',
       [
-        _Field('purpose', '预约用途', initial: initialPurpose, maxLength: 300),
-        const _Field(
+        _Field('purpose', '预约用途', initial: initialPurpose, maxLength: 260, maxLines: 3),
+        _Field(
           'repeatWeeks',
           '预约周期',
           initial: '1',
           options: {
-            '1': '单次预约（仅所选日期）',
-            '2': '周期预约：连续 2 周同一时段',
-            '4': '周期预约：连续 4 周同一时段',
-            '8': '周期预约：连续 8 周同一时段',
+            '1': '单次预约（仅 ${day(snapDate)}）',
+            '2': '周期预约：连续 2 周（至 ${repeatEndStr(2)}）',
+            '4': '周期预约：连续 4 周（至 ${repeatEndStr(4)}）',
+            '8': '周期预约：连续 8 周（至 ${repeatEndStr(8)}）',
           },
         ),
         const _Field(
@@ -1093,54 +1691,100 @@ extension Resources on _Campus {
           initial: '0',
           options: {
             '0': '仅提交本次申请',
-            '1': '提交并保存为我的常用预约模板',
+            '1': '提交并保存为我的常用预约模板（持久化）',
           },
         ),
       ],
       action: '提交申请',
     );
-    if (f != null) {
-      final rep = int.tryParse(f['repeatWeeks'] ?? '1') ?? 1;
-      if (await submit('book', {
-        'room': r['id'],
-        'date': day(date),
-        'start': start,
-        'end': end,
+    if (f == null) return;
+    if (_inFlightSubmits.contains(ApiPaths.book)) return;
+    _inFlightSubmits.add(ApiPaths.book);
+    final rep = int.tryParse(f['repeatWeeks'] ?? '1') ?? 1;
+    try {
+      final res = await api.send(ApiPaths.book, {
+        'room': snapRoomId,
+        'date': day(snapDate),
+        'start': snapStart,
+        'end': snapEnd,
         'purpose': f['purpose'],
         'repeatWeeks': rep,
-      })) {
-        if (f['saveTemplate'] == '1') {
-          final pText = safeStr(f['purpose']).trim();
-          updateView(() {
-            bookingTemplates = [
-              _BookingTemplate(
-                title: pText.length > 10 ? pText.substring(0, 10) : pText,
-                roomId: safeStr(r['id']),
-                start: start,
-                end: end,
-                purpose: pText,
-              ),
-              ...bookingTemplates.take(5),
-            ];
-          });
-        }
-        message(
-          rep > 1
-              ? '连续 $rep 周周期预约已整批提交，审核结果将通过右上角通知中心推送'
-              : '预约申请已提交，审核结果将通过右上角通知中心推送',
-        );
+      });
+      final synced = await refresh();
+      if (f['saveTemplate'] == '1') {
+        final pText = safeStr(f['purpose']).trim();
+        updateView(() {
+          persistBookingTemplates([
+            _BookingTemplate(
+              title: pText.length > 10 ? pText.substring(0, 10) : pText,
+              roomId: snapRoomId,
+              start: snapStart,
+              end: snapEnd,
+              purpose: pText,
+            ),
+            ...bookingTemplates.take(5),
+          ]);
+        });
       }
+      final results = List<RowData>.from(
+        (res['results'] as List? ?? const []).map(
+          (e) => Map<String, dynamic>.from(e as Map),
+        ),
+      );
+      if (rep > 1 && results.isNotEmpty) {
+        final okCnt = safeInt(res['succeeded'], results.length);
+        final failCnt = safeInt(res['failed']);
+        await _showRepeatBookingResultsModal(
+          '周期预约逐周结果（${day(snapDate)} 至 ${repeatEndStr(rep)}）',
+          '共 $rep 周：成功 $okCnt 周，冲突/失败 $failCnt 周${synced ? '' : '（数据同步失败，请手动刷新）'}',
+          results,
+        );
+      } else if (!synced) {
+        message('预约申请已写入服务器，但刷新最新数据失败，请手动刷新');
+      } else {
+        message('预约申请已提交，审核结果将通过右上角通知中心推送');
+      }
+    } on ApiException catch (e) {
+      final results = List<RowData>.from(
+        (e.data['results'] as List? ?? const []).map(
+          (x) => Map<String, dynamic>.from(x as Map),
+        ),
+      );
+      if (rep > 1 && results.isNotEmpty) {
+        await _showRepeatBookingResultsModal(
+          '周期预约未通过（${day(snapDate)} 至 ${repeatEndStr(rep)}）',
+          e.message,
+          results,
+        );
+      } else {
+        message(e.message);
+      }
+    } catch (e) {
+      message(e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      _inFlightSubmits.remove(ApiPaths.book);
     }
   }
 
   Future<void> joinWaitlist(RowData r) async {
     if (!await signedIn()) return;
-    if (isSelectedSlotInPast) {
+    final snapRoomId = safeStr(r['id']);
+    final snapDate = DateTime(date.year, date.month, date.day);
+    final snapStart = start;
+    final snapEnd = end;
+    final today = campusToday;
+    if (snapDate.isBefore(today) ||
+        (snapDate.isAtSameMomentAs(today) &&
+            snapStart < (campusNow.hour * 60 + campusNow.minute))) {
       message('不能候补今天已过去的时段');
       return;
     }
+    if (status(r, snapDate, snapStart, snapEnd) != '已预约') {
+      message('仅「已预约」时段开放候补；上课或维护时段不可候补');
+      return;
+    }
     final f = await form(
-      '加入候补 · ${roomName(safeStr(r['id']))}（${day(date)} ${clock(start)}-${clock(end)}）',
+      '加入候补 · ${roomName(snapRoomId)}（${day(snapDate)} ${clock(snapStart)}-${clock(snapEnd)}）',
       const [
         _Field(
           'purpose',
@@ -1151,11 +1795,11 @@ extension Resources on _Campus {
       action: '加入候补队列',
     );
     if (f != null &&
-        await submit('waitlist', {
-          'room': r['id'],
-          'date': day(date),
-          'start': start,
-          'end': end,
+        await submit(ApiPaths.waitlist, {
+          'room': snapRoomId,
+          'date': day(snapDate),
+          'start': snapStart,
+          'end': snapEnd,
           'purpose': f['purpose'],
         })) {
       message('已加入候补队列！一旦该时段释放将立即为您递补并发送通知');
@@ -1177,6 +1821,7 @@ extension Resources on _Campus {
     if (d != null) {
       updateView(() {
         date = d;
+        _userPickedSlot = true;
         if (DateTime(d.year, d.month, d.day).isAtSameMomentAs(today)) {
           final now = campusNow;
           final minSlot = (((now.hour * 60 + now.minute + 29) ~/ 30) * 30)
@@ -1191,28 +1836,33 @@ extension Resources on _Campus {
   }
 
   Future<void> schedule(RowData r) async {
+    final rid = safeStr(r['id']);
     bool week = false;
     await showGlassModal(
-      builder: (c) => StatefulBuilder(
-        builder: (c, change) {
-          final days = List.generate(
-            week ? 7 : 1,
-            (i) => DateTime(date.year, date.month, date.day + i),
-          );
-          final curSt = status(r, date, start, end);
-          final canBookNow = curSt == '空闲' && !isSelectedSlotInPast;
-          final canWaitlistNow = curSt != '空闲' && !isSelectedSlotInPast;
-          return GlassDialog(
-            maxWidth: 530,
-            title: roomName(safeStr(r['id'])),
-            content: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                label(
-                  '${safeInt(r['floor'])} 层 · ${safeInt(r['capacity'])} 座 · ${safeStr(r['kind'])} · ${safeStr(r['equipment'])}',
-                  size: HigTokens.subhead,
-                  color: pal.muted,
-                ),
+      builder: (c) => ValueListenableBuilder<int>(
+        valueListenable: dataRevision,
+        builder: (c, _, __) => StatefulBuilder(
+          builder: (c, change) {
+            final liveR = _roomById[rid] ?? r;
+            final days = List.generate(
+              week ? 7 : 1,
+              (i) => DateTime(date.year, date.month, date.day + i),
+            );
+            final curSt = status(liveR, date, start, end);
+            final canBookNow = curSt == '空闲' && !isSelectedSlotInPast;
+            // Only allow waitlist when room is occupied by a cancellable booking (NOT class or maintenance, F-32)
+            final canWaitlistNow = curSt == '已预约' && !isSelectedSlotInPast;
+            return GlassDialog(
+              maxWidth: 530,
+              title: roomName(rid),
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  label(
+                    '${safeInt(liveR['floor'])} 层 · ${safeInt(liveR['capacity'])} 座 · ${safeStr(liveR['kind'])} · ${safeStr(liveR['equipment'])}',
+                    size: HigTokens.subhead,
+                    color: pal.muted,
+                  ),
                 const SizedBox(height: 8),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -1329,6 +1979,29 @@ extension Resources on _Campus {
             ),
             actions: [
               GlassButton(
+                text: '分享二维码',
+                icon: Icons.qr_code_2_rounded,
+                onPressed: () {
+                  Navigator.pop(c);
+                  final url = buildCampusShareUrl(
+                    {
+                      'share': 'room',
+                      'id': rid,
+                    },
+                    api.resolvedOrigin,
+                  );
+                  showShareQrModal(
+                    context: context,
+                    darkMode: widget.darkMode,
+                    title: roomName(rid),
+                    subtitle:
+                        '${safeInt(liveR['floor'])} 层 · ${safeInt(liveR['capacity'])} 座 · ${safeStr(liveR['kind'])}',
+                    url: url,
+                    onNotice: message,
+                  );
+                },
+              ),
+              GlassButton(
                 text: '场景定位',
                 icon: Icons.place_outlined,
                 onPressed: () {
@@ -1348,7 +2021,7 @@ extension Resources on _Campus {
                           '确定要删除「${roomName(safeStr(r['id']))}」吗？若仍有排课、预约或未完结报修，系统将自动拦截保护。',
                       confirmText: '确认删除',
                     )) {
-                      if (await submit('admin/room/delete', {'id': r['id']})) {
+                      if (await submit(ApiPaths.adminRoomDelete, {'id': r['id']})) {
                         message('教室已删除');
                       }
                     }
@@ -1392,6 +2065,7 @@ extension Resources on _Campus {
             ],
           );
         },
+        ),
       ),
     );
   }
@@ -1472,6 +2146,7 @@ extension Resources on _Campus {
                               ? slots
                               : availableStartSlots,
                           (s) => updateView(() {
+                            _userPickedSlot = true;
                             start = math.min(int.parse(s), 1410);
                             if (end <= start) end = start + 30;
                           }),
@@ -1484,7 +2159,10 @@ extension Resources on _Campus {
                             for (final e in slots.entries)
                               if (int.parse(e.key) > start) e.key: e.value,
                           },
-                          (s) => updateView(() => end = int.parse(s)),
+                          (s) => updateView(() {
+                            _userPickedSlot = true;
+                            end = int.parse(s);
+                          }),
                         ),
                         FilterChip(
                           label: const Text('仅看空闲教室'),
@@ -1607,6 +2285,7 @@ extension Resources on _Campus {
                             SizedBox(
                               width: 170,
                               child: TextField(
+                                controller: roomQueryCtrl,
                                 decoration: const InputDecoration(
                                   hintText: '搜索教室编号',
                                   prefixIcon: Icon(Icons.search_rounded),
@@ -1648,14 +2327,7 @@ extension Resources on _Campus {
                     subtitle: '可以放宽楼层、容量或设备要求，或切换至其他时段查询空教室',
                     actionText: '重置筛选条件',
                     actionIcon: Icons.filter_alt_off_rounded,
-                    onAction: () => updateView(() {
-                      roomBuilding = '';
-                      floor = 0;
-                      capacity = 0;
-                      roomDevice = '';
-                      roomQuery = '';
-                      onlyFree = false;
-                    }),
+                    onAction: () => resetRoomFilters(resetDate: true),
                   ),
                 ),
               ),
@@ -1910,13 +2582,27 @@ extension Resources on _Campus {
                       color: pal.muted,
                       tabularFigures: true,
                     ),
-                    trailing: w['status'] == '候补中'
+                    trailing:
+                        w['status'] == '候补中' &&
+                            (admin ||
+                                safeStr(w['owner']).toLowerCase() == myAccount)
                         ? GlassButton(
                             compact: true,
                             text: '取消候补',
-                            onPressed: () => submit('waitlist/cancel', {
-                              'id': w['id'],
-                            }),
+                            onPressed: () async {
+                              if (await confirmAction(
+                                title: '确认取消候补',
+                                body:
+                                    '确定要取消「${roomName(safeStr(w['room']))}（${safeStr(w['date'])} ${clock(safeInt(w['start']))}-${clock(safeInt(w['end']))}）」的候补排队吗？',
+                                confirmText: '取消候补',
+                              )) {
+                                if (await submit(ApiPaths.waitlistCancel, {
+                                  'id': w['id'],
+                                })) {
+                                  message('候补已取消');
+                                }
+                              }
+                            },
                           )
                         : null,
                   ),
@@ -1957,6 +2643,7 @@ extension Resources on _Campus {
                 Builder(
                   builder: (_) {
                     final st = safeStr(b['status']);
+                    final seriesId = safeStr(b['seriesId']);
                     final isMine =
                         safeStr(b['owner']).toLowerCase() == myAccount;
                     final canCancel =
@@ -2014,7 +2701,7 @@ extension Resources on _Campus {
                                         primary: true,
                                         text: '通过',
                                         onPressed: () =>
-                                            submit('admin/booking', {
+                                            submit(ApiPaths.adminBooking, {
                                               'id': b['id'],
                                               'status': '已通过',
                                             }),
@@ -2023,13 +2710,13 @@ extension Resources on _Campus {
                                         compact: true,
                                         text: '拒绝',
                                         onPressed: () =>
-                                            submit('admin/booking', {
+                                            submit(ApiPaths.adminBooking, {
                                               'id': b['id'],
                                               'status': '已拒绝',
                                             }),
                                       ),
                                     ],
-                                    if (canCancel)
+                                    if (canCancel) ...[
                                       GlassButton(
                                         compact: true,
                                         text: '取消预约',
@@ -2040,14 +2727,36 @@ extension Resources on _Campus {
                                                 '确定要取消 ${safeStr(b['date'])} ${clock(safeInt(b['start']))}-${clock(safeInt(b['end']))} 的 ${roomName(safeStr(b['room']))} 预约吗？取消后房间将立即释放给候补队列。',
                                             confirmText: '确认取消',
                                           )) {
-                                            if (await submit('book/cancel', {
+                                            if (await submit(ApiPaths.bookCancel, {
                                               'id': b['id'],
+                                              'cancelSeries': false,
                                             })) {
                                               message('预约已取消并释放空间');
                                             }
                                           }
                                         },
                                       ),
+                                      if (seriesId.isNotEmpty)
+                                        GlassButton(
+                                          compact: true,
+                                          text: '整组取消',
+                                          onPressed: () async {
+                                            if (await confirmAction(
+                                              title: '确认整组取消周期预约',
+                                              body:
+                                                  '确定要一并取消本周期组（${roomName(safeStr(b['room']))}）下所有未开始的待审核/已通过预约吗？取消后各周空闲时段将立即释放给候补队列。',
+                                              confirmText: '整组取消',
+                                            )) {
+                                              if (await submit(ApiPaths.bookCancel, {
+                                                'id': b['id'],
+                                                'cancelSeries': true,
+                                              })) {
+                                                message('本组未开始的周期预约已全部取消');
+                                              }
+                                            }
+                                          },
+                                        ),
+                                    ],
                                     if (isMine) ...[
                                       GlassButton(
                                         compact: true,
@@ -2094,7 +2803,7 @@ extension Resources on _Campus {
                                             b['purpose'],
                                           ).trim();
                                           updateView(() {
-                                            bookingTemplates = [
+                                            persistBookingTemplates([
                                               _BookingTemplate(
                                                 title: pText.length > 10
                                                     ? pText.substring(0, 10)
@@ -2110,9 +2819,9 @@ extension Resources on _Campus {
                                                 purpose: pText,
                                               ),
                                               ...bookingTemplates.take(5),
-                                            ];
+                                            ]);
                                           });
-                                          message('已添加到顶部「常用预约模板」');
+                                          message('已保存并持久化到顶部「常用预约模板」');
                                         },
                                       ),
                                     ],
@@ -2143,43 +2852,368 @@ extension Resources on _Campus {
     );
   }
 
+  Uint8List? _decodeDataUrlImage(String dataUrl) {
+    final comma = dataUrl.indexOf(',');
+    if (comma <= 0 || comma >= dataUrl.length - 1) return null;
+    try {
+      return base64Decode(dataUrl.substring(comma + 1));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _previewRepairPhoto(String dataUrl, String caption) async {
+    final bytes = _decodeDataUrlImage(dataUrl);
+    if (bytes == null) return;
+    await showGlassModal(
+      builder: (c) => GlassDialog(
+        maxWidth: 540,
+        title: '报修现场照片',
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(HigTokens.rControl),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 380),
+                child: Image.memory(bytes, fit: BoxFit.contain),
+              ),
+            ),
+            if (caption.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              label(caption, size: 13.5, color: pal.muted),
+            ],
+          ],
+        ),
+        actions: [
+          GlassButton(
+            primary: true,
+            text: '关闭',
+            onPressed: () => Navigator.of(c).pop(),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> newRepair() async {
     if (!await signedIn()) return;
-    final b = await form(
-      '选择报修建筑',
-      [
-        _Field(
-          'building',
-          '建筑',
-          initial: selected.isEmpty ? 'main' : selected,
-          options: {
-            for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
+    final bChoices = {
+      for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
+    };
+    if (bChoices.isEmpty) {
+      message('暂无建筑数据，请先刷新');
+      return;
+    }
+    String pickedBuilding = bChoices.containsKey(selected)
+        ? selected
+        : bChoices.keys.first;
+    String pickedRoom = '';
+    String category = '多媒体设备';
+    String urgency = '一般';
+    String photoData = '';
+    String errMsg = '';
+    bool busy = false;
+    final noteCtrl = TextEditingController();
+
+    try {
+      await showGlassModal(
+        builder: (c) => StatefulBuilder(
+          builder: (c, setModalState) {
+            final roomChoices = <String, String>{
+              '': '整栋建筑公共区域',
+              for (final r in rooms.where((r) => r['building'] == pickedBuilding))
+                safeStr(r['id']): safeStr(r['name']),
+            };
+            if (!roomChoices.containsKey(pickedRoom)) pickedRoom = '';
+            final previewBytes =
+                photoData.isNotEmpty ? _decodeDataUrlImage(photoData) : null;
+
+            Future<void> sendTicket({required bool allowDuplicate}) async {
+              setModalState(() {
+                busy = true;
+                errMsg = '';
+              });
+              try {
+                await api.send(ApiPaths.repair, {
+                  'building': pickedBuilding,
+                  'room': pickedRoom,
+                  'note': noteCtrl.text.trim(),
+                  'category': category,
+                  'urgency': urgency,
+                  'photoData': photoData,
+                  'allowDuplicate': allowDuplicate,
+                });
+                final synced = await refresh();
+                if (c.mounted) Navigator.of(c).pop();
+                message(
+                  synced
+                      ? '报修工单已提交，维修进度将推送至通知中心'
+                      : '报修工单已提交，但自动刷新失败，请稍后手动刷新',
+                );
+              } on ApiException catch (e) {
+                if (e.statusCode == 409 && e.data['duplicate'] == true) {
+                  if (c.mounted) setModalState(() => busy = false);
+                  final proceed = await confirmAction(
+                    title: '检测到同位置未完成工单',
+                    body: e.message,
+                    confirmText: '仍然提交',
+                  );
+                  if (proceed && c.mounted) {
+                    await sendTicket(allowDuplicate: true);
+                  }
+                  return;
+                }
+                if (c.mounted) {
+                  setModalState(() {
+                    busy = false;
+                    errMsg = e.message;
+                  });
+                }
+              } catch (_) {
+                if (c.mounted) {
+                  setModalState(() {
+                    busy = false;
+                    errMsg = '无法连接服务端，请检查网络后重试';
+                  });
+                }
+              }
+            }
+
+            return GlassDialog(
+              maxWidth: 520,
+              title: '提交设施报修工单',
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  GlassSelectField(
+                    title: '报修建筑',
+                    value: pickedBuilding,
+                    choices: bChoices,
+                    expanded: true,
+                    showLabelCaption: true,
+                    onChanged: (v) => setModalState(() {
+                      pickedBuilding = v;
+                      pickedRoom = '';
+                    }),
+                  ),
+                  const SizedBox(height: 10),
+                  GlassSelectField(
+                    title: '具体位置',
+                    value: pickedRoom,
+                    choices: roomChoices,
+                    expanded: true,
+                    showLabelCaption: true,
+                    onChanged: (v) => setModalState(() => pickedRoom = v),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: GlassSelectField(
+                          title: '故障分类',
+                          value: category,
+                          choices: const {
+                            '多媒体设备': '多媒体设备',
+                            '照明电气': '照明电气',
+                            '门窗桌椅': '门窗桌椅',
+                            '网络通信': '网络通信',
+                            '空调暖通': '空调暖通',
+                            '给排水': '给排水',
+                            '其他': '其他',
+                          },
+                          expanded: true,
+                          showLabelCaption: true,
+                          onChanged: (v) => setModalState(() => category = v),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: GlassSelectField(
+                          title: '紧急程度',
+                          value: urgency,
+                          choices: const {
+                            '一般': '一般',
+                            '加急': '加急',
+                            '紧急': '紧急',
+                          },
+                          expanded: true,
+                          showLabelCaption: true,
+                          onChanged: (v) => setModalState(() => urgency = v),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: noteCtrl,
+                    maxLength: 300,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      labelText: '故障描述',
+                      hintText: '请简要描述设备故障现象及具体位置',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      GlassButton(
+                        compact: true,
+                        icon: Icons.add_a_photo_outlined,
+                        text: photoData.isEmpty ? '上传现场照片（可选）' : '更换照片',
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                final picked = await pickLocalImageDataUrl();
+                                if (picked == null) {
+                                  if (photoData.isEmpty) {
+                                    message('未选择照片或当前终端暂不支持本地图片压缩上传');
+                                  }
+                                  return;
+                                }
+                                if (c.mounted) {
+                                  setModalState(() => photoData = picked);
+                                }
+                              },
+                      ),
+                      if (photoData.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        GlassButton(
+                          compact: true,
+                          text: '移除',
+                          onPressed: busy
+                              ? null
+                              : () => setModalState(() => photoData = ''),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (previewBytes != null) ...[
+                    const SizedBox(height: 8),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(HigTokens.rControl),
+                      child: SizedBox(
+                        height: 110,
+                        child: Image.memory(previewBytes, fit: BoxFit.cover),
+                      ),
+                    ),
+                  ],
+                  if (errMsg.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    label(errMsg, size: 13.5, color: pal.busyColor),
+                  ],
+                ],
+              ),
+              actions: [
+                GlassButton(
+                  text: '取消',
+                  onPressed: busy ? null : () => Navigator.of(c).pop(),
+                ),
+                GlassButton(
+                  primary: true,
+                  text: busy ? '提交中…' : '提交工单',
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          if (noteCtrl.text.trim().isEmpty) {
+                            setModalState(() => errMsg = '请填写故障描述');
+                            return;
+                          }
+                          await sendTicket(allowDuplicate: false);
+                        },
+                ),
+              ],
+            );
           },
         ),
-      ],
-      action: '下一步',
-    );
-    if (b == null) return;
-    final f = await form(
-      '填写报修详情',
-      [
-        _Field(
-          'room',
-          '具体位置',
-          initial: '',
-          options: {
-            '': '整栋建筑公共区域',
-            for (final r in rooms.where((r) => r['building'] == b['building']))
-              safeStr(r['id']): safeStr(r['name']),
-          },
-          optional: true,
+      );
+    } finally {
+      noteCtrl.dispose();
+    }
+  }
+
+  Future<void> rateRepair(RowData r) async {
+    int stars = 5;
+    final fbCtrl = TextEditingController();
+    bool busy = false;
+    try {
+      await showGlassModal(
+        builder: (c) => StatefulBuilder(
+          builder: (c, setModalState) => GlassDialog(
+            maxWidth: 440,
+            title: '维修满意度评价',
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                label(
+                  safeStr(r['note']),
+                  size: 14.5,
+                  weight: FontWeight.w600,
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    for (int s = 1; s <= 5; s++)
+                      IconButton(
+                        tooltip: '$s 星',
+                        icon: Icon(
+                          s <= stars
+                              ? Icons.star_rounded
+                              : Icons.star_border_rounded,
+                          size: 30,
+                          color: s <= stars ? pal.ink : pal.muted,
+                        ),
+                        onPressed: () => setModalState(() => stars = s),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: fbCtrl,
+                  maxLength: 500,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: '评价说明（可选）',
+                    hintText: '欢迎反馈维修响应速度或修复质量',
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              GlassButton(
+                text: '取消',
+                onPressed: busy ? null : () => Navigator.of(c).pop(),
+              ),
+              GlassButton(
+                primary: true,
+                text: busy ? '提交中…' : '提交评价',
+                onPressed: busy
+                    ? null
+                    : () async {
+                        setModalState(() => busy = true);
+                        final ok = await submit(ApiPaths.repairRate, {
+                          'id': r['id'],
+                          'rating': stars,
+                          'feedback': fbCtrl.text.trim(),
+                        });
+                        if (ok) {
+                          if (c.mounted) Navigator.of(c).pop();
+                          message('感谢您的 $stars 星评价');
+                        } else if (c.mounted) {
+                          setModalState(() => busy = false);
+                        }
+                      },
+              ),
+            ],
+          ),
         ),
-        const _Field('note', '故障描述', maxLength: 300, maxLines: 3),
-      ],
-      action: '提交工单',
-    );
-    if (f != null && await submit('repair', {...b, ...f})) {
-      message('报修工单已提交，维修进度将推送至通知中心');
+      );
+    } finally {
+      fbCtrl.dispose();
     }
   }
 
@@ -2206,7 +3240,7 @@ extension Resources on _Campus {
       action: '确认开始处理',
     );
     if (f != null) {
-      await submit('admin/repair', {
+      await submit(ApiPaths.adminRepair, {
         'id': r['id'],
         'status': '处理中',
         'expectedEnd': f['expectedEnd'],
@@ -2214,91 +3248,213 @@ extension Resources on _Campus {
     }
   }
 
-  Widget repairsPage() => section(
-    admin ? '报修工单管理' : '我的设施报修',
-    Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (!signed)
-          GlassEmptyState(
-            icon: Icons.handyman_rounded,
-            title: '登录后可提交设施报修工单',
-            subtitle: '投影仪、白板、照明或公共区域故障报修后将联动更新三维建筑维护状态',
-            actionText: '立即登录',
-            actionIcon: Icons.login_rounded,
-            onAction: account,
-          )
-        else if (rows('repairs').isEmpty)
-          GlassEmptyState(
-            icon: Icons.verified_rounded,
-            title: '当前暂无报修工单',
-            subtitle: '校园各建筑与多媒体教室设施运行状态良好',
-            actionText: '新建设施报修',
-            actionIcon: Icons.add_rounded,
-            onAction: newRepair,
-          ),
-        for (final r in rows('repairs').reversed)
-          Builder(
-            builder: (_) {
-              final st = safeStr(r['status']);
-              final exp = formatTimestamp(r['expectedEnd']);
-              return ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Container(
-                  width: 38,
-                  height: 38,
+  Widget repairsPage() {
+    final me = safeStr(data?['user']).toLowerCase();
+    return section(
+      admin ? '报修工单管理' : '我的设施报修',
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!signed)
+            GlassEmptyState(
+              icon: Icons.handyman_rounded,
+              title: '登录后可提交设施报修工单',
+              subtitle: '投影仪、白板、照明或公共区域故障报修后将联动更新三维建筑维护状态',
+              actionText: '立即登录',
+              actionIcon: Icons.login_rounded,
+              onAction: account,
+            )
+          else if (rows('repairs').isEmpty)
+            GlassEmptyState(
+              icon: Icons.verified_rounded,
+              title: '当前暂无报修工单',
+              subtitle: '校园各建筑与多媒体教室设施运行状态良好',
+              actionText: '新建设施报修',
+              actionIcon: Icons.add_rounded,
+              onAction: newRepair,
+            ),
+          for (final r in rows('repairs').reversed)
+            Builder(
+              builder: (_) {
+                final st = safeStr(r['status']);
+                final exp = formatTimestamp(r['expectedEnd']);
+                final cat = safeStr(r['category'], '其他');
+                final urg = safeStr(r['urgency'], '一般');
+                final photo = safeStr(r['photoData']);
+                final rating = safeInt(r['rating']);
+                final feedback = safeStr(r['feedback']);
+                final owner = safeStr(r['owner']);
+                final canRate =
+                    st == '已完成' &&
+                    rating == 0 &&
+                    (admin || (me.isNotEmpty && owner.toLowerCase() == me));
+                final thumbBytes =
+                    photo.isNotEmpty ? _decodeDataUrlImage(photo) : null;
+                final locText = safeStr(r['room']).isEmpty
+                    ? buildingName(safeStr(r['building']))
+                    : roomName(safeStr(r['room']));
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(13),
                   decoration: BoxDecoration(
-                    color: pal.accentSoft,
-                    borderRadius: BorderRadius.circular(11),
+                    color: pal.inputFill,
+                    borderRadius: BorderRadius.circular(HigTokens.rCard),
+                    border: Border.all(color: pal.glassBorder),
                   ),
-                  alignment: Alignment.center,
-                  child: Icon(
-                    Icons.handyman_rounded,
-                    size: 19,
-                    color: pal.accent,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: pal.accentSoft,
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          Icons.handyman_rounded,
+                          size: 19,
+                          color: pal.accent,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: pal.accentSoft,
+                                    borderRadius: BorderRadius.circular(7),
+                                  ),
+                                  child: Text(
+                                    cat,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: pal.ink,
+                                    ),
+                                  ),
+                                ),
+                                if (urg != '一般')
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: pal.busyColor.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(7),
+                                    ),
+                                    child: Text(
+                                      urg,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: pal.busyColor,
+                                      ),
+                                    ),
+                                  ),
+                                label(
+                                  safeStr(r['note']),
+                                  weight: FontWeight.w600,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 5),
+                            label(
+                              '$locText · $st'
+                              '${st == '处理中' && exp.isNotEmpty ? '（预计恢复：$exp）' : ''}'
+                              ' · ${formatTimestamp(r['created'])} · $owner',
+                              size: 13,
+                              color: pal.muted,
+                              tabularFigures: true,
+                            ),
+                            if (rating > 0) ...[
+                              const SizedBox(height: 5),
+                              label(
+                                '${'★' * rating}${'☆' * (5 - rating)} ($rating/5)${feedback.isNotEmpty ? ' · $feedback' : ''}',
+                                size: 13,
+                                color: pal.ink,
+                                weight: FontWeight.w600,
+                              ),
+                            ],
+                            if (thumbBytes != null) ...[
+                              const SizedBox(height: 8),
+                              GestureDetector(
+                                onTap: () => _previewRepairPhoto(
+                                  photo,
+                                  '$locText · ${safeStr(r['note'])}',
+                                ),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: SizedBox(
+                                    width: 96,
+                                    height: 64,
+                                    child: Image.memory(
+                                      thumbBytes,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      if (admin && st != '已完成')
+                        GlassButton(
+                          compact: true,
+                          primary: true,
+                          text: st == '待处理' ? '开始处理' : '标记完成',
+                          onPressed: () {
+                            if (st == '待处理') {
+                              startRepairProcessing(r);
+                            } else {
+                              submit(ApiPaths.adminRepair, {
+                                'id': r['id'],
+                                'status': '已完成',
+                              });
+                            }
+                          },
+                        )
+                      else if (canRate)
+                        GlassButton(
+                          compact: true,
+                          icon: Icons.star_outline_rounded,
+                          text: '评价',
+                          onPressed: () => rateRepair(r),
+                        ),
+                    ],
                   ),
-                ),
-                title: label(safeStr(r['note']), weight: FontWeight.w600),
-                subtitle: label(
-                  '${safeStr(r['room']).isEmpty ? buildingName(safeStr(r['building'])) : roomName(safeStr(r['room']))} · $st'
-                  '${st == '处理中' && exp.isNotEmpty ? '（预计恢复：$exp）' : ''}\n'
-                  '${formatTimestamp(r['created'])} · ${safeStr(r['owner'])}',
-                  size: HigTokens.subhead,
-                  color: pal.muted,
-                  tabularFigures: true,
-                ),
-                trailing: admin && st != '已完成'
-                    ? GlassButton(
-                        compact: true,
-                        primary: true,
-                        text: st == '待处理' ? '开始处理' : '标记完成',
-                        onPressed: () {
-                          if (st == '待处理') {
-                            startRepairProcessing(r);
-                          } else {
-                            submit('admin/repair', {
-                              'id': r['id'],
-                              'status': '已完成',
-                            });
-                          }
-                        },
-                      )
-                    : null,
-              );
-            },
-          ),
-      ],
-    ),
-    action: signed
-        ? GlassButton(
-            primary: true,
-            compact: true,
-            icon: Icons.add_rounded,
-            text: '新建报修',
-            onPressed: newRepair,
-          )
-        : null,
-  );
+                );
+              },
+            ),
+        ],
+      ),
+      action: signed
+          ? GlassButton(
+              primary: true,
+              compact: true,
+              icon: Icons.add_rounded,
+              text: '新建报修',
+              onPressed: newRepair,
+            )
+          : null,
+    );
+  }
 }
 
 class _AuthCaptchaDialog extends StatefulWidget {
@@ -2377,26 +3533,34 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
     }
   }
 
+  int _submitSeq = 0;
+
   Future<void> _handleSubmit() async {
     if (!_formKey.currentState!.validate() || submitting) return;
+    if (loadingCaptcha || captchaId.isEmpty) {
+      setState(() => errorText = '验证码尚未加载完成，请稍候或点击图片刷新');
+      return;
+    }
     if (isRegister && classId.isEmpty) {
       setState(() => errorText = '当前暂无可选班级，请联系管理员');
       return;
     }
+    final seq = ++_submitSeq;
+    final submitReg = isRegister;
     setState(() {
       submitting = true;
       errorText = '';
     });
     try {
-      if (!isRegister) {
-        await widget.campus.api.send('login', {
+      if (!submitReg) {
+        await widget.campus.api.send(ApiPaths.login, {
           'name': name,
           'password': password,
           'captchaId': captchaId,
           'captchaCode': _captchaCtrl.text.trim(),
         });
       } else {
-        await widget.campus.api.send('register', {
+        await widget.campus.api.send(ApiPaths.register, {
           'name': name,
           'password': password,
           'role': 'student',
@@ -2408,12 +3572,32 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
           'captchaCode': _captchaCtrl.text.trim(),
         });
       }
-      await widget.campus.refresh();
-      if (!mounted) return;
+      final synced = await widget.campus.refresh();
+      if (!mounted || seq != _submitSeq) return;
+      if (synced && widget.campus.data?['user'] == null) {
+        // The server accepted the credentials but the follow-up state is still anonymous,
+        // typically because the browser/proxy dropped the session cookie.
+        setState(() {
+          submitting = false;
+          errorText = '服务器已验证账号，但登录状态未能保存（Cookie 被浏览器或代理拦截），请检查浏览器 Cookie 设置后重试';
+        });
+        _loadCaptcha(clearError: false);
+        return;
+      }
       Navigator.of(context).pop(true);
-      widget.campus.message(isRegister ? '学生账户注册并登录成功' : '登录成功');
+      if (!synced) {
+        widget.campus.message(
+          submitReg
+              ? '学生账号已注册，但加载校园数据失败，请手动刷新'
+              : '账号验证已通过，但加载校园数据失败，请手动刷新',
+        );
+      } else if (widget.campus.api.sessionNotPersisted) {
+        widget.campus.message('登录成功，但本机安全存储写入失败，重启应用后需重新登录');
+      } else {
+        widget.campus.message(submitReg ? '学生账户注册并登录成功' : '登录成功');
+      }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _submitSeq) return;
       setState(() {
         submitting = false;
         errorText = e.toString().replaceFirst('Exception: ', '');
@@ -2429,194 +3613,218 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
       for (final c in widget.campus.classes)
         safeStr(c['id']): safeStr(c['name']),
     };
-    if (classId.isEmpty && classMap.isNotEmpty) {
-      classId = classMap.keys.first;
-    }
+    final effectiveClassId = classMap.containsKey(classId)
+        ? classId
+        : (classMap.isNotEmpty ? classMap.keys.first : '');
 
-    return GlassDialog(
-      title: isRegister ? '注册学生账户' : '校园账户登录',
-      maxWidth: 440,
-      content: Form(
-        key: _formKey,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            GlassSegmentedControl<bool>(
-              value: isRegister,
-              segments: const [
-                (false, '登录', Icons.login_rounded),
-                (true, '学生注册', Icons.person_add_alt_1_rounded),
-              ],
-              onChanged: (regMode) {
-                setState(() {
-                  isRegister = regMode;
-                  errorText = '';
-                });
-                _loadCaptcha(clearError: true);
-              },
-            ),
-            if (isRegister) ...[
-              const SizedBox(height: 10),
-              Text(
-                '注：自助注册仅面向在校学生；教师账号由系统管理员统一创建开通。',
-                style: TextStyle(fontSize: HigTokens.footnote, color: p.muted),
+    return PopScope(
+      canPop: !submitting,
+      child: GlassDialog(
+        title: isRegister ? '注册学生账户' : '校园账户登录',
+        maxWidth: 440,
+        dismissible: !submitting,
+        content: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AbsorbPointer(
+                absorbing: submitting,
+                child: Opacity(
+                  opacity: submitting ? 0.55 : 1.0,
+                  child: GlassSegmentedControl<bool>(
+                    value: isRegister,
+                    segments: const [
+                      (false, '登录', Icons.login_rounded),
+                      (true, '学生注册', Icons.person_add_alt_1_rounded),
+                    ],
+                    onChanged: (regMode) {
+                      if (submitting) return;
+                      setState(() {
+                        isRegister = regMode;
+                        errorText = '';
+                      });
+                      _loadCaptcha(clearError: true);
+                    },
+                  ),
+                ),
               ),
-            ],
-            const SizedBox(height: 12),
-            TextFormField(
-              decoration: const InputDecoration(
-                labelText: '登录账号',
-                prefixIcon: Icon(Icons.person_outline_rounded),
-              ),
-              onChanged: (v) => name = v.trim(),
-              validator: (v) =>
-                  (v == null || v.trim().length < 2 || v.trim().length > 32)
-                  ? '请输入 2 至 32 位账号'
-                  : null,
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: '密码（8 至 128 位）',
-                prefixIcon: Icon(Icons.lock_outline_rounded),
-              ),
-              onChanged: (v) => password = v,
-              validator: (v) {
-                if (v == null || v.isEmpty) return '请输入密码';
-                if (isRegister && (v.length < 8 || v.length > 128)) {
-                  return '注册密码长度须为 8 至 128 位';
-                }
-                return null;
-              },
-            ),
-            if (isRegister) ...[
-              const SizedBox(height: 12),
-              TextFormField(
-                decoration: const InputDecoration(labelText: '真实姓名'),
-                onChanged: (v) => realName = v.trim(),
-                validator: (v) =>
-                    (v == null || v.trim().isEmpty) ? '请填写真实姓名' : null,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                decoration: const InputDecoration(labelText: '学号（唯一）'),
-                onChanged: (v) => code = v.trim(),
-                validator: (v) =>
-                    (v == null || v.trim().length < 2) ? '请填写有效学号' : null,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                decoration: const InputDecoration(labelText: '手机号'),
-                onChanged: (v) => phone = v.trim(),
-                validator: (v) =>
-                    (v == null || v.trim().length < 7) ? '请填写有效手机号' : null,
-              ),
-              const SizedBox(height: 12),
-              if (classMap.isNotEmpty)
-                GlassSelectField(
-                  title: '所属班级',
-                  value: classId,
-                  choices: classMap,
-                  expanded: true,
-                  showLabelCaption: true,
-                  onChanged: (v) => setState(() => classId = v),
-                )
-              else
+              if (isRegister) ...[
+                const SizedBox(height: 10),
                 Text(
-                  '正在加载班级目录，请稍后重试…',
-                  style: TextStyle(color: p.warnColor, fontSize: 13.5),
+                  '注：自助注册仅面向在校学生；教师账号由系统管理员统一创建开通。',
+                  style: TextStyle(fontSize: HigTokens.footnote, color: p.muted),
                 ),
-            ],
-            const SizedBox(height: 12),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: TextFormField(
-                    controller: _captchaCtrl,
-                    maxLength: 4,
-                    textCapitalization: TextCapitalization.characters,
-                    decoration: const InputDecoration(
-                      labelText: '图形验证码',
-                      counterText: '',
-                      prefixIcon: Icon(Icons.verified_user_outlined),
+              ],
+              const SizedBox(height: 12),
+              TextFormField(
+                enabled: !submitting,
+                decoration: const InputDecoration(
+                  labelText: '登录账号',
+                  prefixIcon: Icon(Icons.person_outline_rounded),
+                ),
+                onChanged: (v) => name = v.trim(),
+                validator: (v) =>
+                    (v == null || v.trim().length < 2 || v.trim().length > 32)
+                    ? '请输入 2 至 32 位账号'
+                    : null,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                enabled: !submitting,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: '密码（8 至 128 位）',
+                  prefixIcon: Icon(Icons.lock_outline_rounded),
+                ),
+                onChanged: (v) => password = v,
+                validator: (v) {
+                  if (v == null || v.isEmpty) return '请输入密码';
+                  if (isRegister && (v.length < 8 || v.length > 128)) {
+                    return '注册密码长度须为 8 至 128 位';
+                  }
+                  return null;
+                },
+              ),
+              if (isRegister) ...[
+                const SizedBox(height: 12),
+                TextFormField(
+                  enabled: !submitting,
+                  decoration: const InputDecoration(labelText: '真实姓名'),
+                  onChanged: (v) => realName = v.trim(),
+                  validator: (v) =>
+                      (v == null || v.trim().isEmpty) ? '请填写真实姓名' : null,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  enabled: !submitting,
+                  decoration: const InputDecoration(labelText: '学号（唯一）'),
+                  onChanged: (v) => code = v.trim(),
+                  validator: (v) =>
+                      (v == null || v.trim().length < 2) ? '请填写有效学号' : null,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  enabled: !submitting,
+                  decoration: const InputDecoration(labelText: '手机号'),
+                  onChanged: (v) => phone = v.trim(),
+                  validator: (v) =>
+                      (v == null || v.trim().length < 7) ? '请填写有效手机号' : null,
+                ),
+                const SizedBox(height: 12),
+                if (classMap.isNotEmpty)
+                  AbsorbPointer(
+                    absorbing: submitting,
+                    child: GlassSelectField(
+                      title: '所属班级',
+                      value: effectiveClassId,
+                      choices: classMap,
+                      expanded: true,
+                      showLabelCaption: true,
+                      onChanged: (v) => setState(() => classId = v),
                     ),
-                    validator: (v) => (v == null || v.trim().length != 4)
-                        ? '请输入 4 位验证码'
-                        : null,
+                  )
+                else
+                  Text(
+                    '正在加载班级目录，请稍后重试…',
+                    style: TextStyle(color: p.warnColor, fontSize: 13.5),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Tooltip(
-                  message: '点击更换图形验证码（旧码立即作废）',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () => _loadCaptcha(clearError: true),
-                    child: Container(
-                      width: 138,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        color: p.inputFill,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: p.glassBorder),
+              ],
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: _captchaCtrl,
+                      enabled: !submitting,
+                      maxLength: 4,
+                      textCapitalization: TextCapitalization.characters,
+                      decoration: const InputDecoration(
+                        labelText: '图形验证码',
+                        counterText: '',
+                        prefixIcon: Icon(Icons.verified_user_outlined),
                       ),
-                      clipBehavior: Clip.antiAlias,
-                      alignment: Alignment.center,
-                      child: loadingCaptcha
-                          ? SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: p.ink,
-                              ),
-                            )
-                          : captchaBytes != null
-                          ? Image.memory(
-                              captchaBytes!,
-                              width: 136,
-                              height: 46,
-                              fit: BoxFit.cover,
-                              gaplessPlayback: true,
-                              errorBuilder: (_, __, ___) => Icon(
-                                Icons.broken_image_outlined,
-                                color: p.muted,
-                              ),
-                            )
-                          : Icon(Icons.refresh_rounded, color: p.muted),
+                      validator: (v) => (v == null || v.trim().length != 4)
+                          ? '请输入 4 位验证码'
+                          : null,
                     ),
+                  ),
+                  const SizedBox(width: 10),
+                  Tooltip(
+                    message: '点击更换图形验证码（旧码立即作废）',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: submitting
+                          ? null
+                          : () => _loadCaptcha(clearError: true),
+                      child: Container(
+                        width: 138,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: p.inputFill,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: p.glassBorder),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        alignment: Alignment.center,
+                        child: loadingCaptcha
+                            ? SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: p.ink,
+                                ),
+                              )
+                            : captchaBytes != null
+                            ? Image.memory(
+                                captchaBytes!,
+                                width: 136,
+                                height: 46,
+                                fit: BoxFit.cover,
+                                gaplessPlayback: true,
+                                errorBuilder: (_, __, ___) => Icon(
+                                  Icons.broken_image_outlined,
+                                  color: p.muted,
+                                ),
+                              )
+                            : Icon(Icons.refresh_rounded, color: p.muted),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (errorText.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  errorText,
+                  style: TextStyle(
+                    fontSize: HigTokens.subhead,
+                    fontWeight: FontWeight.w600,
+                    color: p.busyColor,
                   ),
                 ),
               ],
-            ),
-            if (errorText.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Text(
-                errorText,
-                style: TextStyle(
-                  fontSize: HigTokens.subhead,
-                  fontWeight: FontWeight.w600,
-                  color: p.busyColor,
-                ),
-              ),
             ],
-          ],
+          ),
         ),
+        actions: [
+          GlassButton(
+            text: '取消',
+            onPressed: submitting
+                ? null
+                : () => Navigator.of(context).pop(false),
+          ),
+          GlassButton(
+            primary: true,
+            icon: submitting ? null : Icons.arrow_forward_rounded,
+            text: submitting ? '验证中…' : (isRegister ? '完成注册并登录' : '登录'),
+            onPressed: submitting ? null : _handleSubmit,
+          ),
+        ],
       ),
-      actions: [
-        GlassButton(
-          text: '取消',
-          onPressed: () => Navigator.of(context).pop(false),
-        ),
-        GlassButton(
-          primary: true,
-          icon: submitting ? null : Icons.arrow_forward_rounded,
-          text: submitting ? '验证中…' : (isRegister ? '完成注册并登录' : '登录'),
-          onPressed: submitting ? null : _handleSubmit,
-        ),
-      ],
     );
   }
 }
