@@ -1,4 +1,4 @@
-#include "Debug.xcconfig"
-
-// Development environment Bundle ID (F-46)
+// Development environment: own Bundle ID so it can sit next to Beta/Prod on one device (F-46)
 CAMPUS_BUNDLE_ID = cn.campusatlas.campusAtlas.dev
+APP_DISPLAY_NAME = 校园图景 Dev
+IPHONEOS_DEPLOYMENT_TARGET = 15.0

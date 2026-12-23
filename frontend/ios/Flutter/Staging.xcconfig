@@ -1,4 +1,4 @@
-#include "Release.xcconfig"
-
-// Staging environment Bundle ID (F-46)
+// Staging environment (F-46)
 CAMPUS_BUNDLE_ID = cn.campusatlas.campusAtlas.staging
+APP_DISPLAY_NAME = 校园图景 Beta
+IPHONEOS_DEPLOYMENT_TARGET = 15.0

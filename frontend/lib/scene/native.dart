@@ -169,7 +169,11 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
     final payload = jsonEncode(widget.config);
     if (payload == _lastSentPayload) return;
     _lastSentPayload = payload;
-    _channel!.invokeMethod('sendConfig', payload);
+    _channel!.invokeMethod('sendConfig', payload).catchError((Object _) {
+      // The native shell refused the page (not the loopback scene); resend after the next ready.
+      _lastSentPayload = '';
+      _sceneReady = false;
+    });
   }
 
   @override

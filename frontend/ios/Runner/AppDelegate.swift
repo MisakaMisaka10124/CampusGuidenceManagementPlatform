@@ -170,8 +170,10 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
            let url = URL(string: urlStr),
            Self.isAllowedLoopback(url) {
           self.webView.load(URLRequest(url: url))
+          result(nil)
+        } else {
+          result(FlutterError(code: "rejected", message: "only the loopback scene page may be loaded", details: nil))
         }
-        result(nil)
       case "sendConfig":
         if let jsonStr = call.arguments as? String,
            Self.isAllowedLoopback(self.webView.url) {
@@ -179,8 +181,10 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
             .flatMap { String(data: $0, encoding: .utf8) } ?? "[\"{}\"]"
           let js = "if(window.receiveCampusConfig){window.receiveCampusConfig((\(encoded))[0]);}"
           self.webView.evaluateJavaScript(js, completionHandler: nil)
+          result(nil)
+        } else {
+          result(FlutterError(code: "rejected", message: "current page is not the loopback scene", details: nil))
         }
-        result(nil)
       default:
         result(FlutterMethodNotImplemented)
       }

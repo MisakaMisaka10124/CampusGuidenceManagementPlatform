@@ -1,7 +1,7 @@
 #include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"
 #include "Generated.xcconfig"
-#include? "LocalSigning.xcconfig"
 
-// Unified iOS deployment target & environment-overridable Bundle ID (F-46)
-IPHONEOS_DEPLOYMENT_TARGET = 15.0
-CAMPUS_BUNDLE_ID = cn.campusatlas.campusAtlas
+// Default environment for this configuration; build_ios.sh may override it via ActiveEnv.xcconfig.
+#include "Prod.xcconfig"
+#include? "ActiveEnv.xcconfig"
+#include? "LocalSigning.xcconfig"

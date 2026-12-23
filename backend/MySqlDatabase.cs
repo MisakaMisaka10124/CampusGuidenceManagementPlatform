@@ -11,7 +11,32 @@ sealed class MySqlDatabase : ICampusDatabase {
     public MySqlDatabase(string connectionString) {
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new InvalidOperationException("未配置 MySQL 连接字符串（请通过环境变量 CAMPUS_MYSQL_CONNECTION 注入）");
+        EnsureDatabaseExists(connectionString);
         dataSource = new MySqlDataSourceBuilder(connectionString).Build();
+    }
+
+    /// First start against a fresh MySQL server: create the database named in the connection
+    /// string (utf8mb4) so nobody has to run CREATE DATABASE by hand. Tables follow in EnsureSchema.
+    static void EnsureDatabaseExists(string connectionString) {
+        var csb = new MySqlConnectionStringBuilder(connectionString);
+        var dbName = csb.Database;
+        if (string.IsNullOrWhiteSpace(dbName)) {
+            throw new InvalidOperationException("CAMPUS_MYSQL_CONNECTION 中缺少 Database=库名");
+        }
+        try {
+            using var probe = new MySqlConnection(connectionString);
+            probe.Open();
+            return;
+        } catch (MySqlException ex) when (ex.ErrorCode == MySqlErrorCode.UnknownDatabase) {
+            // fall through and create it
+        }
+        csb.Database = "";
+        using var conn = new MySqlConnection(csb.ConnectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"CREATE DATABASE IF NOT EXISTS `{dbName.Replace("`", "``")}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci";
+        cmd.ExecuteNonQuery();
+        Console.WriteLine($"[数据库] MySQL 库「{dbName}」不存在，已自动创建（utf8mb4）");
     }
 
     public void Dispose() {

@@ -105,8 +105,12 @@ class AndroidSceneWebView(
             when (call.method) {
                 "loadUrl" -> {
                     val url = call.arguments as? String
-                    if (isAllowedLoopbackUrl(url)) webView.loadUrl(url!!)
-                    result.success(null)
+                    if (isAllowedLoopbackUrl(url)) {
+                        webView.loadUrl(url!!)
+                        result.success(null)
+                    } else {
+                        result.error("rejected", "only the loopback scene page may be loaded", null)
+                    }
                 }
                 "sendConfig" -> {
                     val jsonStr = call.arguments as? String
@@ -116,8 +120,10 @@ class AndroidSceneWebView(
                             "if(window.receiveCampusConfig){window.receiveCampusConfig(($wrapped)[0]);}",
                             null
                         )
+                        result.success(null)
+                    } else {
+                        result.error("rejected", "current page is not the loopback scene", null)
                     }
-                    result.success(null)
                 }
                 else -> result.notImplemented()
             }

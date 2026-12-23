@@ -1,4 +1,4 @@
-#include "Release.xcconfig"
-
-// Production environment Bundle ID (F-46)
+// Production environment (F-46)
 CAMPUS_BUNDLE_ID = cn.campusatlas.campusAtlas
+APP_DISPLAY_NAME = 校园图景
+IPHONEOS_DEPLOYMENT_TARGET = 15.0
