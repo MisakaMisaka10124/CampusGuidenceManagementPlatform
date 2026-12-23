@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-const String kSceneAssetVersion = 'v=12';
+const String kSceneAssetVersion = 'v=13';
 
 /// Serves bundled 3D WebGL2 campus assets (`web/scene.html`, `web/scene.js`, `web/scene-assets/*`)
 /// over a local loopback HTTP server (`127.0.0.1:<ephemeral>`) into a hardware-accelerated
@@ -241,48 +242,268 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
 
   Widget _buildDesktopFallback(Color bg, Color fg) {
     final rawBuildings = (widget.config['buildings'] as List?) ?? const [];
+    final buildings = rawBuildings.whereType<Map>().toList();
     final selectedId = (widget.config['selected'] as String?) ?? '';
+    final rawRoute = (widget.config['route'] as List?) ?? const [];
+    final evac = widget.config['evac'] is Map
+        ? Map<String, dynamic>.from(widget.config['evac'] as Map)
+        : null;
+
     return ColoredBox(
       color: bg,
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              alignment: WrapAlignment.center,
-              children: [
-                for (final b in rawBuildings.whereType<Map>())
-                  ActionChip(
-                    avatar: Icon(
-                      Icons.apartment_rounded,
-                      size: 18,
-                      color: b['id'] == selectedId ? bg : fg,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              CustomPaint(
+                painter: _DesktopCampusMapPainter(
+                  buildings: buildings,
+                  selectedId: selectedId,
+                  route: rawRoute,
+                  evac: evac,
+                  fg: fg,
+                  bg: bg,
+                ),
+              ),
+              // Clickable building node pins mapped to normalized campus bounds
+              if (buildings.isNotEmpty)
+                ..._buildDesktopMapPins(
+                  buildings: buildings,
+                  selectedId: selectedId,
+                  size: Size(constraints.maxWidth, constraints.maxHeight),
+                  bg: bg,
+                  fg: fg,
+                ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 14,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
                     ),
-                    backgroundColor: b['id'] == selectedId
-                        ? fg
-                        : fg.withValues(alpha: 0.08),
-                    label: Text(
-                      '${b['name'] ?? b['id']}',
+                    decoration: BoxDecoration(
+                      color: fg.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: fg.withValues(alpha: 0.14)),
+                    ),
+                    child: Text(
+                      '桌面二维平面沙盘模式（完整 WebGL 2 三维校园支持 Web / iOS / Android；macOS 原生 WebView 需本地执行 flutter create --platforms=macos .）',
                       style: TextStyle(
-                        color: b['id'] == selectedId ? bg : fg,
-                        fontWeight: FontWeight.w600,
+                        fontSize: 12,
+                        color: fg.withValues(alpha: 0.72),
                       ),
                     ),
-                    onPressed: () {
-                      final id = b['id']?.toString();
-                      if (id != null && id.isNotEmpty) {
-                        widget.onEvent({'kind': 'select', 'id': id});
-                      }
-                    },
                   ),
-              ],
-            ),
-          ),
-        ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
+
+  List<Widget> _buildDesktopMapPins({
+    required List<Map> buildings,
+    required String selectedId,
+    required Size size,
+    required Color bg,
+    required Color fg,
+  }) {
+    final bounds = _DesktopCampusMapPainter.computeBounds(buildings);
+    final widgets = <Widget>[];
+    for (final b in buildings) {
+      final id = b['id']?.toString() ?? '';
+      if (id.isEmpty) continue;
+      final bx = ((b['x'] as num?) ?? 0).toDouble();
+      final bz = ((b['z'] as num?) ?? 0).toDouble();
+      final pt = _DesktopCampusMapPainter.project(bx, bz, bounds, size);
+      final isSel = id == selectedId;
+      widgets.add(
+        Positioned(
+          left: (pt.dx - 44).clamp(8.0, math.max(8.0, size.width - 96)),
+          top: (pt.dy - 16).clamp(8.0, math.max(8.0, size.height - 56)),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => widget.onEvent({'kind': 'select', 'id': id}),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: isSel ? fg : bg.withValues(alpha: 0.86),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: isSel ? fg : fg.withValues(alpha: 0.28),
+                ),
+              ),
+              child: Text(
+                '${b['name'] ?? id}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: isSel ? bg : fg,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return widgets;
+  }
+}
+
+class _DesktopCampusMapPainter extends CustomPainter {
+  final List<Map> buildings;
+  final String selectedId;
+  final List route;
+  final Map<String, dynamic>? evac;
+  final Color fg;
+  final Color bg;
+
+  const _DesktopCampusMapPainter({
+    required this.buildings,
+    required this.selectedId,
+    required this.route,
+    required this.evac,
+    required this.fg,
+    required this.bg,
+  });
+
+  static (double, double, double, double) computeBounds(List<Map> buildings) {
+    if (buildings.isEmpty) return (-360, 360, -360, 520);
+    double minX = double.infinity, maxX = -double.infinity;
+    double minZ = double.infinity, maxZ = -double.infinity;
+    for (final b in buildings) {
+      final x = ((b['x'] as num?) ?? 0).toDouble();
+      final z = ((b['z'] as num?) ?? 0).toDouble();
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    final padX = math.max(80.0, (maxX - minX) * 0.18);
+    final padZ = math.max(80.0, (maxZ - minZ) * 0.18);
+    return (minX - padX, maxX + padX, minZ - padZ, maxZ + padZ);
+  }
+
+  static Offset project(
+    double x,
+    double z,
+    (double, double, double, double) b,
+    Size size,
+  ) {
+    final (minX, maxX, minZ, maxZ) = b;
+    final usableW = math.max(1.0, size.width - 140);
+    final usableH = math.max(1.0, size.height - 140);
+    final nx = ((x - minX) / math.max(1.0, maxX - minX)).clamp(0.0, 1.0);
+    final nz = ((z - minZ) / math.max(1.0, maxZ - minZ)).clamp(0.0, 1.0);
+    return Offset(70 + nx * usableW, 60 + nz * usableH);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final gridPaint = Paint()
+      ..color = fg.withValues(alpha: 0.06)
+      ..strokeWidth = 1;
+    const step = 48.0;
+    for (double x = 0; x < size.width; x += step) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
+    }
+    for (double y = 0; y < size.height; y += step) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+    }
+
+    final bounds = computeBounds(buildings);
+    final nodePaint = Paint()..color = fg.withValues(alpha: 0.22);
+    for (final b in buildings) {
+      final pt = project(
+        ((b['x'] as num?) ?? 0).toDouble(),
+        ((b['z'] as num?) ?? 0).toDouble(),
+        bounds,
+        size,
+      );
+      canvas.drawCircle(pt, b['id'] == selectedId ? 10 : 6, nodePaint);
+    }
+
+    void drawPolyline(List pts, Paint paint) {
+      if (pts.length < 2) return;
+      final path = Path();
+      bool started = false;
+      for (final raw in pts) {
+        if (raw is! List || raw.length < 2) continue;
+        final x = (raw[0] as num).toDouble();
+        final z = (raw.length >= 3 ? raw[2] as num : raw[1] as num).toDouble();
+        final p = project(x, z, bounds, size);
+        if (!started) {
+          path.moveTo(p.dx, p.dy);
+          started = true;
+        } else {
+          path.lineTo(p.dx, p.dy);
+        }
+      }
+      if (started) canvas.drawPath(path, paint);
+    }
+
+    if (route.length >= 2) {
+      drawPolyline(
+        route,
+        Paint()
+          ..color = fg.withValues(alpha: 0.85)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+
+    if (evac != null && evac!['active'] == true) {
+      final inc = evac!['incident'];
+      if (inc is List && inc.length >= 2) {
+        final c = project(
+          (inc[0] as num).toDouble(),
+          (inc[1] as num).toDouble(),
+          bounds,
+          size,
+        );
+        canvas.drawCircle(
+          c,
+          36,
+          Paint()
+            ..color = const Color(0xFFD97706).withValues(alpha: 0.22)
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawCircle(
+          c,
+          36,
+          Paint()
+            ..color = const Color(0xFFD97706)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2,
+        );
+      }
+      final routes = evac!['routes'];
+      if (routes is List) {
+        final ep = Paint()
+          ..color = const Color(0xFFD97706)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.6
+          ..strokeCap = StrokeCap.round;
+        for (final r in routes) {
+          if (r is List) drawPolyline(r, ep);
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DesktopCampusMapPainter oldDelegate) =>
+      oldDelegate.selectedId != selectedId ||
+      oldDelegate.buildings.length != buildings.length ||
+      oldDelegate.route.length != route.length ||
+      oldDelegate.evac != evac ||
+      oldDelegate.fg != fg;
 }

@@ -143,20 +143,79 @@ sealed class SqliteDatabase : ICampusDatabase {
                     Owner TEXT NOT NULL REFERENCES Users(Name),
                     Created TEXT NOT NULL,
                     Status TEXT NOT NULL,
-                    ExpectedEnd TEXT NOT NULL DEFAULT ''
+                    ExpectedEnd TEXT NOT NULL DEFAULT '',
+                    Category TEXT NOT NULL DEFAULT '其他',
+                    Urgency TEXT NOT NULL DEFAULT '一般',
+                    PhotoData TEXT NOT NULL DEFAULT '',
+                    Rating INTEGER NOT NULL DEFAULT 0,
+                    Feedback TEXT NOT NULL DEFAULT ''
                 )
                 """);
             if (!HasColumn("Repairs", "ExpectedEnd")) {
                 Execute("ALTER TABLE Repairs ADD COLUMN ExpectedEnd TEXT NOT NULL DEFAULT ''");
             }
+            if (!HasColumn("Repairs", "Category")) {
+                Execute("ALTER TABLE Repairs ADD COLUMN Category TEXT NOT NULL DEFAULT '其他'");
+            }
+            if (!HasColumn("Repairs", "Urgency")) {
+                Execute("ALTER TABLE Repairs ADD COLUMN Urgency TEXT NOT NULL DEFAULT '一般'");
+            }
+            if (!HasColumn("Repairs", "PhotoData")) {
+                Execute("ALTER TABLE Repairs ADD COLUMN PhotoData TEXT NOT NULL DEFAULT ''");
+            }
+            if (!HasColumn("Repairs", "Rating")) {
+                Execute("ALTER TABLE Repairs ADD COLUMN Rating INTEGER NOT NULL DEFAULT 0");
+            }
+            if (!HasColumn("Repairs", "Feedback")) {
+                Execute("ALTER TABLE Repairs ADD COLUMN Feedback TEXT NOT NULL DEFAULT ''");
+            }
 
-            Execute("CREATE TABLE IF NOT EXISTS Announcements (Id TEXT PRIMARY KEY, Title TEXT NOT NULL, Body TEXT NOT NULL, Author TEXT NOT NULL, Created TEXT NOT NULL, Pinned INTEGER NOT NULL DEFAULT 0, AuthorId TEXT NOT NULL DEFAULT '')");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS Announcements (
+                    Id TEXT PRIMARY KEY,
+                    Title TEXT NOT NULL,
+                    Body TEXT NOT NULL,
+                    Author TEXT NOT NULL,
+                    Created TEXT NOT NULL,
+                    Pinned INTEGER NOT NULL DEFAULT 0,
+                    AuthorId TEXT NOT NULL DEFAULT '',
+                    TargetScope TEXT NOT NULL DEFAULT 'all',
+                    TargetValue TEXT NOT NULL DEFAULT '',
+                    PublishAt TEXT NOT NULL DEFAULT '',
+                    ExpiresAt TEXT NOT NULL DEFAULT ''
+                )
+                """);
             if (!HasColumn("Announcements", "Pinned")) {
                 Execute("ALTER TABLE Announcements ADD COLUMN Pinned INTEGER NOT NULL DEFAULT 0");
             }
             if (!HasColumn("Announcements", "AuthorId")) {
                 Execute("ALTER TABLE Announcements ADD COLUMN AuthorId TEXT NOT NULL DEFAULT ''");
             }
+            if (!HasColumn("Announcements", "TargetScope")) {
+                Execute("ALTER TABLE Announcements ADD COLUMN TargetScope TEXT NOT NULL DEFAULT 'all'");
+            }
+            if (!HasColumn("Announcements", "TargetValue")) {
+                Execute("ALTER TABLE Announcements ADD COLUMN TargetValue TEXT NOT NULL DEFAULT ''");
+            }
+            if (!HasColumn("Announcements", "PublishAt")) {
+                Execute("ALTER TABLE Announcements ADD COLUMN PublishAt TEXT NOT NULL DEFAULT ''");
+            }
+            if (!HasColumn("Announcements", "ExpiresAt")) {
+                Execute("ALTER TABLE Announcements ADD COLUMN ExpiresAt TEXT NOT NULL DEFAULT ''");
+            }
+            Execute("""
+                CREATE TABLE IF NOT EXISTS EvacuationPlans (
+                    Id TEXT PRIMARY KEY,
+                    Name TEXT NOT NULL,
+                    IncidentType TEXT NOT NULL,
+                    BuildingId TEXT NOT NULL,
+                    AssemblyPoint TEXT NOT NULL,
+                    BlockRadius REAL NOT NULL,
+                    Note TEXT NOT NULL DEFAULT '',
+                    CreatedBy TEXT NOT NULL,
+                    Created TEXT NOT NULL
+                )
+                """);
             Execute("""
                 CREATE TABLE IF NOT EXISTS CalendarEvents (
                     Id TEXT PRIMARY KEY,

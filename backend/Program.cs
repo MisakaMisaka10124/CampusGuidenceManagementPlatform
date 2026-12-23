@@ -118,6 +118,8 @@ builder.Services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = true)
 
 // 2. Daily 00:00:00 (Midnight UTC+8) automatic NTP standard time re-calibration worker
 builder.Services.AddHostedService<MidnightNtpCalibrationWorker>();
+// 3. Periodic background sweep for expired pending bookings, expired waitlists, and post-repair waitlist promotion
+builder.Services.AddHostedService(_ => new WaitlistAndMaintenanceSweepWorker(db));
 
 var app = builder.Build();
 app.Lifetime.ApplicationStopped.Register(db.Dispose);
@@ -480,6 +482,37 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
     var todayExam = s.ExamOn(today);
     var todayEvents = s.EventsOn(today).Select(e => new { e.Id, e.Title, e.StartDate, e.EndDate, e.Kind }).ToArray();
 
+    var userGrade = isSigned && !string.IsNullOrEmpty(u!.ClassId)
+        ? (s.Classes.FirstOrDefault(cl => string.Equals(cl.Id, u.ClassId, StringComparison.OrdinalIgnoreCase))?.Grade ?? "")
+        : "";
+    var announcementsView = s.Announcements
+        .Select(a => {
+            var schedStatus = State.AnnouncementScheduleStatus(a, now);
+            return new {
+                a.Id,
+                a.Title,
+                a.Body,
+                a.Author,
+                a.Created,
+                a.Pinned,
+                a.AuthorId,
+                a.TargetScope,
+                a.TargetValue,
+                a.PublishAt,
+                a.ExpiresAt,
+                scheduleStatus = schedStatus
+            };
+        })
+        .Where(a => {
+            if (isAdmin) return true;
+            if (isSigned && !string.IsNullOrEmpty(a.AuthorId) && string.Equals(a.AuthorId, u!.Name, StringComparison.OrdinalIgnoreCase)) return true;
+            if (a.scheduleStatus != "已发布") return false;
+            return State.AnnouncementMatchesUser(a.TargetScope, a.TargetValue, isSigned ? u : null, userGrade);
+        })
+        .OrderByDescending(a => a.Pinned)
+        .ThenByDescending(a => a.Created)
+        .ToArray();
+
     return new {
         version = s.Version,
         updatedAt = s.UpdatedAt,
@@ -526,10 +559,7 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
         s.Rooms,
         courses,
         classes = s.Classes,
-        announcements = s.Announcements
-            .OrderByDescending(a => a.Pinned)
-            .ThenByDescending(a => a.Created)
-            .ToArray(),
+        announcements = announcementsView,
         bookings = bookingsView,
         busy = activeBusy,
         waitlists = waitlistsView,
@@ -541,9 +571,100 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
         maintenance = s.Repairs
             .Where(r => r.Status == "处理中" && s.IsRepairCurrentlyOrFutureActive(r, now))
             .Select(r => new { r.Room, r.Building, r.ExpectedEnd })
-            .ToArray()
+            .ToArray(),
+        evacuationPlans = (isAdmin || isTeacher)
+            ? s.EvacuationPlans.OrderByDescending(p => p.Created).ToArray()
+            : []
     };
 }));
+
+// C5: Cached real-time weather proxy with graceful offline fallback
+app.MapGet("/api/weather", async (CancellationToken ct) => {
+    var snapshot = await CampusWeatherService.GetWeatherAsync(ct);
+    return Results.Ok(snapshot);
+});
+
+// A3: Standard RFC 5545 .ics calendar export (expanded by semester week, odd/even parity, skipping statutory holidays)
+app.MapGet("/api/timetable/ics", (HttpContext c) => db.Read(s => {
+    var u = s.FindUser(c.User.Identity?.Name);
+    if (u == null || u.Role == "disabled") return Results.Unauthorized();
+    var reqClass = (c.Request.Query["classId"].ToString() ?? "").Trim();
+    var reqTeacher = (c.Request.Query["teacherId"].ToString() ?? "").Trim();
+    var reqRoom = (c.Request.Query["roomId"].ToString() ?? "").Trim();
+
+    IEnumerable<Course> query = s.Courses;
+    string calLabel = s.SemesterName;
+    if (!string.IsNullOrEmpty(reqRoom)) {
+        query = query.Where(x => string.Equals(x.Room, reqRoom, StringComparison.OrdinalIgnoreCase));
+        calLabel = $"{s.RoomLabel(reqRoom)} 课表";
+    } else if (u.Role == "admin") {
+        if (!string.IsNullOrEmpty(reqClass)) {
+            query = query.Where(x => string.Equals(x.ClassId, reqClass, StringComparison.OrdinalIgnoreCase));
+            calLabel = $"{s.ClassLabel(reqClass)} 课表";
+        } else if (!string.IsNullOrEmpty(reqTeacher)) {
+            query = query.Where(x => string.Equals(x.TeacherId, reqTeacher, StringComparison.OrdinalIgnoreCase));
+            calLabel = $"{reqTeacher} 授课课表";
+        }
+    } else if (u.Role == "teacher") {
+        if (!string.IsNullOrEmpty(reqClass)) {
+            query = query.Where(x => string.Equals(x.ClassId, reqClass, StringComparison.OrdinalIgnoreCase));
+            calLabel = $"{s.ClassLabel(reqClass)} 课表";
+        } else {
+            query = query.Where(x => string.Equals(x.TeacherId, u.Name, StringComparison.OrdinalIgnoreCase));
+            calLabel = $"{(string.IsNullOrWhiteSpace(u.RealName) ? u.Name : u.RealName)} 授课课表";
+        }
+    } else {
+        query = query.Where(x => string.Equals(x.ClassId, u.ClassId, StringComparison.OrdinalIgnoreCase));
+        calLabel = $"{s.ClassLabel(u.ClassId)} 课表";
+    }
+
+    static string EscIcs(string v) => (v ?? "")
+        .Replace("\\", "\\\\")
+        .Replace(";", "\\;")
+        .Replace(",", "\\,")
+        .Replace("\r\n", "\\n")
+        .Replace("\n", "\\n");
+
+    var sb = new StringBuilder();
+    sb.Append("BEGIN:VCALENDAR\r\n");
+    sb.Append("VERSION:2.0\r\n");
+    sb.Append("PRODID:-//CampusAtlas//Campus Digital Twin//ZH\r\n");
+    sb.Append("CALSCALE:GREGORIAN\r\n");
+    sb.Append("METHOD:PUBLISH\r\n");
+    sb.Append($"X-WR-CALNAME:{EscIcs(calLabel)}\r\n");
+    sb.Append("X-WR-TIMEZONE:Asia/Shanghai\r\n");
+
+    var stampUtc = CampusClock.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+    var teacherNames = s.Users
+        .Where(x => x.Role == "teacher")
+        .ToDictionary(x => x.Name, x => string.IsNullOrWhiteSpace(x.RealName) ? x.Name : x.RealName, StringComparer.OrdinalIgnoreCase);
+
+    foreach (var crs in query.OrderBy(x => x.Day).ThenBy(x => x.Start)) {
+        var tDisplay = !string.IsNullOrEmpty(crs.TeacherId) && teacherNames.TryGetValue(crs.TeacherId, out var tn) ? tn : crs.Teacher;
+        var loc = s.RoomLabel(crs.Room);
+        var cls = s.ClassLabel(crs.ClassId);
+        int endW = Math.Min(crs.EndWeek, s.TotalWeeks);
+        for (int w = Math.Max(1, crs.StartWeek); w <= endW; w++) {
+            if (!State.CourseMatchesWeek(crs.StartWeek, crs.EndWeek, crs.WeekType, w)) continue;
+            var date = s.SemesterStartMonday.AddDays((w - 1) * 7 + (crs.Day - 1));
+            if (s.HolidayOn(date) != null) continue;
+            var dtStart = $"{date:yyyyMMdd}T{crs.Start / 60:D2}{crs.Start % 60:D2}00";
+            var dtEnd = $"{date:yyyyMMdd}T{crs.End / 60:D2}{crs.End % 60:D2}00";
+            sb.Append("BEGIN:VEVENT\r\n");
+            sb.Append($"UID:campus-{crs.Id}-w{w}@campusatlas\r\n");
+            sb.Append($"DTSTAMP:{stampUtc}\r\n");
+            sb.Append($"DTSTART;TZID=Asia/Shanghai:{dtStart}\r\n");
+            sb.Append($"DTEND;TZID=Asia/Shanghai:{dtEnd}\r\n");
+            sb.Append($"SUMMARY:{EscIcs(crs.Name)}\r\n");
+            sb.Append($"LOCATION:{EscIcs(loc)}\r\n");
+            sb.Append($"DESCRIPTION:{EscIcs($"第{w}周 · 任课教师：{tDisplay} · 班级：{cls} · 学期：{s.SemesterName}")}\r\n");
+            sb.Append("END:VEVENT\r\n");
+        }
+    }
+    sb.Append("END:VCALENDAR\r\n");
+    var bytes = Encoding.UTF8.GetBytes(sb.ToString());
+    return Results.File(bytes, "text/calendar; charset=utf-8", "campus-timetable.ics");
+})).RequireAuthorization();
 
 // Supports single booking AND periodic weekly booking (`repeatWeeks`: 1..8) with unified quota, SeriesId, date/length guards, and per-week report (F-14, F-15)
 app.MapPost("/api/book", (BookingInput f, HttpContext c) => {
@@ -744,25 +865,124 @@ app.MapPost("/api/waitlist/cancel", (IdInput f, HttpContext c) => db.Change(s =>
     s.Waitlists[i] = s.Waitlists[i] with { Status = "已取消" };
 })).RequireAuthorization();
 
-app.MapPost("/api/repair", (RepairInput f, HttpContext c) => db.Change(s => {
+// B7: Enhanced repair submission with category, urgency, optional compressed photo, and duplicate open-ticket warning
+app.MapPost("/api/repair", (RepairInput f, HttpContext c) => {
     Store.Text(f.Note, max: 300, label: "故障描述");
     var room = (f.Room ?? "").Trim();
-    Store.Check(
-        s.Buildings.Any(b => b.Id == f.Building)
-        && (room == "" || s.Rooms.Any(r => r.Id == room && r.Building == f.Building)),
-        "报修位置无效");
+    var category = string.IsNullOrWhiteSpace(f.Category) ? "其他" : f.Category.Trim();
+    Store.Check(category.Length <= 32, "故障分类不能超过 32 字");
+    var urgency = string.IsNullOrWhiteSpace(f.Urgency) ? "一般" : f.Urgency.Trim();
+    Store.Check(urgency is "一般" or "加急" or "紧急", "紧急程度须为 一般、加急 或 紧急");
+    var photo = (f.PhotoData ?? "").Trim();
+    if (photo.Length > 0) {
+        bool validPrefix = photo.StartsWith("data:image/jpeg;base64,", StringComparison.OrdinalIgnoreCase)
+            || photo.StartsWith("data:image/png;base64,", StringComparison.OrdinalIgnoreCase)
+            || photo.StartsWith("data:image/webp;base64,", StringComparison.OrdinalIgnoreCase);
+        Store.Check(validPrefix && photo.Length <= 320_000, "报修照片须为 JPG/PNG/WebP 格式且压缩后不超过 240KB");
+    }
+
+    int dupCount = 0;
+    string dupNote = "";
+    bool blockedByDup = false;
+    long nextVer = 0;
+    string nextUpdatedAt = "";
     var owner = c.User.Identity!.Name!;
-    var repairId = Guid.NewGuid();
-    s.Repairs.Add(new(repairId, f.Building, room, f.Note.Trim(), owner, CampusClock.Now, "待处理", ""));
-    var loc = room == "" ? s.BuildingLabel(f.Building) : s.RoomLabel(room);
-    s.TryNotifyRole("admin", "repair", "新设施报修工单", $"{owner} 提交报修（{loc}）：{f.Note.Trim()}", "repairs", repairId.ToString(), excludeUser: owner);
+
+    db.Change(s => {
+        Store.Check(
+            s.Buildings.Any(b => b.Id == f.Building)
+            && (room == "" || s.Rooms.Any(r => r.Id == room && r.Building == f.Building)),
+            "报修位置无效");
+        var openDups = s.Repairs
+            .Where(r => r.Building == f.Building && r.Room == room && r.Status != "已完成")
+            .ToList();
+        if (openDups.Count > 0 && f.AllowDuplicate != true) {
+            blockedByDup = true;
+            dupCount = openDups.Count;
+            dupNote = openDups[0].Note;
+            return;
+        }
+        var repairId = Guid.NewGuid();
+        s.Repairs.Add(new(repairId, f.Building, room, f.Note.Trim(), owner, CampusClock.Now, "待处理", "", category, urgency, photo, 0, ""));
+        var loc = room == "" ? s.BuildingLabel(f.Building) : s.RoomLabel(room);
+        var urgPrefix = urgency == "一般" ? "" : $"【{urgency}】";
+        s.TryNotifyRole("admin", "repair", $"{urgPrefix}新设施报修工单（{category}）", $"{owner} 提交报修（{loc}）：{f.Note.Trim()}", "repairs", repairId.ToString(), excludeUser: owner);
+        s.TouchVersion();
+        nextVer = s.Version;
+        nextUpdatedAt = s.UpdatedAt;
+    }, bumpVersion: false);
+
+    if (blockedByDup) {
+        return Results.Json(new {
+            error = $"该位置当前已有 {dupCount} 条未完成的报修工单（如：{dupNote}），确认重复提交请点击「仍然提交」。",
+            duplicate = true,
+            duplicateCount = dupCount,
+            existingNote = dupNote
+        }, statusCode: 409);
+    }
+    return Results.Ok(new { version = nextVer, updatedAt = nextUpdatedAt });
+}).RequireAuthorization();
+
+// B7: Owner/admin satisfaction rating & feedback on completed repair tickets
+app.MapPost("/api/repair/rate", (RepairRateInput f, HttpContext c) => db.Change(s => {
+    var i = s.Repairs.FindIndex(r => r.Id == f.Id);
+    Store.Check(i >= 0, "报修工单不存在");
+    var cur = s.Repairs[i];
+    var caller = c.User.Identity?.Name ?? "";
+    Store.Check(
+        c.User.IsInRole("admin") || string.Equals(cur.Owner, caller, StringComparison.OrdinalIgnoreCase),
+        "仅报修提交人本人或管理员可评价该工单");
+    Store.Check(cur.Status == "已完成", "仅已完成的报修工单可提交评价");
+    Store.Check(f.Rating is >= 1 and <= 5, "评分须在 1 至 5 星之间");
+    var fb = (f.Feedback ?? "").Trim();
+    Store.Check(fb.Length <= 500, "评价说明不能超过 500 字");
+    s.Repairs[i] = cur with { Rating = f.Rating, Feedback = fb };
+    var loc = string.IsNullOrEmpty(cur.Room) ? s.BuildingLabel(cur.Building) : s.RoomLabel(cur.Room);
+    s.TryNotifyRole("admin", "repair", $"报修工单收到 {f.Rating} 星评价", $"{caller} 对「{loc} · {cur.Note}」给出了 {f.Rating} 星评价{(fb.Length > 0 ? $"：{fb}" : "")}。", "repairs", cur.Id.ToString(), excludeUser: caller);
 })).RequireAuthorization();
 
 const int MaxPinnedAnnouncements = 5;
 
+static (string Scope, string Value, string PubAt, string ExpAt) ValidateAnnouncementTargeting(
+    State s, string? rawScope, string? rawValue, string? rawPub, string? rawExp) {
+    var scope = string.IsNullOrWhiteSpace(rawScope) ? "all" : rawScope.Trim().ToLowerInvariant();
+    Store.Check(scope is "all" or "grade" or "class", "投放范围须为 all（全校）、grade（指定年级）或 class（指定班级）");
+    var val = (rawValue ?? "").Trim();
+    if (scope == "all") {
+        val = "";
+    } else if (scope == "grade") {
+        Store.Check(val.Length is >= 2 and <= 32, "定向年级不能为空（例如 2023 或 2024）");
+    } else if (scope == "class") {
+        var resolved = s.ResolveClass(val);
+        Store.Check(resolved != null, $"定向班级不存在：{val}");
+        val = resolved!.Id;
+    }
+
+    string pubStr = "";
+    DateTimeOffset pubDt = default;
+    if (!string.IsNullOrWhiteSpace(rawPub)) {
+        Store.Check(CampusClock.TryParseExpectedEnd(rawPub, out pubDt), "定时发布时间格式无效，请使用 yyyy-MM-dd HH:mm");
+        pubStr = pubDt.ToString("O", CultureInfo.InvariantCulture);
+    }
+
+    string expStr = "";
+    DateTimeOffset expDt = default;
+    if (!string.IsNullOrWhiteSpace(rawExp)) {
+        Store.Check(CampusClock.TryParseExpectedEnd(rawExp, out expDt), "自动下架时间格式无效，请使用 yyyy-MM-dd HH:mm");
+        expStr = expDt.ToString("O", CultureInfo.InvariantCulture);
+    }
+
+    if (pubStr.Length > 0 && expStr.Length > 0) {
+        Store.Check(expDt > pubDt, "自动下架时间必须晚于定时发布时间");
+    }
+    return (scope, val, pubStr, expStr);
+}
+
 app.MapPost("/api/announce", (AnnounceInput f, HttpContext c) => db.Change(s => {
+    var now = CampusClock.Now;
     Store.Text(f.Title, max: 300, label: "公告标题");
     Store.Text(f.Body, max: 2000, label: "公告正文");
+    var (scope, targetVal, pubStr, expStr) = ValidateAnnouncementTargeting(s, f.TargetScope, f.TargetValue, f.PublishAt, f.ExpiresAt);
     var authorId = c.User.Identity!.Name!;
     var authorUser = s.FindUser(authorId);
     var authorDisplay = authorUser != null && !string.IsNullOrWhiteSpace(authorUser.RealName) ? authorUser.RealName : authorId;
@@ -771,9 +991,20 @@ app.MapPost("/api/announce", (AnnounceInput f, HttpContext c) => db.Change(s => 
     if (pinned == 1) {
         Store.Check(s.Announcements.Count(a => a.Pinned == 1) < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
     }
-    s.Announcements.Add(new(annId, f.Title.Trim(), f.Body.Trim(), authorDisplay, CampusClock.Now, pinned, authorId));
-    var prefix = pinned == 1 ? "【重要置顶】" : "校园公告：";
-    s.TryNotifyAllUsers("announce", $"{prefix}{f.Title.Trim()}", f.Body.Trim().Length > 120 ? f.Body.Trim()[..120] + "…" : f.Body.Trim(), "announcements", annId.ToString(), excludeUser: authorId);
+    var ann = new Announcement(annId, f.Title.Trim(), f.Body.Trim(), authorDisplay, now, pinned, authorId, scope, targetVal, pubStr, expStr);
+    s.Announcements.Add(ann);
+
+    if (State.AnnouncementScheduleStatus(ann, now) == "已发布") {
+        var prefix = pinned == 1 ? "【重要置顶】" : "校园公告：";
+        var summary = f.Body.Trim().Length > 120 ? f.Body.Trim()[..120] + "…" : f.Body.Trim();
+        if (scope == "class") {
+            s.TryNotifyClass(targetVal, "announce", $"{prefix}{f.Title.Trim()}", summary, "announcements", annId.ToString());
+        } else if (scope == "grade") {
+            s.TryNotifyGrade(targetVal, "announce", $"{prefix}{f.Title.Trim()}", summary, "announcements", annId.ToString(), excludeUser: authorId);
+        } else {
+            s.TryNotifyAllUsers("announce", $"{prefix}{f.Title.Trim()}", summary, "announcements", annId.ToString(), excludeUser: authorId);
+        }
+    }
 })).RequireAuthorization(p => p.RequireRole("admin", "teacher"));
 
 app.MapPost("/api/announce/update", (AnnounceUpdateInput f, HttpContext c) => db.Change(s => {
@@ -793,7 +1024,21 @@ app.MapPost("/api/announce/update", (AnnounceUpdateInput f, HttpContext c) => db
     if (nextPinned == 1 && cur.Pinned != 1) {
         Store.Check(s.Announcements.Count(a => a.Id != cur.Id && a.Pinned == 1) < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
     }
-    s.Announcements[i] = cur with { Title = nextTitle, Body = nextBody, Pinned = nextPinned };
+    var (scope, targetVal, pubStr, expStr) = ValidateAnnouncementTargeting(
+        s,
+        f.TargetScope ?? cur.TargetScope,
+        f.TargetValue ?? cur.TargetValue,
+        f.PublishAt ?? cur.PublishAt,
+        f.ExpiresAt ?? cur.ExpiresAt);
+    s.Announcements[i] = cur with {
+        Title = nextTitle,
+        Body = nextBody,
+        Pinned = nextPinned,
+        TargetScope = scope,
+        TargetValue = targetVal,
+        PublishAt = pubStr,
+        ExpiresAt = expStr
+    };
 })).RequireAuthorization(p => p.RequireRole("admin", "teacher"));
 
 app.MapPost("/api/announce/delete", (IdInput f, HttpContext c) => db.Change(s => {
@@ -806,6 +1051,42 @@ app.MapPost("/api/announce/delete", (IdInput f, HttpContext c) => db.Change(s =>
         || (!string.IsNullOrEmpty(cur.AuthorId) && string.Equals(cur.AuthorId, caller, StringComparison.OrdinalIgnoreCase)),
         "仅管理员或发布人本人可删除该公告");
     s.Announcements.RemoveAt(i);
+})).RequireAuthorization(p => p.RequireRole("admin", "teacher"));
+
+// C6: Emergency evacuation drill plan persistence (admin & teacher)
+app.MapPost("/api/evacuation/plan", (EvacuationPlanInput f, HttpContext c) => db.Change(s => {
+    Store.Text(f.Name, max: 100, label: "演练预案名称");
+    var incidentType = string.IsNullOrWhiteSpace(f.IncidentType) ? "火情演练" : f.IncidentType.Trim();
+    Store.Check(incidentType is "火情演练" or "道路封控" or "地震应急" or "综合演练", "演练类型无效");
+    var bId = (f.BuildingId ?? "").Trim();
+    Store.Check(s.Buildings.Any(b => b.Id == bId), "事发建筑不存在");
+    var assembly = (f.AssemblyPoint ?? "").Trim();
+    Store.Text(assembly, max: 64, label: "应急集结点");
+    var radius = Math.Clamp(f.BlockRadius <= 0 ? 60.0 : f.BlockRadius, 15.0, 220.0);
+    var note = (f.Note ?? "").Trim();
+    Store.Check(note.Length <= 400, "预案备注不能超过 400 字");
+    var caller = c.User.Identity!.Name!;
+    if (f.Id.HasValue && f.Id.Value != Guid.Empty) {
+        var idx = s.EvacuationPlans.FindIndex(p => p.Id == f.Id.Value);
+        Store.Check(idx >= 0, "应急演练预案不存在");
+        var cur = s.EvacuationPlans[idx];
+        s.EvacuationPlans[idx] = cur with {
+            Name = f.Name.Trim(),
+            IncidentType = incidentType,
+            BuildingId = bId,
+            AssemblyPoint = assembly,
+            BlockRadius = radius,
+            Note = note
+        };
+    } else {
+        s.EvacuationPlans.Add(new(Guid.NewGuid(), f.Name.Trim(), incidentType, bId, assembly, radius, note, caller, CampusClock.Now));
+    }
+})).RequireAuthorization(p => p.RequireRole("admin", "teacher"));
+
+app.MapPost("/api/evacuation/delete", (IdInput f, HttpContext c) => db.Change(s => {
+    var idx = s.EvacuationPlans.FindIndex(p => p.Id == f.Id);
+    Store.Check(idx >= 0, "应急演练预案不存在");
+    s.EvacuationPlans.RemoveAt(idx);
 })).RequireAuthorization(p => p.RequireRole("admin", "teacher"));
 
 app.MapPost("/api/notification/read", (NotificationReadInput f, HttpContext c) => db.Change(s => {
@@ -906,7 +1187,7 @@ management.MapPost("/calendar", (CalendarEventInput f) => {
             s.CalendarEvents.Add(new(Guid.NewGuid(), f.Title.Trim(), f.StartDate, f.EndDate, kind));
         }
         s.SetMeta("seed.calendarInitialized", "1");
-        warnings = s.AuditCalendarAndSemesterImpact(now);
+        warnings = s.AuditCalendarAndSemesterImpact(now, notifyOwners: true);
         promoted = s.SweepAndPromoteAllWaitlists(now);
         if (warnings.Count > 0) {
             s.TryNotifyRole("admin", "system", $"校历事件变更复检发现 {warnings.Count} 项受影响记录", string.Join("；", warnings.Take(5)), "bookings");
@@ -1290,16 +1571,44 @@ management.MapPost("/repair", (RepairDecision d) => db.Change(s => {
     }
 }));
 
-management.MapPost("/building", (Building b) => db.Change(s => {
+management.MapPost("/building", (BuildingInput b) => db.Change(s => {
+    var bid = (b.Id ?? "").Trim().ToLowerInvariant();
+    Store.Check(bid.Length is >= 2 and <= 32 && bid.All(ch => ch is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or '-'),
+        "建筑编号须为 2 至 32 位小写字母、数字、连字符或下划线");
     Store.Text(b.Name, max: 128, label: "建筑名称");
     Store.Text(b.Kind, max: 64, label: "用途分类");
-    Store.Check(
-        b.Floors is >= 1 and <= 99
-        && s.Buildings.Any(x => x.Id == b.Id)
-        && !s.Rooms.Any(r => r.Building == b.Id && r.Floor > b.Floors),
-        "请检查建筑信息与楼层范围（不可低于已有教室最高楼层）");
-    var i = s.Buildings.FindIndex(x => x.Id == b.Id);
-    s.Buildings[i] = s.Buildings[i] with { Name = b.Name.Trim(), Kind = b.Kind.Trim(), Floors = b.Floors };
+    Store.Check(b.Floors is >= 1 and <= 99, "楼层数须在 1 至 99 层之间");
+    var i = s.Buildings.FindIndex(x => string.Equals(x.Id, bid, StringComparison.OrdinalIgnoreCase));
+    if (b.IsNew == true) {
+        if (i >= 0) throw new ConflictDataException($"建筑编号「{bid}」已存在");
+        double x = b.X ?? 0;
+        double z = b.Z ?? 0;
+        Store.Check(x is >= -600 and <= 600 && z is >= -600 and <= 600, "建筑场景坐标 X/Z 须在 -600 至 600 之间");
+        s.Buildings.Add(new(bid, b.Name.Trim(), b.Kind.Trim(), b.Floors, x, z));
+    } else {
+        Store.Check(i >= 0, "建筑不存在");
+        Store.Check(!s.Rooms.Any(r => r.Building == s.Buildings[i].Id && r.Floor > b.Floors),
+            "楼层数不可低于已有教室的最高楼层");
+        var cur = s.Buildings[i];
+        double nx = b.X ?? cur.X;
+        double nz = b.Z ?? cur.Z;
+        Store.Check(nx is >= -600 and <= 600 && nz is >= -600 and <= 600, "建筑场景坐标 X/Z 须在 -600 至 600 之间");
+        s.Buildings[i] = cur with { Name = b.Name.Trim(), Kind = b.Kind.Trim(), Floors = b.Floors, X = nx, Z = nz };
+    }
+}));
+
+management.MapPost("/building/delete", (KeyInput f) => db.Change(s => {
+    var bid = (f.Id ?? "").Trim();
+    var idx = s.Buildings.FindIndex(b => string.Equals(b.Id, bid, StringComparison.OrdinalIgnoreCase));
+    Store.Check(idx >= 0, "建筑不存在");
+    var actualId = s.Buildings[idx].Id;
+    var rmCnt = s.Rooms.Count(r => r.Building == actualId);
+    Store.Check(rmCnt == 0, $"无法删除建筑：该建筑下仍有 {rmCnt} 间教室，请先删除关联教室");
+    var rpCnt = s.Repairs.Count(r => r.Building == actualId && r.Status != "已完成");
+    Store.Check(rpCnt == 0, $"无法删除建筑：该建筑仍有 {rpCnt} 条未完成报修工单");
+    s.Repairs.RemoveAll(r => r.Building == actualId);
+    s.EvacuationPlans.RemoveAll(p => p.BuildingId == actualId);
+    s.Buildings.RemoveAt(idx);
 }));
 
 management.MapPost("/room", (Room r) => db.Change(s => s.UpsertRoom(r)));
@@ -1519,12 +1828,13 @@ record BatchUsersInput(BatchUserRow[]? Users);
 record BatchUserResult(int Row, string Name, string RealName, string Role, string InitialPassword, bool Ok, string Error);
 record Credentials(string Name, string Password, string? CaptchaId = null, string? CaptchaCode = null);
 record Building(string Id, string Name, string Kind, int Floors, double X, double Z);
+record BuildingInput(string Id, string Name, string Kind, int Floors, double? X = null, double? Z = null, bool? IsNew = false);
 record Room(string Id, string Building, int Floor, string Name, int Capacity, string Kind, string Equipment);
 record SchoolClass(string Id, string Name, string Grade, string Department);
 record ClassInput(string Id, string Name, string Grade, string Department, bool? IsEdit = null);
 record Course(string Id, string Room, int Day, int Start, int End, string Name, string ClassId, string TeacherId, string Teacher, int StartWeek, int EndWeek, int WeekType);
 record CourseInput(string? Id, string Room, int Day, int Start, int End, string Name, string ClassId, string? TeacherId = null, string? Teacher = null, int? StartWeek = null, int? EndWeek = null, int? WeekType = null, string? WeekParity = null);
-record Announcement(Guid Id, string Title, string Body, string Author, DateTimeOffset Created, int Pinned, string AuthorId);
+record Announcement(Guid Id, string Title, string Body, string Author, DateTimeOffset Created, int Pinned, string AuthorId, string TargetScope = "all", string TargetValue = "", string PublishAt = "", string ExpiresAt = "");
 record CalendarEvent(Guid Id, string Title, DateOnly StartDate, DateOnly EndDate, string Kind);
 record CalendarEventInput(Guid? Id, string Title, DateOnly StartDate, DateOnly EndDate, string? Kind = "holiday");
 record SemesterInput(string Name, DateOnly StartDate, int TotalWeeks, int? ExamStartWeek = null);
@@ -1533,15 +1843,18 @@ record ImportItemResult(string Type, int Row, string Key, bool Ok, string Messag
 record BookingInput(string Room, DateOnly Date, int Start, int End, string Purpose, int? RepeatWeeks = null);
 record Booking(Guid Id, string Room, DateOnly Date, int Start, int End, string Purpose, string Owner, string Status, DateTimeOffset Created, string SeriesId);
 record WaitlistEntry(Guid Id, string Room, DateOnly Date, int Start, int End, string Purpose, string Owner, string Status, DateTimeOffset Created);
-record RepairInput(string Building, string? Room, string Note);
-record Repair(Guid Id, string Building, string Room, string Note, string Owner, DateTimeOffset Created, string Status, string ExpectedEnd);
+record RepairInput(string Building, string? Room, string Note, string? Category = "其他", string? Urgency = "一般", string? PhotoData = "", bool? AllowDuplicate = false);
+record Repair(Guid Id, string Building, string Room, string Note, string Owner, DateTimeOffset Created, string Status, string ExpectedEnd, string Category = "其他", string Urgency = "一般", string PhotoData = "", int Rating = 0, string Feedback = "");
+record RepairRateInput(Guid Id, int Rating, string? Feedback = "");
 record Decision(Guid Id, string Status);
 record RepairDecision(Guid Id, string Status, string? ExpectedEnd = null);
 record RegisterInput(string Name, string Password, string? Role, string RealName, string Code, string? ClassId, string? Phone, string? CaptchaId = null, string? CaptchaCode = null);
 record ProfileInput(string? RealName, string? Phone);
 record PasswordChange(string? OldPassword, string? NewPassword);
-record AnnounceInput(string Title, string Body, int? Pinned = 0);
-record AnnounceUpdateInput(Guid Id, string? Title = null, string? Body = null, int? Pinned = null);
+record AnnounceInput(string Title, string Body, int? Pinned = 0, string? TargetScope = "all", string? TargetValue = "", string? PublishAt = "", string? ExpiresAt = "");
+record AnnounceUpdateInput(Guid Id, string? Title = null, string? Body = null, int? Pinned = null, string? TargetScope = null, string? TargetValue = null, string? PublishAt = null, string? ExpiresAt = null);
+record EvacuationPlan(Guid Id, string Name, string IncidentType, string BuildingId, string AssemblyPoint, double BlockRadius, string Note, string CreatedBy, DateTimeOffset Created);
+record EvacuationPlanInput(Guid? Id, string Name, string? IncidentType, string BuildingId, string AssemblyPoint, double BlockRadius, string? Note = "");
 record NotificationItem(Guid Id, string Recipient, string Kind, string Title, string Body, string TargetPage, string TargetId, int IsRead, DateTimeOffset Created);
 record NotificationReadInput(Guid? Id = null, bool? All = null);
 record MetaItem(string Key, string Value);
@@ -1820,6 +2133,110 @@ sealed class MidnightNtpCalibrationWorker : BackgroundService {
     }
 }
 
+/// C5: Cached Open-Meteo weather proxy with graceful offline fallback (15-min TTL, 2.5s timeout).
+static class CampusWeatherService {
+    static readonly SemaphoreSlim gate = new(1, 1);
+    static readonly HttpClient http = new() { Timeout = TimeSpan.FromMilliseconds(2500) };
+    static DateTimeOffset cachedAt = DateTimeOffset.MinValue;
+    static object? cachedPayload;
+
+    public static string CurrentDayPhase(DateTimeOffset now) {
+        int h = now.ToOffset(CampusClock.ZoneOffset).Hour;
+        if (h is >= 5 and <= 7) return "dawn";
+        if (h is >= 8 and <= 16) return "noon";
+        if (h is >= 17 and <= 19) return "dusk";
+        return "night";
+    }
+
+    static (string Condition, string Label) MapWmoCode(int code) => code switch {
+        0 => ("clear", "晴朗"),
+        1 or 2 or 3 => ("clear", "多云"),
+        45 or 48 => ("fog", "轻雾"),
+        51 or 53 or 55 or 56 or 57 or 61 or 63 or 65 or 66 or 67 or 80 or 81 or 82 or 95 or 96 or 99 => ("rain", "降雨"),
+        71 or 73 or 75 or 77 or 85 or 86 => ("snow", "降雪"),
+        _ => ("clear", "晴朗")
+    };
+
+    public static async Task<object> GetWeatherAsync(CancellationToken ct = default) {
+        var now = CampusClock.Now;
+        var phase = CurrentDayPhase(now);
+        if (cachedPayload != null && (now - cachedAt) < TimeSpan.FromMinutes(15)) {
+            return cachedPayload;
+        }
+        await gate.WaitAsync(ct);
+        try {
+            if (cachedPayload != null && (now - cachedAt) < TimeSpan.FromMinutes(15)) {
+                return cachedPayload;
+            }
+            var lat = Environment.GetEnvironmentVariable("CAMPUS_WEATHER_LAT") ?? "39.9042";
+            var lon = Environment.GetEnvironmentVariable("CAMPUS_WEATHER_LON") ?? "116.4074";
+            var url = $"https://api.open-meteo.com/v1/forecast?latitude={Uri.EscapeDataString(lat)}&longitude={Uri.EscapeDataString(lon)}&current=temperature_2m,weather_code,is_day&timezone=Asia%2FShanghai";
+            try {
+                using var resp = await http.GetAsync(url, ct);
+                if (resp.IsSuccessStatusCode) {
+                    using var stream = await resp.Content.ReadAsStreamAsync(ct);
+                    using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+                    if (doc.RootElement.TryGetProperty("current", out var cur)) {
+                        double temp = cur.TryGetProperty("temperature_2m", out var tp) ? tp.GetDouble() : 22.0;
+                        int wmo = cur.TryGetProperty("weather_code", out var wc) ? wc.GetInt32() : 0;
+                        var (cond, label) = MapWmoCode(wmo);
+                        cachedPayload = new {
+                            source = "open-meteo",
+                            condition = cond,
+                            label,
+                            tempC = Math.Round(temp, 1),
+                            wmoCode = wmo,
+                            dayPhase = phase,
+                            fetchedAt = now.ToString("O", CultureInfo.InvariantCulture)
+                        };
+                        cachedAt = now;
+                        return cachedPayload;
+                    }
+                }
+            } catch { }
+
+            var fallback = new {
+                source = "offline",
+                condition = "clear",
+                label = "晴朗（离线默认）",
+                tempC = 22.0,
+                wmoCode = 0,
+                dayPhase = phase,
+                fetchedAt = now.ToString("O", CultureInfo.InvariantCulture)
+            };
+            cachedPayload = fallback;
+            cachedAt = now.AddMinutes(-12); // Retry online sooner (in 3 min) when offline
+            return fallback;
+        } finally {
+            gate.Release();
+        }
+    }
+}
+
+/// Periodic background worker: sweeps expired pending bookings, marks past waitlists as expired with notifications,
+/// and promotes active waitlists once a blocking repair's ExpectedEnd expires even with zero API traffic.
+sealed class WaitlistAndMaintenanceSweepWorker(Store store) : BackgroundService {
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
+        try {
+            await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
+        } catch (OperationCanceledException) {
+            return;
+        }
+        while (!stoppingToken.IsCancellationRequested) {
+            try {
+                store.SweepBackground(CampusClock.Now);
+            } catch (Exception ex) {
+                Console.Error.WriteLine($"[后台巡检异常] 候补与预约过期清扫失败: {ex.Message}");
+            }
+            try {
+                await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken);
+            } catch (OperationCanceledException) {
+                break;
+            }
+        }
+    }
+}
+
 static class AuthHelper {
     const string ClientCookieName = "campus.cid";
 
@@ -1948,6 +2365,7 @@ class State {
     public List<Announcement> Announcements { get; set; } = [];
     public List<CalendarEvent> CalendarEvents { get; set; } = [];
     public List<NotificationItem> Notifications { get; set; } = [];
+    public List<EvacuationPlan> EvacuationPlans { get; set; } = [];
     public List<MetaItem> Meta { get; set; } = [];
 
     public static string FormatClock(int m) => $"{(m / 60):D2}:{(m % 60):D2}";
@@ -2076,7 +2494,26 @@ class State {
         return matches[0];
     }
 
-    public List<string> AuditCalendarAndSemesterImpact(DateTimeOffset now) {
+    public static string AnnouncementScheduleStatus(Announcement a, DateTimeOffset now) {
+        if (CampusClock.TryParseExpectedEnd(a.PublishAt, out var pubDt) && pubDt > now) return "待发布";
+        if (CampusClock.TryParseExpectedEnd(a.ExpiresAt, out var expDt) && expDt <= now) return "已下架";
+        return "已发布";
+    }
+
+    public static bool AnnouncementMatchesUser(string scope, string targetValue, Account? user, string userGrade) {
+        if (string.IsNullOrEmpty(scope) || string.Equals(scope, "all", StringComparison.OrdinalIgnoreCase)) return true;
+        if (user == null || user.Role == "disabled") return false;
+        if (user.Role is "admin" or "teacher") return true;
+        if (string.Equals(scope, "class", StringComparison.OrdinalIgnoreCase)) {
+            return !string.IsNullOrEmpty(targetValue) && string.Equals(user.ClassId, targetValue, StringComparison.OrdinalIgnoreCase);
+        }
+        if (string.Equals(scope, "grade", StringComparison.OrdinalIgnoreCase)) {
+            return !string.IsNullOrEmpty(targetValue) && string.Equals(userGrade, targetValue, StringComparison.OrdinalIgnoreCase);
+        }
+        return true;
+    }
+
+    public List<string> AuditCalendarAndSemesterImpact(DateTimeOffset now, bool notifyOwners = false) {
         var warnings = new List<string>();
         var today = DateOnly.FromDateTime(now.ToOffset(CampusClock.ZoneOffset).DateTime);
         int maxWeeks = TotalWeeks;
@@ -2089,18 +2526,45 @@ class State {
         var roomMap = Rooms.ToDictionary(r => r.Id, StringComparer.OrdinalIgnoreCase);
         int courseBookingOverlaps = 0;
         int examBookingConflicts = 0;
+        int holidayBookingConflicts = 0;
         foreach (var b in Bookings) {
             if (b.Date < today || !IsBookingOccupying(b, now)) continue;
             if (Courses.Any(c => c.Room == b.Room && IsCourseActiveOnDate(c, b.Date) && c.Start < b.End && c.End > b.Start)) {
                 courseBookingOverlaps++;
             }
             var owner = FindUser(b.Owner);
-            if (owner?.Role != "admin" && roomMap.TryGetValue(b.Room, out var rm) && IsTeachingRoom(rm) && ExamOn(b.Date) != null) {
+            var hol = HolidayOn(b.Date);
+            if (hol != null) {
+                holidayBookingConflicts++;
+                if (notifyOwners) {
+                    TryNotifyUser(
+                        b.Owner,
+                        "booking",
+                        $"校历停课假期提醒：{hol.Title}",
+                        $"您预约的 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）落入校历假期「{hol.Title}」，请核对是否需要取消或调整时间。",
+                        "bookings",
+                        b.Id.ToString());
+                }
+            }
+            var exm = ExamOn(b.Date);
+            if (owner?.Role != "admin" && roomMap.TryGetValue(b.Room, out var rm) && IsTeachingRoom(rm) && exm != null) {
                 examBookingConflicts++;
+                if (notifyOwners) {
+                    TryNotifyUser(
+                        b.Owner,
+                        "booking",
+                        $"校历考试周冲突提醒：{exm.Title}",
+                        $"您预约的教学楼教室 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）落入考试周「{exm.Title}」，请配合管理员协调改期或取消。",
+                        "bookings",
+                        b.Id.ToString());
+                }
             }
         }
         if (courseBookingOverlaps > 0) {
             warnings.Add($"检测到 {courseBookingOverlaps} 条未来有效预约与调整后的课程排期产生时段重叠，请管理员前往预约列表核查协调");
+        }
+        if (holidayBookingConflicts > 0) {
+            warnings.Add($"检测到 {holidayBookingConflicts} 条未来有效预约落入法定停课假期区间，已提醒预约人核查确认");
         }
         if (examBookingConflicts > 0) {
             warnings.Add($"检测到 {examBookingConflicts} 条非管理员教学楼预约落入考试周区间，请管理员核查是否需要取消或改期");
@@ -2145,6 +2609,17 @@ class State {
     public void TryNotifyClass(string classId, string kind, string title, string body, string targetPage, string targetId = "") {
         if (string.IsNullOrWhiteSpace(classId)) return;
         foreach (var u in Users.Where(u => u.Role == "student" && string.Equals(u.ClassId, classId, StringComparison.OrdinalIgnoreCase)).ToList()) {
+            TryNotifyUser(u.Name, kind, title, body, targetPage, targetId);
+        }
+    }
+
+    public void TryNotifyGrade(string grade, string kind, string title, string body, string targetPage, string targetId = "", string? excludeUser = null) {
+        if (string.IsNullOrWhiteSpace(grade)) return;
+        var gradeClasses = Classes
+            .Where(c => string.Equals(c.Grade, grade, StringComparison.OrdinalIgnoreCase))
+            .Select(c => c.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var u in Users.Where(u => u.Role == "student" && gradeClasses.Contains(u.ClassId) && !string.Equals(u.Name, excludeUser, StringComparison.OrdinalIgnoreCase)).ToList()) {
             TryNotifyUser(u.Name, kind, title, body, targetPage, targetId);
         }
     }
@@ -2194,23 +2669,33 @@ class State {
     public bool IsBookingOccupying(Booking b, DateTimeOffset now) =>
         EffectiveBookingStatus(b, now) is "待审核" or "已通过";
 
-    public void SweepExpiredBookings(DateTimeOffset now) {
+    public int SweepExpiredBookings(DateTimeOffset now) {
         var today = DateOnly.FromDateTime(now.ToOffset(CampusClock.ZoneOffset).DateTime);
         var nowMin = now.ToOffset(CampusClock.ZoneOffset).Hour * 60 + now.ToOffset(CampusClock.ZoneOffset).Minute;
+        int mutations = 0;
 
         for (int i = 0; i < Bookings.Count; i++) {
             if (Bookings[i].Status == "待审核" && EffectiveBookingStatus(Bookings[i], now) == "已过期") {
                 Bookings[i] = Bookings[i] with { Status = "已过期" };
+                mutations++;
             }
         }
         for (int i = 0; i < Waitlists.Count; i++) {
             var w = Waitlists[i];
             if (w.Status == "候补中" && (w.Date < today || (w.Date == today && w.Start <= nowMin))) {
                 Waitlists[i] = w with { Status = "已过期" };
+                mutations++;
+                TryNotifyUser(
+                    w.Owner,
+                    "booking",
+                    "候补排队已过期",
+                    $"您候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）已超过开始时间，自动过期。",
+                    "bookings");
             }
         }
         // Sweep all active waitlists so freed slots from expired bookings OR expired maintenance repairs are promoted
-        SweepAndPromoteAllWaitlists(now);
+        mutations += SweepAndPromoteAllWaitlists(now);
+        return mutations;
     }
 
     public int SweepAndPromoteAllWaitlists(DateTimeOffset now) {
@@ -3024,6 +3509,7 @@ class Store : IDisposable {
         Announcements = db.Rows<Announcement>("Announcements"),
         CalendarEvents = db.Rows<CalendarEvent>("CalendarEvents"),
         Notifications = db.Rows<NotificationItem>("Notifications"),
+        EvacuationPlans = db.Rows<EvacuationPlan>("EvacuationPlans"),
         Meta = db.Rows<MetaItem>("Meta")
     };
 
@@ -3039,6 +3525,7 @@ class Store : IDisposable {
         Announcements = [.. old.Announcements],
         CalendarEvents = [.. old.CalendarEvents],
         Notifications = [.. old.Notifications],
+        EvacuationPlans = [.. old.EvacuationPlans],
         Meta = [.. old.Meta]
     };
 
@@ -3067,6 +3554,7 @@ class Store : IDisposable {
         }
 
         var oldNotifs = PruneDeleted("Notifications", old.Notifications, current.Notifications, x => x.Id);
+        var oldEvacs = PruneDeleted("EvacuationPlans", old.EvacuationPlans, current.EvacuationPlans, x => x.Id);
         var oldWaits = PruneDeleted("Waitlists", old.Waitlists, current.Waitlists, x => x.Id);
         var oldBooks = PruneDeleted("Bookings", old.Bookings, current.Bookings, x => x.Id);
         var oldRepairs = PruneDeleted("Repairs", old.Repairs, current.Repairs, x => x.Id);
@@ -3086,6 +3574,7 @@ class Store : IDisposable {
         db.Sync("Announcements", oldAnns, current.Announcements);
         db.Sync("CalendarEvents", old.CalendarEvents, current.CalendarEvents);
         db.Sync("Notifications", oldNotifs, current.Notifications);
+        db.Sync("EvacuationPlans", oldEvacs, current.EvacuationPlans);
         db.Sync("Meta", old.Meta, current.Meta);
     }
 
@@ -3101,6 +3590,19 @@ class Store : IDisposable {
             if (bumpVersion) next.TouchVersion();
             Save(old, next);
             return Results.Ok(new { version = next.Version, updatedAt = next.UpdatedAt });
+        });
+    }
+
+    public int SweepBackground(DateTimeOffset now) {
+        lock (gate) return db.Transaction(true, () => {
+            var old = Load();
+            var next = Clone(old);
+            int changes = next.SweepExpiredBookings(now);
+            if (changes > 0) {
+                next.TouchVersion();
+                Save(old, next);
+            }
+            return changes;
         });
     }
 

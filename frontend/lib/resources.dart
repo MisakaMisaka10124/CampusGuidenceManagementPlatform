@@ -702,6 +702,22 @@ extension Resources on _Campus {
               children: [
                 GlassButton(
                   compact: true,
+                  icon: Icons.event_available_rounded,
+                  text: '导出 .ics 日历',
+                  onPressed: () => exportTimetableIcs(
+                    query: {
+                      if (mode == 'class' && effClassId.isNotEmpty)
+                        'classId': effClassId,
+                      if (mode == 'teacher' && effTeacherId.isNotEmpty)
+                        'teacherId': effTeacherId,
+                      if (mode == 'room' && effRoomId.isNotEmpty)
+                        'roomId': effRoomId,
+                    },
+                    fileName: 'campus-timetable-$mode.ics',
+                  ),
+                ),
+                GlassButton(
+                  compact: true,
                   primary: true,
                   icon: Icons.upload_file_rounded,
                   text: '批量导课表并分发',
@@ -747,9 +763,41 @@ extension Resources on _Campus {
           allMatchedCourses: mine,
           showClass: isTeacher,
           showTeacher: !isTeacher,
+          action: GlassButton(
+            compact: true,
+            icon: Icons.event_available_rounded,
+            text: '导出 .ics 日历',
+            onPressed: () => exportTimetableIcs(
+              fileName: 'campus-my-timetable.ics',
+            ),
+          ),
         ),
       ],
     );
+  }
+
+  Future<void> exportTimetableIcs({
+    Map<String, String>? query,
+    String fileName = 'campus-timetable.ics',
+  }) async {
+    try {
+      final ics = await api.getText('timetable/ics', query);
+      final saved = await downloadTextFile(
+        fileName,
+        ics,
+        mimeType: 'text/calendar;charset=utf-8',
+      );
+      if (saved != null && saved.isNotEmpty) {
+        message('已导出 $saved，可直接导入系统日历（已跳过法定节假日）');
+      } else {
+        await Clipboard.setData(ClipboardData(text: ics));
+        message('已将标准 .ics 日历内容复制到剪贴板，保存为 .ics 文件即可导入系统日历');
+      }
+    } on ApiException catch (e) {
+      message(e.message);
+    } catch (_) {
+      message('导出课表日历失败，请检查网络连接');
+    }
   }
 
   Widget announcementsPage() {
@@ -773,6 +821,16 @@ extension Resources on _Campus {
               builder: (_) {
                 final isPinned = safeInt(a['pinned']) == 1;
                 final authorId = safeStr(a['authorId']).toLowerCase();
+                final targetScope = safeStr(a['targetScope'], 'all');
+                final targetValue = safeStr(a['targetValue']);
+                final publishAt = safeStr(a['publishAt']);
+                final expiresAt = safeStr(a['expiresAt']);
+                final schedStatus = safeStr(a['scheduleStatus'], '已发布');
+                final scopeText = targetScope == 'grade'
+                    ? '仅 $targetValue级'
+                    : (targetScope == 'class'
+                        ? '仅 ${className(targetValue)}'
+                        : '');
                 final canEdit =
                     admin ||
                     (teacher &&
@@ -815,9 +873,12 @@ extension Resources on _Campus {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                if (isPinned) ...[
+                                if (isPinned)
                                   Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 7,
@@ -838,19 +899,64 @@ extension Resources on _Campus {
                                       ),
                                     ),
                                   ),
-                                  const SizedBox(width: 7),
-                                ],
-                                Expanded(
-                                  child: label(
-                                    safeStr(a['title']),
-                                    size: HigTokens.headline,
-                                    weight: FontWeight.w700,
+                                if (scopeText.isNotEmpty)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: pal.accentSoft,
+                                      borderRadius: BorderRadius.circular(7),
+                                    ),
+                                    child: Text(
+                                      scopeText,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: pal.ink,
+                                      ),
+                                    ),
                                   ),
+                                if (schedStatus != '已发布')
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: pal.warnColor.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(7),
+                                    ),
+                                    child: Text(
+                                      schedStatus,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: pal.warnColor,
+                                      ),
+                                    ),
+                                  ),
+                                label(
+                                  safeStr(a['title']),
+                                  size: HigTokens.headline,
+                                  weight: FontWeight.w700,
                                 ),
                               ],
                             ),
                             const SizedBox(height: 6),
                             label(safeStr(a['body']), size: 14.5),
+                            if (publishAt.isNotEmpty || expiresAt.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              label(
+                                '${publishAt.isNotEmpty ? '定时发布：$publishAt' : ''}'
+                                '${publishAt.isNotEmpty && expiresAt.isNotEmpty ? ' · ' : ''}'
+                                '${expiresAt.isNotEmpty ? '自动下架：$expiresAt' : ''}',
+                                size: 12.5,
+                                color: pal.muted,
+                                tabularFigures: true,
+                              ),
+                            ],
                             const SizedBox(height: 8),
                             Wrap(
                               spacing: 8,
@@ -924,61 +1030,248 @@ extension Resources on _Campus {
     );
   }
 
-  Future<void> postAnnouncement() async {
-    final f = await form('发布校园公告', const [
-      _Field('title', '公告标题', maxLength: 300),
-      _Field('body', '公告正文', maxLength: 2000, maxLines: 6),
-      _Field(
-        'pinned',
-        '重要程度',
-        initial: '0',
-        options: {'0': '普通校园公告', '1': '重要置顶公告'},
-      ),
-    ]);
-    if (f != null &&
-        await submit('announce', {
-          'title': f['title'],
-          'body': f['body'],
-          'pinned': int.parse(f['pinned'] ?? '0'),
-        })) {
-      message('公告已发布并推送至全校通知中心');
+  Future<void> _openAnnouncementEditor({RowData? existing}) async {
+    final isEdit = existing != null;
+    final titleCtrl = TextEditingController(text: safeStr(existing?['title']));
+    final bodyCtrl = TextEditingController(text: safeStr(existing?['body']));
+    final gradeCtrl = TextEditingController(
+      text: safeStr(existing?['targetScope']) == 'grade'
+          ? safeStr(existing?['targetValue'])
+          : '',
+    );
+    final pubCtrl = TextEditingController(
+      text: safeStr(existing?['publishAt']),
+    );
+    final expCtrl = TextEditingController(
+      text: safeStr(existing?['expiresAt']),
+    );
+    int pinned = safeInt(existing?['pinned']);
+    String scope = safeStr(existing?['targetScope'], 'all');
+    final classMap = {
+      for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
+    };
+    String selectedClassId =
+        scope == 'class' && classMap.containsKey(safeStr(existing?['targetValue']))
+            ? safeStr(existing?['targetValue'])
+            : (classMap.isNotEmpty ? classMap.keys.first : '');
+    String errMsg = '';
+    bool busy = false;
+
+    try {
+      await showGlassModal(
+        builder: (c) => StatefulBuilder(
+          builder: (c, setModalState) => GlassDialog(
+            maxWidth: 540,
+            title: isEdit ? '编辑校园公告' : '发布校园公告（支持定向与定时）',
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: titleCtrl,
+                  maxLength: 300,
+                  decoration: const InputDecoration(
+                    labelText: '公告标题',
+                    counterText: '',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: bodyCtrl,
+                  maxLength: 2000,
+                  maxLines: 5,
+                  minLines: 3,
+                  decoration: const InputDecoration(labelText: '公告正文'),
+                ),
+                const SizedBox(height: 10),
+                GlassSelectField(
+                  title: '重要程度',
+                  value: '$pinned',
+                  choices: const {'0': '普通校园公告', '1': '重要置顶公告'},
+                  expanded: true,
+                  showLabelCaption: true,
+                  onChanged: (v) =>
+                      setModalState(() => pinned = int.tryParse(v) ?? 0),
+                ),
+                const SizedBox(height: 10),
+                GlassSelectField(
+                  title: '投放范围',
+                  value: scope,
+                  choices: const {
+                    'all': '全校师生（公开可见）',
+                    'grade': '按年级定向投放',
+                    'class': '按班级定向投放',
+                  },
+                  expanded: true,
+                  showLabelCaption: true,
+                  onChanged: (v) => setModalState(() => scope = v),
+                ),
+                if (scope == 'grade') ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: gradeCtrl,
+                    maxLength: 16,
+                    decoration: const InputDecoration(
+                      labelText: '目标年级（例如 2023 或 2024）',
+                      hintText: '输入年级数字',
+                      counterText: '',
+                    ),
+                  ),
+                ] else if (scope == 'class' && classMap.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  GlassSelectField(
+                    title: '目标班级',
+                    value: selectedClassId,
+                    choices: classMap,
+                    expanded: true,
+                    showLabelCaption: true,
+                    onChanged: (v) => setModalState(() => selectedClassId = v),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: pubCtrl,
+                        decoration: const InputDecoration(
+                          labelText: '定时发布（可选）',
+                          hintText: 'YYYY-MM-DD HH:mm',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: expCtrl,
+                        decoration: const InputDecoration(
+                          labelText: '自动下架（可选）',
+                          hintText: 'YYYY-MM-DD HH:mm',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (errMsg.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  label(errMsg, size: 13.5, color: pal.busyColor),
+                ],
+              ],
+            ),
+            actions: [
+              GlassButton(
+                text: '取消',
+                onPressed: busy ? null : () => Navigator.of(c).pop(),
+              ),
+              GlassButton(
+                primary: true,
+                text: busy ? '提交中…' : (isEdit ? '保存更新' : '发布公告'),
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final t = titleCtrl.text.trim();
+                        final b = bodyCtrl.text.trim();
+                        if (t.isEmpty || b.isEmpty) {
+                          setModalState(() => errMsg = '请填写公告标题与正文');
+                          return;
+                        }
+                        final tv = scope == 'grade'
+                            ? gradeCtrl.text.trim()
+                            : (scope == 'class' ? selectedClassId : '');
+                        if (scope == 'grade' && tv.length < 2) {
+                          setModalState(() => errMsg = '请填写目标年级（如 2023）');
+                          return;
+                        }
+                        setModalState(() {
+                          busy = true;
+                          errMsg = '';
+                        });
+                        final payload = <String, dynamic>{
+                          if (isEdit) 'id': existing['id'],
+                          'title': t,
+                          'body': b,
+                          'pinned': pinned,
+                          'targetScope': scope,
+                          'targetValue': tv,
+                          'publishAt': pubCtrl.text.trim(),
+                          'expiresAt': expCtrl.text.trim(),
+                        };
+                        final ok = await submit(
+                          isEdit ? 'announce/update' : 'announce',
+                          payload,
+                        );
+                        if (ok) {
+                          if (c.mounted) Navigator.of(c).pop();
+                          message(
+                            isEdit
+                                ? '公告已更新'
+                                : (pubCtrl.text.trim().isNotEmpty
+                                    ? '定时公告已创建，到达发布时间后自动对目标受众生效'
+                                    : '公告已发布并推送至目标通知中心'),
+                          );
+                        } else if (c.mounted) {
+                          setModalState(() => busy = false);
+                        }
+                      },
+              ),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      titleCtrl.dispose();
+      bodyCtrl.dispose();
+      gradeCtrl.dispose();
+      pubCtrl.dispose();
+      expCtrl.dispose();
     }
   }
 
-  Future<void> editAnnouncement(RowData a) async {
-    final f = await form('编辑公告', [
-      _Field(
-        'title',
-        '公告标题',
-        initial: safeStr(a['title']),
-        maxLength: 300,
-      ),
-      _Field(
-        'body',
-        '公告正文',
-        initial: safeStr(a['body']),
-        maxLength: 2000,
-        maxLines: 6,
-      ),
-      _Field(
-        'pinned',
-        '是否置顶',
-        initial: '${safeInt(a['pinned'])}',
-        options: const {'0': '普通公告', '1': '置顶公告'},
-      ),
-    ]);
-    if (f != null &&
-        await submit('announce/update', {
-          'id': a['id'],
-          'title': f['title'],
-          'body': f['body'],
-          'pinned': int.parse(f['pinned'] ?? '0'),
-        })) {
-      message('公告已更新');
-    }
-  }
+  Future<void> postAnnouncement() => _openAnnouncementEditor();
+
+  Future<void> editAnnouncement(RowData a) =>
+      _openAnnouncementEditor(existing: a);
 
   Future<bool> signedIn() async => signed || await account();
+
+  Future<void> createBuilding() async {
+    final f = await form(
+      '新增校园建筑',
+      const [
+        _Field('id', '建筑编码（英文/数字，如 lab_north）', maxLength: 48),
+        _Field('name', '建筑名称', maxLength: 128),
+        _Field(
+          'kind',
+          '用途分类',
+          initial: '教学',
+          options: {
+            '教学': '教学',
+            '生活': '生活',
+            '餐饮': '餐饮',
+            '文体': '文体',
+            '运动': '运动',
+          },
+        ),
+        _Field('floors', '楼层数', initial: '4', numeric: true),
+        _Field('x', '校园 X 坐标（可选，默认 0）', initial: '0', optional: true),
+        _Field('z', '校园 Z 坐标（可选，默认 0）', initial: '0', optional: true),
+      ],
+      action: '创建建筑',
+    );
+    if (f != null) {
+      if (await submit('admin/building', {
+        'id': (f['id'] ?? '').trim(),
+        'name': (f['name'] ?? '').trim(),
+        'kind': (f['kind'] ?? '教学').trim(),
+        'floors': int.tryParse(f['floors'] ?? '1') ?? 1,
+        'x': double.tryParse(f['x'] ?? '0') ?? 0.0,
+        'z': double.tryParse(f['z'] ?? '0') ?? 0.0,
+        'isNew': true,
+      })) {
+        message('建筑已创建');
+      }
+    }
+  }
 
   Future<void> editBuilding(RowData b) async {
     final f = await form('编辑建筑资料', [
@@ -1562,6 +1855,29 @@ extension Resources on _Campus {
               ],
             ),
             actions: [
+              GlassButton(
+                text: '分享二维码',
+                icon: Icons.qr_code_2_rounded,
+                onPressed: () {
+                  Navigator.pop(c);
+                  final url = buildCampusShareUrl(
+                    {
+                      'share': 'room',
+                      'id': rid,
+                    },
+                    api.resolvedOrigin,
+                  );
+                  showShareQrModal(
+                    context: context,
+                    darkMode: widget.darkMode,
+                    title: roomName(rid),
+                    subtitle:
+                        '${safeInt(liveR['floor'])} 层 · ${safeInt(liveR['capacity'])} 座 · ${safeStr(liveR['kind'])}',
+                    url: url,
+                    onNotice: message,
+                  );
+                },
+              ),
               GlassButton(
                 text: '场景定位',
                 icon: Icons.place_outlined,
@@ -2413,43 +2729,368 @@ extension Resources on _Campus {
     );
   }
 
+  Uint8List? _decodeDataUrlImage(String dataUrl) {
+    final comma = dataUrl.indexOf(',');
+    if (comma <= 0 || comma >= dataUrl.length - 1) return null;
+    try {
+      return base64Decode(dataUrl.substring(comma + 1));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _previewRepairPhoto(String dataUrl, String caption) async {
+    final bytes = _decodeDataUrlImage(dataUrl);
+    if (bytes == null) return;
+    await showGlassModal(
+      builder: (c) => GlassDialog(
+        maxWidth: 540,
+        title: '报修现场照片',
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(HigTokens.rControl),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 380),
+                child: Image.memory(bytes, fit: BoxFit.contain),
+              ),
+            ),
+            if (caption.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              label(caption, size: 13.5, color: pal.muted),
+            ],
+          ],
+        ),
+        actions: [
+          GlassButton(
+            primary: true,
+            text: '关闭',
+            onPressed: () => Navigator.of(c).pop(),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> newRepair() async {
     if (!await signedIn()) return;
-    final b = await form(
-      '选择报修建筑',
-      [
-        _Field(
-          'building',
-          '建筑',
-          initial: selected.isEmpty ? 'main' : selected,
-          options: {
-            for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
+    final bChoices = {
+      for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
+    };
+    if (bChoices.isEmpty) {
+      message('暂无建筑数据，请先刷新');
+      return;
+    }
+    String pickedBuilding = bChoices.containsKey(selected)
+        ? selected
+        : bChoices.keys.first;
+    String pickedRoom = '';
+    String category = '多媒体设备';
+    String urgency = '一般';
+    String photoData = '';
+    String errMsg = '';
+    bool busy = false;
+    final noteCtrl = TextEditingController();
+
+    try {
+      await showGlassModal(
+        builder: (c) => StatefulBuilder(
+          builder: (c, setModalState) {
+            final roomChoices = <String, String>{
+              '': '整栋建筑公共区域',
+              for (final r in rooms.where((r) => r['building'] == pickedBuilding))
+                safeStr(r['id']): safeStr(r['name']),
+            };
+            if (!roomChoices.containsKey(pickedRoom)) pickedRoom = '';
+            final previewBytes =
+                photoData.isNotEmpty ? _decodeDataUrlImage(photoData) : null;
+
+            Future<void> sendTicket({required bool allowDuplicate}) async {
+              setModalState(() {
+                busy = true;
+                errMsg = '';
+              });
+              try {
+                await api.send('repair', {
+                  'building': pickedBuilding,
+                  'room': pickedRoom,
+                  'note': noteCtrl.text.trim(),
+                  'category': category,
+                  'urgency': urgency,
+                  'photoData': photoData,
+                  'allowDuplicate': allowDuplicate,
+                });
+                final synced = await refresh();
+                if (c.mounted) Navigator.of(c).pop();
+                message(
+                  synced
+                      ? '报修工单已提交，维修进度将推送至通知中心'
+                      : '报修工单已提交，但自动刷新失败，请稍后手动刷新',
+                );
+              } on ApiException catch (e) {
+                if (e.statusCode == 409 && e.data['duplicate'] == true) {
+                  if (c.mounted) setModalState(() => busy = false);
+                  final proceed = await confirmAction(
+                    title: '检测到同位置未完成工单',
+                    body: e.message,
+                    confirmText: '仍然提交',
+                  );
+                  if (proceed && c.mounted) {
+                    await sendTicket(allowDuplicate: true);
+                  }
+                  return;
+                }
+                if (c.mounted) {
+                  setModalState(() {
+                    busy = false;
+                    errMsg = e.message;
+                  });
+                }
+              } catch (_) {
+                if (c.mounted) {
+                  setModalState(() {
+                    busy = false;
+                    errMsg = '无法连接服务端，请检查网络后重试';
+                  });
+                }
+              }
+            }
+
+            return GlassDialog(
+              maxWidth: 520,
+              title: '提交设施报修工单',
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  GlassSelectField(
+                    title: '报修建筑',
+                    value: pickedBuilding,
+                    choices: bChoices,
+                    expanded: true,
+                    showLabelCaption: true,
+                    onChanged: (v) => setModalState(() {
+                      pickedBuilding = v;
+                      pickedRoom = '';
+                    }),
+                  ),
+                  const SizedBox(height: 10),
+                  GlassSelectField(
+                    title: '具体位置',
+                    value: pickedRoom,
+                    choices: roomChoices,
+                    expanded: true,
+                    showLabelCaption: true,
+                    onChanged: (v) => setModalState(() => pickedRoom = v),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: GlassSelectField(
+                          title: '故障分类',
+                          value: category,
+                          choices: const {
+                            '多媒体设备': '多媒体设备',
+                            '照明电气': '照明电气',
+                            '门窗桌椅': '门窗桌椅',
+                            '网络通信': '网络通信',
+                            '空调暖通': '空调暖通',
+                            '给排水': '给排水',
+                            '其他': '其他',
+                          },
+                          expanded: true,
+                          showLabelCaption: true,
+                          onChanged: (v) => setModalState(() => category = v),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: GlassSelectField(
+                          title: '紧急程度',
+                          value: urgency,
+                          choices: const {
+                            '一般': '一般',
+                            '加急': '加急',
+                            '紧急': '紧急',
+                          },
+                          expanded: true,
+                          showLabelCaption: true,
+                          onChanged: (v) => setModalState(() => urgency = v),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: noteCtrl,
+                    maxLength: 300,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      labelText: '故障描述',
+                      hintText: '请简要描述设备故障现象及具体位置',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      GlassButton(
+                        compact: true,
+                        icon: Icons.add_a_photo_outlined,
+                        text: photoData.isEmpty ? '上传现场照片（可选）' : '更换照片',
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                final picked = await pickLocalImageDataUrl();
+                                if (picked == null) {
+                                  if (photoData.isEmpty) {
+                                    message('未选择照片或当前终端暂不支持本地图片压缩上传');
+                                  }
+                                  return;
+                                }
+                                if (c.mounted) {
+                                  setModalState(() => photoData = picked);
+                                }
+                              },
+                      ),
+                      if (photoData.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        GlassButton(
+                          compact: true,
+                          text: '移除',
+                          onPressed: busy
+                              ? null
+                              : () => setModalState(() => photoData = ''),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (previewBytes != null) ...[
+                    const SizedBox(height: 8),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(HigTokens.rControl),
+                      child: SizedBox(
+                        height: 110,
+                        child: Image.memory(previewBytes, fit: BoxFit.cover),
+                      ),
+                    ),
+                  ],
+                  if (errMsg.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    label(errMsg, size: 13.5, color: pal.busyColor),
+                  ],
+                ],
+              ),
+              actions: [
+                GlassButton(
+                  text: '取消',
+                  onPressed: busy ? null : () => Navigator.of(c).pop(),
+                ),
+                GlassButton(
+                  primary: true,
+                  text: busy ? '提交中…' : '提交工单',
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          if (noteCtrl.text.trim().isEmpty) {
+                            setModalState(() => errMsg = '请填写故障描述');
+                            return;
+                          }
+                          await sendTicket(allowDuplicate: false);
+                        },
+                ),
+              ],
+            );
           },
         ),
-      ],
-      action: '下一步',
-    );
-    if (b == null) return;
-    final f = await form(
-      '填写报修详情',
-      [
-        _Field(
-          'room',
-          '具体位置',
-          initial: '',
-          options: {
-            '': '整栋建筑公共区域',
-            for (final r in rooms.where((r) => r['building'] == b['building']))
-              safeStr(r['id']): safeStr(r['name']),
-          },
-          optional: true,
+      );
+    } finally {
+      noteCtrl.dispose();
+    }
+  }
+
+  Future<void> rateRepair(RowData r) async {
+    int stars = 5;
+    final fbCtrl = TextEditingController();
+    bool busy = false;
+    try {
+      await showGlassModal(
+        builder: (c) => StatefulBuilder(
+          builder: (c, setModalState) => GlassDialog(
+            maxWidth: 440,
+            title: '维修满意度评价',
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                label(
+                  safeStr(r['note']),
+                  size: 14.5,
+                  weight: FontWeight.w600,
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    for (int s = 1; s <= 5; s++)
+                      IconButton(
+                        tooltip: '$s 星',
+                        icon: Icon(
+                          s <= stars
+                              ? Icons.star_rounded
+                              : Icons.star_border_rounded,
+                          size: 30,
+                          color: s <= stars ? pal.ink : pal.muted,
+                        ),
+                        onPressed: () => setModalState(() => stars = s),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: fbCtrl,
+                  maxLength: 500,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: '评价说明（可选）',
+                    hintText: '欢迎反馈维修响应速度或修复质量',
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              GlassButton(
+                text: '取消',
+                onPressed: busy ? null : () => Navigator.of(c).pop(),
+              ),
+              GlassButton(
+                primary: true,
+                text: busy ? '提交中…' : '提交评价',
+                onPressed: busy
+                    ? null
+                    : () async {
+                        setModalState(() => busy = true);
+                        final ok = await submit('repair/rate', {
+                          'id': r['id'],
+                          'rating': stars,
+                          'feedback': fbCtrl.text.trim(),
+                        });
+                        if (ok) {
+                          if (c.mounted) Navigator.of(c).pop();
+                          message('感谢您的 $stars 星评价');
+                        } else if (c.mounted) {
+                          setModalState(() => busy = false);
+                        }
+                      },
+              ),
+            ],
+          ),
         ),
-        const _Field('note', '故障描述', maxLength: 300, maxLines: 3),
-      ],
-      action: '提交工单',
-    );
-    if (f != null && await submit('repair', {...b, ...f})) {
-      message('报修工单已提交，维修进度将推送至通知中心');
+      );
+    } finally {
+      fbCtrl.dispose();
     }
   }
 
@@ -2484,91 +3125,213 @@ extension Resources on _Campus {
     }
   }
 
-  Widget repairsPage() => section(
-    admin ? '报修工单管理' : '我的设施报修',
-    Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (!signed)
-          GlassEmptyState(
-            icon: Icons.handyman_rounded,
-            title: '登录后可提交设施报修工单',
-            subtitle: '投影仪、白板、照明或公共区域故障报修后将联动更新三维建筑维护状态',
-            actionText: '立即登录',
-            actionIcon: Icons.login_rounded,
-            onAction: account,
-          )
-        else if (rows('repairs').isEmpty)
-          GlassEmptyState(
-            icon: Icons.verified_rounded,
-            title: '当前暂无报修工单',
-            subtitle: '校园各建筑与多媒体教室设施运行状态良好',
-            actionText: '新建设施报修',
-            actionIcon: Icons.add_rounded,
-            onAction: newRepair,
-          ),
-        for (final r in rows('repairs').reversed)
-          Builder(
-            builder: (_) {
-              final st = safeStr(r['status']);
-              final exp = formatTimestamp(r['expectedEnd']);
-              return ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Container(
-                  width: 38,
-                  height: 38,
+  Widget repairsPage() {
+    final me = safeStr(data?['user']).toLowerCase();
+    return section(
+      admin ? '报修工单管理' : '我的设施报修',
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!signed)
+            GlassEmptyState(
+              icon: Icons.handyman_rounded,
+              title: '登录后可提交设施报修工单',
+              subtitle: '投影仪、白板、照明或公共区域故障报修后将联动更新三维建筑维护状态',
+              actionText: '立即登录',
+              actionIcon: Icons.login_rounded,
+              onAction: account,
+            )
+          else if (rows('repairs').isEmpty)
+            GlassEmptyState(
+              icon: Icons.verified_rounded,
+              title: '当前暂无报修工单',
+              subtitle: '校园各建筑与多媒体教室设施运行状态良好',
+              actionText: '新建设施报修',
+              actionIcon: Icons.add_rounded,
+              onAction: newRepair,
+            ),
+          for (final r in rows('repairs').reversed)
+            Builder(
+              builder: (_) {
+                final st = safeStr(r['status']);
+                final exp = formatTimestamp(r['expectedEnd']);
+                final cat = safeStr(r['category'], '其他');
+                final urg = safeStr(r['urgency'], '一般');
+                final photo = safeStr(r['photoData']);
+                final rating = safeInt(r['rating']);
+                final feedback = safeStr(r['feedback']);
+                final owner = safeStr(r['owner']);
+                final canRate =
+                    st == '已完成' &&
+                    rating == 0 &&
+                    (admin || (me.isNotEmpty && owner.toLowerCase() == me));
+                final thumbBytes =
+                    photo.isNotEmpty ? _decodeDataUrlImage(photo) : null;
+                final locText = safeStr(r['room']).isEmpty
+                    ? buildingName(safeStr(r['building']))
+                    : roomName(safeStr(r['room']));
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(13),
                   decoration: BoxDecoration(
-                    color: pal.accentSoft,
-                    borderRadius: BorderRadius.circular(11),
+                    color: pal.inputFill,
+                    borderRadius: BorderRadius.circular(HigTokens.rCard),
+                    border: Border.all(color: pal.glassBorder),
                   ),
-                  alignment: Alignment.center,
-                  child: Icon(
-                    Icons.handyman_rounded,
-                    size: 19,
-                    color: pal.accent,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: pal.accentSoft,
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          Icons.handyman_rounded,
+                          size: 19,
+                          color: pal.accent,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: pal.accentSoft,
+                                    borderRadius: BorderRadius.circular(7),
+                                  ),
+                                  child: Text(
+                                    cat,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: pal.ink,
+                                    ),
+                                  ),
+                                ),
+                                if (urg != '一般')
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: pal.busyColor.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(7),
+                                    ),
+                                    child: Text(
+                                      urg,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: pal.busyColor,
+                                      ),
+                                    ),
+                                  ),
+                                label(
+                                  safeStr(r['note']),
+                                  weight: FontWeight.w600,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 5),
+                            label(
+                              '$locText · $st'
+                              '${st == '处理中' && exp.isNotEmpty ? '（预计恢复：$exp）' : ''}'
+                              ' · ${formatTimestamp(r['created'])} · $owner',
+                              size: 13,
+                              color: pal.muted,
+                              tabularFigures: true,
+                            ),
+                            if (rating > 0) ...[
+                              const SizedBox(height: 5),
+                              label(
+                                '${'★' * rating}${'☆' * (5 - rating)} ($rating/5)${feedback.isNotEmpty ? ' · $feedback' : ''}',
+                                size: 13,
+                                color: pal.ink,
+                                weight: FontWeight.w600,
+                              ),
+                            ],
+                            if (thumbBytes != null) ...[
+                              const SizedBox(height: 8),
+                              GestureDetector(
+                                onTap: () => _previewRepairPhoto(
+                                  photo,
+                                  '$locText · ${safeStr(r['note'])}',
+                                ),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: SizedBox(
+                                    width: 96,
+                                    height: 64,
+                                    child: Image.memory(
+                                      thumbBytes,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      if (admin && st != '已完成')
+                        GlassButton(
+                          compact: true,
+                          primary: true,
+                          text: st == '待处理' ? '开始处理' : '标记完成',
+                          onPressed: () {
+                            if (st == '待处理') {
+                              startRepairProcessing(r);
+                            } else {
+                              submit('admin/repair', {
+                                'id': r['id'],
+                                'status': '已完成',
+                              });
+                            }
+                          },
+                        )
+                      else if (canRate)
+                        GlassButton(
+                          compact: true,
+                          icon: Icons.star_outline_rounded,
+                          text: '评价',
+                          onPressed: () => rateRepair(r),
+                        ),
+                    ],
                   ),
-                ),
-                title: label(safeStr(r['note']), weight: FontWeight.w600),
-                subtitle: label(
-                  '${safeStr(r['room']).isEmpty ? buildingName(safeStr(r['building'])) : roomName(safeStr(r['room']))} · $st'
-                  '${st == '处理中' && exp.isNotEmpty ? '（预计恢复：$exp）' : ''}\n'
-                  '${formatTimestamp(r['created'])} · ${safeStr(r['owner'])}',
-                  size: HigTokens.subhead,
-                  color: pal.muted,
-                  tabularFigures: true,
-                ),
-                trailing: admin && st != '已完成'
-                    ? GlassButton(
-                        compact: true,
-                        primary: true,
-                        text: st == '待处理' ? '开始处理' : '标记完成',
-                        onPressed: () {
-                          if (st == '待处理') {
-                            startRepairProcessing(r);
-                          } else {
-                            submit('admin/repair', {
-                              'id': r['id'],
-                              'status': '已完成',
-                            });
-                          }
-                        },
-                      )
-                    : null,
-              );
-            },
-          ),
-      ],
-    ),
-    action: signed
-        ? GlassButton(
-            primary: true,
-            compact: true,
-            icon: Icons.add_rounded,
-            text: '新建报修',
-            onPressed: newRepair,
-          )
-        : null,
-  );
+                );
+              },
+            ),
+        ],
+      ),
+      action: signed
+          ? GlassButton(
+              primary: true,
+              compact: true,
+              icon: Icons.add_rounded,
+              text: '新建报修',
+              onPressed: newRepair,
+            )
+          : null,
+    );
+  }
 }
 
 class _AuthCaptchaDialog extends StatefulWidget {

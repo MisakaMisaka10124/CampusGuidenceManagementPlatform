@@ -13,6 +13,7 @@ import 'api.dart';
 import 'build_config.dart';
 import 'design.dart';
 import 'navigation.dart';
+import 'qr_code.dart';
 import 'scene/scene.dart';
 import 'time_sync.dart';
 
@@ -284,7 +285,21 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       _promptedForcePassword = false,
       _userPickedSlot = false,
       _userPinnedWeek = false,
-      _ntpSlotSynced = false;
+      _ntpSlotSynced = false,
+      _deepLinkApplied = false,
+      flowEnabled = false,
+      evacActive = false;
+  String dayPhaseOverride = 'auto',
+      weatherOverride = 'auto',
+      flowDirection = 'out',
+      evacIncidentId = '',
+      evacIncidentType = '火情演练',
+      evacAssemblyId = 'track';
+  double evacBlockRadius = 60.0;
+  int evacFocusCount = 0;
+  RowData? weatherInfo;
+  List<List<List<double>>>? _cachedFlowPaths;
+  List<List<List<double>>> evacRoutes = const [];
   List<_BookingTemplate> bookingTemplates = const [];
   final ValueNotifier<int> dataRevision = ValueNotifier<int>(0);
   final ValueNotifier<int> clockRevision = ValueNotifier<int>(0);
@@ -740,9 +755,132 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       // Offline or unreachable at startup: fall through to refresh() error handling
     }
     await refresh();
+    unawaited(_loadWeather());
     if (expiredDetected && mounted) {
       message('登录状态已过期或已在其他设备失效，请重新登录');
     }
+  }
+
+  Future<void> _loadWeather({bool showNotice = false}) async {
+    try {
+      final w = await api.weather();
+      if (mounted) {
+        setState(() => weatherInfo = w);
+        if (showNotice) {
+          message('已同步气象：${safeStr(w['label'], '晴朗')} ${w['tempC'] ?? '--'}°C');
+        }
+      }
+    } catch (_) {
+      if (showNotice && mounted) {
+        message('气象服务暂不可用，已切换至离线默认晴朗模式');
+      }
+    }
+  }
+
+  String get effectiveDayPhase {
+    if (dayPhaseOverride != 'auto') return dayPhaseOverride;
+    final fromApi = safeStr(weatherInfo?['dayPhase']);
+    if (fromApi.isNotEmpty) return fromApi;
+    final h = campusNow.hour;
+    if (h >= 6 && h < 9) return 'dawn';
+    if (h >= 9 && h < 17) return 'noon';
+    if (h >= 17 && h < 19) return 'dusk';
+    return 'night';
+  }
+
+  String get effectiveWeather {
+    if (weatherOverride != 'auto') return weatherOverride;
+    final fromApi = safeStr(weatherInfo?['condition']);
+    return fromApi.isNotEmpty ? fromApi : 'clear';
+  }
+
+  String _dayPhaseLabel(String phase) => switch (phase) {
+    'dawn' => '晨曦',
+    'noon' => '正午',
+    'dusk' => '黄昏',
+    'night' => '夜间',
+    _ => '自动',
+  };
+
+  String _weatherLabel(String w) => switch (w) {
+    'clear' => '晴朗',
+    'rain' => '降雨',
+    'snow' => '降雪',
+    'fog' => '轻雾',
+    _ => '自动',
+  };
+
+  List<List<List<double>>> _ensureFlowPaths() {
+    if (_cachedFlowPaths != null && _cachedFlowPaths!.isNotEmpty) {
+      return _cachedFlowPaths!;
+    }
+    if (buildings.isEmpty) return const [];
+    final paths = CampusNavigator.buildCampusFlowPaths(buildings);
+    if (paths.isNotEmpty) _cachedFlowPaths = paths;
+    return paths;
+  }
+
+  Map<String, dynamic>? _buildEvacScenePayload() {
+    if (!evacActive || evacIncidentId.isEmpty) return null;
+    final b = _buildingById[evacIncidentId];
+    if (b == null) return null;
+    final assembly = CampusNavigator.safeAssemblyPoints.firstWhere(
+      (p) => p['id'] == evacAssemblyId,
+      orElse: () => CampusNavigator.safeAssemblyPoints.first,
+    );
+    return {
+      'active': true,
+      'incident': [
+        ((b['x'] as num?) ?? 0).toDouble(),
+        ((b['z'] as num?) ?? 0).toDouble(),
+      ],
+      'radius': evacBlockRadius,
+      'assembly': [
+        (assembly['x'] as double),
+        (assembly['z'] as double),
+      ],
+      'routes': evacRoutes,
+    };
+  }
+
+  void _applyInitialDeepLinkIfNeeded() {
+    if (_deepLinkApplied || buildings.isEmpty) return;
+    _deepLinkApplied = true;
+    final params = readInitialShareParams();
+    final kind = params['share'] ?? '';
+    if (kind.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (kind == 'building') {
+        final bid = params['id'] ?? '';
+        final b = _buildingById[bid];
+        if (b != null) {
+          choose(bid, locate: true);
+          buildingDetails(b);
+        }
+      } else if (kind == 'room') {
+        final rid = params['id'] ?? '';
+        final r = _roomById[rid];
+        if (r != null) {
+          choose(safeStr(r['building']), locate: true);
+          schedule(r);
+        }
+      } else if (kind == 'route') {
+        final from = params['from'] ?? '';
+        final to = params['to'] ?? '';
+        if (_buildingById.containsKey(from) &&
+            _buildingById.containsKey(to) &&
+            from != to) {
+          setState(() {
+            routeA = from;
+            routeB = to;
+            navigating = true;
+            navFocus++;
+          });
+          message('已加载分享导航：${buildingName(from)} → ${buildingName(to)}');
+        }
+      }
+    });
   }
 
   @override
@@ -800,6 +938,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             reveal.value = 0;
           }
         });
+        _applyInitialDeepLinkIfNeeded();
         if (needsForcedPwd && !_promptedForcePassword) {
           _promptedForcePassword = true;
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1594,6 +1733,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       'focus': focus,
       'navFocus': navFocus,
       'route': navigating ? currentRoutePoints() : const [],
+      'dayPhase': dayPhaseOverride == 'auto'
+          ? (widget.darkMode ? 'night' : effectiveDayPhase)
+          : dayPhaseOverride,
+      'weather': effectiveWeather,
+      'flowEnabled': flowEnabled,
+      'flowDirection': flowDirection,
+      'flowPaths': flowEnabled ? _ensureFlowPaths() : const [],
+      'evac': _buildEvacScenePayload(),
+      'evacFocus': evacFocusCount,
     },
     onEvent: (e) {
       if (e['kind'] == 'select') {
@@ -1603,6 +1751,195 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       }
     },
   );
+
+  Future<void> openAtmosphereModal() async {
+    await showGlassModal(
+      builder: (c) => StatefulBuilder(
+        builder: (c, setModalState) {
+          final temp = weatherInfo?['tempC'];
+          final apiLabel = safeStr(weatherInfo?['label'], '晴朗');
+          final apiSrc = safeStr(weatherInfo?['source']);
+          return GlassDialog(
+            maxWidth: 460,
+            title: '昼夜光影与实时气象',
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: pal.cardFill,
+                    borderRadius: BorderRadius.circular(HigTokens.rControl),
+                    border: Border.all(color: pal.glassBorder),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.wb_cloudy_outlined, size: 22, color: pal.ink),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            label(
+                              '$apiLabel${temp != null ? ' · $temp°C' : ''}',
+                              size: 14.5,
+                              weight: FontWeight.w700,
+                              tabularFigures: true,
+                            ),
+                            label(
+                              apiSrc == 'open-meteo'
+                                  ? '实时气象同步 · 自动时段：${_dayPhaseLabel(effectiveDayPhase)}'
+                                  : '离线默认气象 · 自动时段：${_dayPhaseLabel(effectiveDayPhase)}',
+                              size: 12.5,
+                              color: pal.muted,
+                            ),
+                          ],
+                        ),
+                      ),
+                      GlassButton(
+                        compact: true,
+                        icon: Icons.refresh_rounded,
+                        text: '同步',
+                        onPressed: () async {
+                          await _loadWeather(showNotice: true);
+                          if (c.mounted) setModalState(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                label('昼夜光照时段', size: 13.5, weight: FontWeight.w700),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final p in const [
+                      ('auto', '自动同步'),
+                      ('dawn', '晨曦'),
+                      ('noon', '正午'),
+                      ('dusk', '黄昏'),
+                      ('night', '夜间'),
+                    ])
+                      ChoiceChip(
+                        label: Text(p.$2),
+                        selected: dayPhaseOverride == p.$1,
+                        showCheckmark: false,
+                        onSelected: (_) {
+                          setState(() => dayPhaseOverride = p.$1);
+                          setModalState(() {});
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                label('气象粒子效果', size: 13.5, weight: FontWeight.w700),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final w in const [
+                      ('auto', '自动同步'),
+                      ('clear', '晴朗'),
+                      ('rain', '降雨'),
+                      ('snow', '降雪'),
+                      ('fog', '轻雾'),
+                    ])
+                      ChoiceChip(
+                        label: Text(w.$2),
+                        selected: weatherOverride == w.$1,
+                        showCheckmark: false,
+                        onSelected: (_) {
+                          setState(() => weatherOverride = w.$1);
+                          setModalState(() {});
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                label(
+                  '仅调整环境光影、夜间建筑窗格暖光及气象粒子，不改变建筑材质本色。',
+                  size: 12.5,
+                  color: pal.muted,
+                ),
+              ],
+            ),
+            actions: [
+              GlassButton(
+                primary: true,
+                text: '完成',
+                onPressed: () => Navigator.of(c).pop(),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget sceneHudBar(bool narrow) {
+    final tempStr = weatherInfo?['tempC'] != null
+        ? '${weatherInfo!['tempC']}°C'
+        : _weatherLabel(effectiveWeather);
+    final phaseShort = dayPhaseOverride == 'auto'
+        ? _dayPhaseLabel(effectiveDayPhase)
+        : _dayPhaseLabel(dayPhaseOverride);
+    return Glass(
+      radius: 24,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GlassButton(
+            compact: true,
+            primary: flowEnabled,
+            icon: Icons.grain_rounded,
+            text: flowEnabled
+                ? (flowDirection == 'out' ? '下课人流' : '上课人流')
+                : '人流',
+            onPressed: () => setState(() {
+              if (!flowEnabled) {
+                flowEnabled = true;
+                _ensureFlowPaths();
+              } else if (flowDirection == 'out') {
+                flowDirection = 'in';
+              } else {
+                flowEnabled = false;
+                flowDirection = 'out';
+              }
+            }),
+          ),
+          const SizedBox(width: 6),
+          GlassButton(
+            compact: true,
+            icon: switch (effectiveWeather) {
+              'rain' => Icons.water_drop_outlined,
+              'snow' => Icons.ac_unit_rounded,
+              'fog' => Icons.blur_on_rounded,
+              _ => (effectiveDayPhase == 'night'
+                  ? Icons.nights_stay_outlined
+                  : Icons.wb_sunny_outlined),
+            },
+            text: narrow ? phaseShort : '$phaseShort · $tempStr',
+            onPressed: openAtmosphereModal,
+          ),
+          if (admin || teacher) ...[
+            const SizedBox(width: 6),
+            GlassButton(
+              compact: true,
+              primary: evacActive,
+              icon: Icons.emergency_share_rounded,
+              text: evacActive ? '疏散中' : '疏散',
+              onPressed: openEvacuationDrillModal,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 
   Widget modelOverlay(bool narrow, Size screenSize) {
     final navW = sidebarOpen ? 268.0 : 68.0;
@@ -1824,6 +2161,17 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               child: wrapUiPauseRegion(
                 globalSearchResultsCard(searchHits, screenSize.height),
               ),
+            ),
+          ),
+
+        // 7b. Bottom-right Liquid Glass 3D Scene HUD (C4 Campus Flow / C5 Daylight & Weather / C6 Evacuation Drill)
+        if (page == 0 && !settingsOpen && !(narrow && searchExpanded) && !(narrow && navOpen))
+          Positioned(
+            key: const ValueKey('overlay-scene-hud'),
+            right: 14,
+            bottom: narrow ? (portraitPopupBottom - 6) : (16 + bottomSafe),
+            child: PointerInterceptor(
+              child: wrapUiPauseRegion(sceneHudBar(narrow)),
             ),
           ),
 
@@ -3176,17 +3524,40 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
           ),
           const SizedBox(height: 14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.end,
             children: [
-              if (navigating) ...[
+              if (!samePoint && !unreachable)
+                GlassButton(
+                  icon: Icons.qr_code_2_rounded,
+                  text: '路线二维码',
+                  onPressed: () {
+                    final url = buildCampusShareUrl(
+                      {
+                        'share': 'route',
+                        'from': routeA,
+                        'to': routeB,
+                      },
+                      api.resolvedOrigin,
+                    );
+                    showShareQrModal(
+                      context: context,
+                      darkMode: widget.darkMode,
+                      title: '分享校内步行路线',
+                      subtitle: '${buildingName(routeA)} → ${buildingName(routeB)}（约 $meters 米）',
+                      url: url,
+                      onNotice: message,
+                    );
+                  },
+                ),
+              if (navigating)
                 GlassButton(
                   icon: Icons.stop_circle_outlined,
                   text: '结束导航',
                   onPressed: stopNavigation,
                 ),
-                const SizedBox(width: 8),
-              ],
               GlassButton(
                 primary: true,
                 icon: Icons.navigation_rounded,
@@ -3477,6 +3848,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
         ],
       ),
+      action: admin
+          ? GlassButton(
+              primary: true,
+              compact: true,
+              icon: Icons.add_business_rounded,
+              text: '新增建筑',
+              onPressed: createBuilding,
+            )
+          : null,
     );
   }
 
@@ -3888,6 +4268,28 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
             actions: [
               GlassButton(
+                text: '分享二维码',
+                icon: Icons.qr_code_2_rounded,
+                onPressed: () {
+                  Navigator.pop(c);
+                  final url = buildCampusShareUrl(
+                    {
+                      'share': 'building',
+                      'id': bid,
+                    },
+                    api.resolvedOrigin,
+                  );
+                  showShareQrModal(
+                    context: context,
+                    darkMode: widget.darkMode,
+                    title: safeStr(liveB['name']),
+                    subtitle: '${safeStr(liveB['kind'])} · 共 ${safeInt(liveB['floors'])} 层',
+                    url: url,
+                    onNotice: message,
+                  );
+                },
+              ),
+              GlassButton(
                 text: '设为导航终点',
                 icon: Icons.alt_route_rounded,
                 onPressed: () {
@@ -3905,7 +4307,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   if (!navOpen) toggleNavPopover();
                 },
               ),
-              if (admin)
+              if (admin) ...[
                 GlassButton(
                   text: '编辑建筑',
                   onPressed: () {
@@ -3913,6 +4315,24 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     editBuilding(liveB);
                   },
                 ),
+                GlassButton(
+                  text: '删除建筑',
+                  onPressed: () async {
+                    Navigator.pop(c);
+                    if (await confirmAction(
+                      title: '确认删除建筑',
+                      body:
+                          '确定要删除「${safeStr(liveB['name'])}」吗？若该建筑下仍有教室或未完成报修工单，系统将自动拦截保护。',
+                      confirmText: '确认删除',
+                    )) {
+                      if (await submit('admin/building/delete', {'id': bid})) {
+                        if (selected == bid) setState(() => selected = '');
+                        message('建筑已删除');
+                      }
+                    }
+                  },
+                ),
+              ],
               GlassButton(
                 primary: true,
                 text: '查看教室',

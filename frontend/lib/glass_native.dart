@@ -99,6 +99,37 @@ Future<String?> readLocalTextFileByPath(String path) async {
   return f.readAsString();
 }
 
+/// A3: Save exported text file (.ics) into app-private support directory on native platforms.
+Future<String?> downloadTextFile(
+  String filename,
+  String content, {
+  String mimeType = 'text/calendar;charset=utf-8',
+}) async {
+  try {
+    final dir = await resolveCampusAppSupportDir();
+    if (dir == null) return null;
+    final cleanName = filename.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    final f = File('${dir.path}${Platform.pathSeparator}$cleanName');
+    await f.writeAsString(content, flush: true);
+    return f.path;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// B7: On native builds without image_picker plugin, returns null so UI displays path/skip gracefully.
+Future<String?> pickLocalImageDataUrl() async => null;
+
+/// A8: Build absolute deep-link URL pointing to the configured backend web origin.
+String buildCampusShareUrl(Map<String, String> params, String fallbackOrigin) {
+  final base = Uri.parse(
+    fallbackOrigin.isNotEmpty ? fallbackOrigin : 'http://localhost:5180',
+  );
+  return base.replace(queryParameters: params).toString();
+}
+
+Map<String, String> readInitialShareParams() => const {};
+
 class AppleNativeGlassLayer extends StatelessWidget {
   final double radius;
   final bool dark;

@@ -64,8 +64,19 @@ class CampusApi {
     return jsonDecode(utf8.decode(r.bodyBytes)) as RowData;
   }
 
-  Future<String> getText(String path) async {
-    final r = await client.get(endpoint(path));
+  Future<RowData> weather() async {
+    final r = await client.get(endpoint('weather'));
+    if (r.statusCode != 200) {
+      throw ApiException('无法读取校园气象信息', statusCode: r.statusCode);
+    }
+    return jsonDecode(utf8.decode(r.bodyBytes)) as RowData;
+  }
+
+  Future<String> getText(
+    String path, [
+    Map<String, String>? queryParameters,
+  ]) async {
+    final r = await client.get(endpoint(path, queryParameters));
     if (r.statusCode >= 400) {
       String message = '下载失败（HTTP ${r.statusCode}）';
       RowData decoded = const {};

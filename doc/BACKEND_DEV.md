@@ -45,9 +45,10 @@ backend/
 | `Courses` | `Id` | 课程表，强关联 `Room`、`ClassId`、`TeacherId`，包含 `StartWeek`、`EndWeek`、`WeekType`（`0`=每周、`1`=仅单周、`2`=仅双周） |
 | `Bookings` | `Id` | 教室预约申请（支持单次与周期批量预约，待审核 24h 超时自动释放） |
 | `Waitlists` | `Id` | 满员候补队列（原预约取消/拒绝/过期或报修完工时按 FIFO 自动递补并推送通知） |
-| `Repairs` | `Id` | 设施报修工单（支持 `ExpectedEnd` 预计恢复时间，到期自动解除维护封锁） |
-| `Announcements` | `Id` | 校园公告（支持 `Pinned` 置顶排序） |
-| `CalendarEvents` | `Id` | 校历节假日与考试周（`kind='holiday'` 自动触发当日全校停课并释放教室） |
+| `Repairs` | `Id` | 设施报修工单（支持 `ExpectedEnd` 预计恢复时间、`Category` 故障分类、`Urgency` 紧急程度、`PhotoData` 压缩照片、`Rating`/`Feedback` 完工满意度评价） |
+| `Announcements` | `Id` | 校园公告（支持 `Pinned` 置顶、`TargetScope`/`TargetValue` 全校/年级/班级定向投放、`PublishAt`/`ExpiresAt` 定时发布与过期自动下架） |
+| `EvacuationPlans` | `Id` | 应急疏散演练预案（事发建筑、场景类型、安全集结点、警戒封控半径、备注与创建人） |
+| `CalendarEvents` | `Id` | 校历节假日与考试周（`kind='holiday'` 自动触发当日全校停课、释放教室并通知受影响的预约人） |
 | `Notifications` | `Id` | 持久化站内通知中心（按收件人保留最近 100 条，支持单条/一键已读） |
 | `Meta` | `Key` | 系统元数据：`version`、`updatedAt`、`semester.name`、`semester.startDate`、`semester.totalWeeks`、`semester.examStartWeek` |
 
@@ -64,6 +65,7 @@ backend/
   1. **主授时**：RFC 5905 UDP 123 端口 NTPv4 协议（依次尝试 `ntp.ntsc.ac.cn`、`ntp.aliyun.com`、`ntp.tencent.com`、`time.apple.com`、`pool.ntp.org`），使用 `((t2-t1)+(t3-t4))/2` 计算时钟偏移。
   2. **次级回退**：若防火墙拦截 UDP 123，自动回退 HTTPS `HEAD` 响应头 `Date` + 半程 RTT 补偿。
   3. **离线兜底**：外网均不可达时平滑维持本地时钟，不阻塞启动。
+- **后台周期巡检（`WaitlistAndMaintenanceSweepWorker`）**：启动 10 秒后及此后每 5 分钟执行一次 `SweepBackground`，在无前台请求时也能自动过期失效待审预约、标记过期候补并通知用户、在报修 `ExpectedEnd` 到期后自动递补候补队列（仅在数据有变更时落盘递增版本号）。
 
 ---
 
@@ -88,7 +90,8 @@ backend/
 | 方法 | 路径 | 权限 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/time` | 公开 | 返回后端 NTP 校准后的 `utcNow`、`campusNow`、`epochMs`、`offsetMs`、`source`、`lastCalibratedAt` |
-| `GET` | `/api/state` | 公开（登录后返回个人/管理视图） | 单一数据源全量状态（含 `version`、`timeCalibration`、`semester`、`calendarEvents`、`buildings`、`rooms`、`courses`、`classes`、`announcements`、`bookings`、`busy`、`waitlists`、`repairs`、`maintenance`、`notifications`） |
+| `GET` | `/api/weather` | 公开 | 15 分钟缓存的 Open-Meteo 校园实时气象与昼夜阶段代理（支持 `CAMPUS_WEATHER_LAT`/`CAMPUS_WEATHER_LON`，离线自动降级） |
+| `GET` | `/api/state` | 公开（登录后返回个人/管理视图） | 单一数据源全量状态（含 `version`、`timeCalibration`、`semester`、`calendarEvents`、`buildings`、`rooms`、`courses`、`classes`、`announcements`、`bookings`、`busy`、`waitlists`、`repairs`、`maintenance`、`notifications`、`evacuationPlans`） |
 | `GET` | `/api/captcha?purpose=login\|register` | 公开（限流） | 获取图形验证码（BMP Base64 + `id`） |
 | `POST` | `/api/login` | 公开（限流） | 账号密码 + 图形验证码登录 |
 | `POST` | `/api/register` | 公开（限流） | 在校学生自助注册并登录 |
@@ -99,27 +102,31 @@ backend/
 | `POST` | `/api/logout` | 任意已登录 | 递增 `SessionVersion` 并吊销 Cookie |
 | `POST` | `/api/profile` | 任意已登录 | 修改姓名/手机号（教师改名同步刷新授课显示名） |
 | `POST` | `/api/password` | 任意已登录 | 校验原密码并更新密码（吊销所有旧会话） |
+| `GET` | `/api/timetable/ics` | 任意已登录 | 导出标准 RFC 5545 `.ics` 完整学期课表（按起止周与单双周展开，跳过法定节假日，支持 `?classId=`/`?teacherId=`/`?roomId=`） |
 | `POST` | `/api/book` | 任意已登录 | 提交单次或按周周期预约（`repeatWeeks`: 1–12） |
 | `POST` | `/api/book/cancel` | 本人 / admin | 取消预约并触发 `PromoteWaitlistForRoomDate` 自动递补 |
 | `POST` | `/api/waitlist` | 任意已登录 | 房间被占时加入候补队列 |
 | `POST` | `/api/waitlist/cancel` | 本人 / admin | 取消候补 |
-| `POST` | `/api/repair` | 任意已登录 | 提交设施报修工单并通知管理员 |
+| `POST` | `/api/repair` | 任意已登录 | 提交设施报修工单（支持故障分类、紧急程度、压缩照片；同位置存在未完成工单时返回 409 `duplicate: true` 需确认 `allowDuplicate`） |
+| `POST` | `/api/repair/rate` | 提交人 / admin | 对已完成报修工单提交 1–5 星满意度评价与文字反馈 |
 | `POST` | `/api/notification/read` | 任意已登录 | 单条已读（`id`）或一键全读（`all: true`） |
-| `POST` | `/api/announce` | teacher / admin | 发布校园公告（支持 `pinned`，全站置顶上限 5 条）并广播站内通知 |
-| `POST` | `/api/announce/update` | 作者 / admin | 编辑公告或切换置顶（遵循置顶上限 5 条） |
+| `POST` | `/api/announce` | teacher / admin | 发布校园公告（支持 `pinned`、`targetScope`/`targetValue` 定向投放、`publishAt`/`expiresAt` 定时上下架）并定向推送通知 |
+| `POST` | `/api/announce/update` | 作者 / admin | 编辑公告（含定向与定时字段）或切换置顶（遵循置顶上限 5 条） |
 | `POST` | `/api/announce/delete` | 作者 / admin | 删除公告 |
+| `POST` | `/api/evacuation/plan` | teacher / admin | 新增或更新应急疏散演练预案 |
+| `POST` | `/api/evacuation/delete` | teacher / admin | 删除应急疏散演练预案 |
 
 ### 管理员接口（`/api/admin/*`，仅 `admin`）
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
 | `POST` | `/api/admin/time/calibrate` | 立即触发一次后端 NTP 标准时间校准 |
 | `POST` | `/api/admin/semester` | 配置学期名称、第一周开学日（自动对齐周一）、总周数与考试周 |
-| `POST` | `/api/admin/calendar` / `/calendar/delete` | 新增/编辑/删除法定节假日停课与校历事件 |
+| `POST` | `/api/admin/calendar` / `/calendar/delete` | 新增/编辑/删除法定节假日停课与校历事件（节假日与已有预约冲突时自动告警预约人） |
 | `POST` | `/api/admin/user` / `/user/delete` / `/role` / `/user/reset-password` | 创建账号、引用检查删除账号、调整角色/停用、强制重置密码 |
 | `POST` | `/api/admin/import-users` | 批量注册学生/教师（最多 500 条，自动生成高熵初始密码并返回一次性导出凭证 `exportToken`） |
 | `GET` | `/api/admin/import-users/export/{token}` | 凭一次性令牌（10 分钟有效、用后即焚）下载带 `Content-Disposition: attachment` 的初始密码 CSV |
 | `POST` | `/api/admin/class` / `/class/delete` | 班级增改删（新建重名/重复 `Id` 返回 409；编辑锁定 `Id`；删除校验无关联学生与课程） |
-| `POST` | `/api/admin/building` | 编辑建筑名称、用途与楼层数 |
+| `POST` | `/api/admin/building` / `/building/delete` | 新增（`isNew: true`）/编辑建筑资料与坐标，及带引用保护的建筑删除（存在教室或未完结报修时拦截） |
 | `POST` | `/api/admin/room` / `/room/delete` | 教室增改删（删除校验无课程、无生效预约、无未完结报修） |
 | `POST` | `/api/admin/course` / `/course/delete` | 课程增改删（含起止周/单双周四维冲突检测 + 师生站内通知） |
 | `POST` | `/api/admin/import` | 批量导入班级、教室与课程（含起止周/单双周、幂等跳过、按班级/教师名自动分发课表与通知） |

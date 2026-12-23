@@ -138,11 +138,21 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Created VARCHAR(64) NOT NULL,
                     Status VARCHAR(32) NOT NULL,
                     ExpectedEnd VARCHAR(64) NOT NULL DEFAULT '',
+                    Category VARCHAR(64) NOT NULL DEFAULT '其他',
+                    Urgency VARCHAR(32) NOT NULL DEFAULT '一般',
+                    PhotoData MEDIUMTEXT,
+                    Rating INT NOT NULL DEFAULT 0,
+                    Feedback VARCHAR(500) NOT NULL DEFAULT '',
                     CONSTRAINT FK_Repairs_Buildings FOREIGN KEY (Building) REFERENCES Buildings(Id),
                     CONSTRAINT FK_Repairs_Users FOREIGN KEY (Owner) REFERENCES Users(Name)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             if (!HasColumn("Repairs", "ExpectedEnd")) Execute("ALTER TABLE Repairs ADD COLUMN ExpectedEnd VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "Category")) Execute("ALTER TABLE Repairs ADD COLUMN Category VARCHAR(64) NOT NULL DEFAULT '其他'");
+            if (!HasColumn("Repairs", "Urgency")) Execute("ALTER TABLE Repairs ADD COLUMN Urgency VARCHAR(32) NOT NULL DEFAULT '一般'");
+            if (!HasColumn("Repairs", "PhotoData")) Execute("ALTER TABLE Repairs ADD COLUMN PhotoData MEDIUMTEXT");
+            if (!HasColumn("Repairs", "Rating")) Execute("ALTER TABLE Repairs ADD COLUMN Rating INT NOT NULL DEFAULT 0");
+            if (!HasColumn("Repairs", "Feedback")) Execute("ALTER TABLE Repairs ADD COLUMN Feedback VARCHAR(500) NOT NULL DEFAULT ''");
 
             Execute("""
                 CREATE TABLE IF NOT EXISTS Announcements (
@@ -152,11 +162,33 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Author VARCHAR(64) NOT NULL,
                     Created VARCHAR(64) NOT NULL,
                     Pinned INT NOT NULL DEFAULT 0,
-                    AuthorId VARCHAR(64) NOT NULL DEFAULT ''
+                    AuthorId VARCHAR(64) NOT NULL DEFAULT '',
+                    TargetScope VARCHAR(32) NOT NULL DEFAULT 'all',
+                    TargetValue VARCHAR(128) NOT NULL DEFAULT '',
+                    PublishAt VARCHAR(64) NOT NULL DEFAULT '',
+                    ExpiresAt VARCHAR(64) NOT NULL DEFAULT ''
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             if (!HasColumn("Announcements", "Pinned")) Execute("ALTER TABLE Announcements ADD COLUMN Pinned INT NOT NULL DEFAULT 0");
             if (!HasColumn("Announcements", "AuthorId")) Execute("ALTER TABLE Announcements ADD COLUMN AuthorId VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Announcements", "TargetScope")) Execute("ALTER TABLE Announcements ADD COLUMN TargetScope VARCHAR(32) NOT NULL DEFAULT 'all'");
+            if (!HasColumn("Announcements", "TargetValue")) Execute("ALTER TABLE Announcements ADD COLUMN TargetValue VARCHAR(128) NOT NULL DEFAULT ''");
+            if (!HasColumn("Announcements", "PublishAt")) Execute("ALTER TABLE Announcements ADD COLUMN PublishAt VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Announcements", "ExpiresAt")) Execute("ALTER TABLE Announcements ADD COLUMN ExpiresAt VARCHAR(64) NOT NULL DEFAULT ''");
+
+            Execute("""
+                CREATE TABLE IF NOT EXISTS EvacuationPlans (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    Name VARCHAR(128) NOT NULL,
+                    IncidentType VARCHAR(64) NOT NULL,
+                    BuildingId VARCHAR(64) NOT NULL,
+                    AssemblyPoint VARCHAR(64) NOT NULL,
+                    BlockRadius DOUBLE NOT NULL,
+                    Note VARCHAR(500) NOT NULL DEFAULT '',
+                    CreatedBy VARCHAR(64) NOT NULL,
+                    Created VARCHAR(64) NOT NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
             Execute("""
                 CREATE TABLE IF NOT EXISTS CalendarEvents (
                     Id VARCHAR(64) PRIMARY KEY,

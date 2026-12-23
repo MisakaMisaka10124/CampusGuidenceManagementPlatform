@@ -385,6 +385,59 @@ extension WorkbenchAndTimetable on _Campus {
                           ),
                           IconButton(
                             visualDensity: VisualDensity.compact,
+                            tooltip: '编辑此校历项',
+                            icon: Icon(
+                              Icons.edit_outlined,
+                              size: 19,
+                              color: pal.accent,
+                            ),
+                            onPressed: () async {
+                              final f = await form(
+                                '编辑校历事件',
+                                [
+                                  _Field(
+                                    'title',
+                                    '事件名称',
+                                    initial: safeStr(ev['title']),
+                                    maxLength: 80,
+                                  ),
+                                  _Field(
+                                    'startDate',
+                                    '开始日期（YYYY-MM-DD）',
+                                    initial: safeStr(ev['startDate']),
+                                    maxLength: 10,
+                                  ),
+                                  _Field(
+                                    'endDate',
+                                    '结束日期（YYYY-MM-DD）',
+                                    initial: safeStr(ev['endDate']),
+                                    maxLength: 10,
+                                  ),
+                                  _Field(
+                                    'kind',
+                                    '事件类型',
+                                    initial: safeStr(ev['kind'], 'holiday'),
+                                    options: const {
+                                      'holiday': '法定节假日（全校自动停课）',
+                                      'exam': '集中考试周',
+                                      'event': '校级活动',
+                                    },
+                                  ),
+                                ],
+                                action: '保存修改',
+                              );
+                              if (f != null &&
+                                  await submit('admin/calendar', {
+                                    'id': ev['id'],
+                                    ...f,
+                                  })) {
+                                message('校历事件已更新');
+                                if (c.mounted) setModalState(() {});
+                              }
+                            },
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
                             tooltip: '删除此校历项',
                             icon: Icon(
                               Icons.delete_outline_rounded,
@@ -1872,6 +1925,11 @@ extension WorkbenchAndTimetable on _Campus {
                 text: '用户增删与角色管理',
                 onPressed: manageRoles,
               ),
+              GlassButton(
+                icon: Icons.emergency_share_rounded,
+                text: '应急疏散与封控推演',
+                onPressed: openEvacuationDrillModal,
+              ),
               if (lastUserImportSummary.isNotEmpty ||
                   lastCourseImportSummary.isNotEmpty ||
                   lastClassRoomImportSummary.isNotEmpty)
@@ -3147,5 +3205,370 @@ extension WorkbenchAndTimetable on _Campus {
         },
       ),
     );
+  }
+
+  // --- C6: Emergency Evacuation Drill & Pre-Plan Management Modal ---
+
+  Future<void> openEvacuationDrillModal() async {
+    if (!admin && !teacher) return;
+    final bChoices = {
+      for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
+    };
+    if (bChoices.isEmpty) {
+      message('暂无建筑数据，请先刷新');
+      return;
+    }
+    String pickedBuilding = bChoices.containsKey(evacIncidentId)
+        ? evacIncidentId
+        : (bChoices.containsKey(selected) ? selected : bChoices.keys.first);
+    String pickedType = evacIncidentType;
+    String pickedAssembly = evacAssemblyId;
+    double radius = evacBlockRadius.clamp(20.0, 180.0);
+    final nameCtrl = TextEditingController();
+    final noteCtrl = TextEditingController();
+
+    final assemblyChoices = {
+      for (final p in CampusNavigator.safeAssemblyPoints)
+        p['id'] as String: p['name'] as String,
+    };
+
+    try {
+      await showGlassModal(
+        builder: (c) => ValueListenableBuilder<int>(
+          valueListenable: dataRevision,
+          builder: (c, _, __) => StatefulBuilder(
+            builder: (c, setModalState) {
+              final incB = _buildingById[pickedBuilding] ?? buildings.first;
+              final bRooms =
+                  rooms.where((r) => r['building'] == pickedBuilding).toList();
+              final bRoomIds = {for (final r in bRooms) safeStr(r['id'])};
+              final todayDate = campusToday;
+              final affectedCourses = rows('courses')
+                  .where(
+                    (x) =>
+                        bRoomIds.contains(safeStr(x['room'])) &&
+                        isCourseActiveOnDate(x, todayDate),
+                  )
+                  .toList();
+              final estStudents = affectedCourses.isEmpty
+                  ? 0
+                  : affectedCourses.fold<int>(0, (acc, x) {
+                      final rm = _roomById[safeStr(x['room'])];
+                      final cap = safeInt(rm?['capacity'], 45);
+                      return acc + math.min(cap, 50);
+                    });
+              final routes = CampusNavigator.buildEvacuationRoutes(
+                incidentBuilding: incB,
+                assemblyPointId: pickedAssembly,
+                blockRadius: radius,
+                buildings: buildings,
+              );
+              final primaryDist = routes.isNotEmpty
+                  ? CampusNavigator.routeDistanceMeters(routes.first).round()
+                  : 0;
+              final plans = rows('evacuationPlans');
+
+              void activateDrillOnScene({
+                required String bId,
+                required String incType,
+                required String asmId,
+                required double rad,
+              }) {
+                final targetB = _buildingById[bId];
+                if (targetB == null) return;
+                final computed = CampusNavigator.buildEvacuationRoutes(
+                  incidentBuilding: targetB,
+                  assemblyPointId: asmId,
+                  blockRadius: rad,
+                  buildings: buildings,
+                );
+                updateView(() {
+                  evacActive = true;
+                  evacIncidentId = bId;
+                  evacIncidentType = incType;
+                  evacAssemblyId = asmId;
+                  evacBlockRadius = rad;
+                  evacRoutes = computed;
+                  evacFocusCount++;
+                });
+                Navigator.of(c).pop();
+                if (page != 0) go(0);
+                message(
+                  '已启动「${safeStr(targetB['name'])}」$incType三维疏散推演（${computed.length} 条避险通道）',
+                );
+              }
+
+              return GlassDialog(
+                maxWidth: 640,
+                title: '应急疏散与封控沙盘推演',
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: GlassSelectField(
+                            title: '事发建筑',
+                            value: pickedBuilding,
+                            choices: bChoices,
+                            expanded: true,
+                            showLabelCaption: true,
+                            onChanged: (v) =>
+                                setModalState(() => pickedBuilding = v),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: GlassSelectField(
+                            title: '应急场景类型',
+                            value: pickedType,
+                            choices: const {
+                              '火情演练': '火情演练',
+                              '道路封控': '道路封控',
+                              '地震应急': '地震应急',
+                              '综合演练': '综合演练',
+                            },
+                            expanded: true,
+                            showLabelCaption: true,
+                            onChanged: (v) =>
+                                setModalState(() => pickedType = v),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    GlassSelectField(
+                      title: '安全应急集结点',
+                      value: pickedAssembly,
+                      choices: assemblyChoices,
+                      expanded: true,
+                      showLabelCaption: true,
+                      onChanged: (v) =>
+                          setModalState(() => pickedAssembly = v),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        label(
+                          '警戒封控半径：${radius.round()} 米',
+                          size: 13.5,
+                          weight: FontWeight.w600,
+                          tabularFigures: true,
+                        ),
+                        Expanded(
+                          child: Slider(
+                            min: 20,
+                            max: 180,
+                            divisions: 16,
+                            value: radius,
+                            onChanged: (v) => setModalState(() => radius = v),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: pal.cardFill,
+                        borderRadius: BorderRadius.circular(HigTokens.rControl),
+                        border: Border.all(color: pal.glassBorder),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          label(
+                            '今日受影响教学评估 · ${safeStr(incB['name'])}',
+                            size: 13.5,
+                            weight: FontWeight.w700,
+                          ),
+                          const SizedBox(height: 4),
+                          label(
+                            '涉及教室 ${bRooms.length} 间 · 今日活跃课程 ${affectedCourses.length} 门 · 估算需疏散约 $estStudents 人 · 已生成 ${routes.length} 条避险通道${primaryDist > 0 ? '（主通道约 $primaryDist 米）' : ''}',
+                            size: 13,
+                            color: pal.muted,
+                            tabularFigures: true,
+                          ),
+                          if (affectedCourses.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            for (final cr in affectedCourses.take(4))
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: label(
+                                  '• ${safeStr(cr['name'])} · ${roomName(safeStr(cr['room']))} · ${className(safeStr(cr['classId']))} · ${clock(safeInt(cr['start']))}-${clock(safeInt(cr['end']))}',
+                                  size: 12.5,
+                                  color: pal.ink,
+                                  tabularFigures: true,
+                                ),
+                              ),
+                            if (affectedCourses.length > 4)
+                              label(
+                                '… 另有 ${affectedCourses.length - 4} 门课程受影响',
+                                size: 12.5,
+                                color: pal.muted,
+                              ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: nameCtrl,
+                            maxLength: 80,
+                            decoration: const InputDecoration(
+                              labelText: '保存为预案名称（可选）',
+                              hintText: '如：主楼秋季消防演练',
+                              counterText: '',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        GlassButton(
+                          compact: true,
+                          icon: Icons.save_outlined,
+                          text: '保存预案',
+                          onPressed: () async {
+                            final pname = nameCtrl.text.trim().isNotEmpty
+                                ? nameCtrl.text.trim()
+                                : '${safeStr(incB['name'])} $pickedType预案';
+                            if (await submit('evacuation/plan', {
+                              'name': pname,
+                              'incidentType': pickedType,
+                              'buildingId': pickedBuilding,
+                              'assemblyPoint': pickedAssembly,
+                              'blockRadius': radius.roundToDouble(),
+                              'note': noteCtrl.text.trim(),
+                            })) {
+                              nameCtrl.clear();
+                              noteCtrl.clear();
+                              message('应急疏散预案已保存');
+                              if (c.mounted) setModalState(() {});
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: noteCtrl,
+                      maxLength: 200,
+                      decoration: const InputDecoration(
+                        labelText: '演练说明 / 指挥备注（可选）',
+                        counterText: '',
+                      ),
+                    ),
+                    if (plans.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      label(
+                        '已保存应急预案（${plans.length}）',
+                        size: 13.5,
+                        weight: FontWeight.w700,
+                      ),
+                      const SizedBox(height: 6),
+                      for (final pl in plans)
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: pal.inputFill,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: pal.glassBorder),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    label(
+                                      '${safeStr(pl['name'])}（${safeStr(pl['incidentType'])}）',
+                                      size: 13.5,
+                                      weight: FontWeight.w600,
+                                    ),
+                                    label(
+                                      '${buildingName(safeStr(pl['buildingId']))} → ${assemblyChoices[safeStr(pl['assemblyPoint'])] ?? safeStr(pl['assemblyPoint'])} · 半径 ${((pl['blockRadius'] as num?) ?? 60).round()}m',
+                                      size: 12,
+                                      color: pal.muted,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              GlassButton(
+                                compact: true,
+                                text: '推演',
+                                onPressed: () => activateDrillOnScene(
+                                  bId: safeStr(pl['buildingId']),
+                                  incType: safeStr(pl['incidentType'], '火情演练'),
+                                  asmId: safeStr(pl['assemblyPoint'], 'track'),
+                                  rad: ((pl['blockRadius'] as num?) ?? 60)
+                                      .toDouble(),
+                                ),
+                              ),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                tooltip: '删除预案',
+                                icon: Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 18,
+                                  color: pal.busyColor,
+                                ),
+                                onPressed: () async {
+                                  if (await submit('evacuation/delete', {
+                                    'id': pl['id'],
+                                  })) {
+                                    if (c.mounted) setModalState(() {});
+                                  }
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+                actions: [
+                  if (evacActive)
+                    GlassButton(
+                      text: '清除沙盘推演',
+                      onPressed: () {
+                        updateView(() {
+                          evacActive = false;
+                          evacRoutes = const [];
+                        });
+                        Navigator.of(c).pop();
+                        message('已清除三维疏散推演覆盖层');
+                      },
+                    ),
+                  GlassButton(
+                    text: '关闭',
+                    onPressed: () => Navigator.of(c).pop(),
+                  ),
+                  GlassButton(
+                    primary: true,
+                    icon: Icons.play_arrow_rounded,
+                    text: '三维沙盘推演',
+                    onPressed: () => activateDrillOnScene(
+                      bId: pickedBuilding,
+                      incType: pickedType,
+                      asmId: pickedAssembly,
+                      rad: radius,
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      );
+    } finally {
+      nameCtrl.dispose();
+      noteCtrl.dispose();
+    }
   }
 }

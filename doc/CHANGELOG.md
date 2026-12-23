@@ -4,6 +4,22 @@
 
 ---
 
+## [Stage 3 / Batch 4 非 AI 增强与遗留闭环] 2026-12-23 (`C4, C5, C6, A3, A8, B7, B8`)
+
+### 三维数字孪生场景增强（`v=13`）
+- **下课/上课道路人流粒子（`C4`）**：`CampusNavigator.buildCampusFlowPaths` 基于真实 4m 路网生成教学楼与食堂/公寓主通道，WebGL 2 上层 `<canvas id="fx">` 渲染黑白银辉流动粒子并支持「下课人流 / 上课人流 / 关闭」一键切换，严格不染色建筑本体。
+- **昼夜光影与实时气象氛围（`C5`）**：后端新增 `GET /api/weather`（15 分钟缓存 Open-Meteo 代理 + 离线降级）；`scene.js` 扩展太阳光/环境光/雾效着色器参数及黄昏/夜间建筑窗格暖光，支持晨曦/正午/黄昏/夜间与晴/雨/雪/雾粒子及手动覆盖。
+- **应急疏散与封控推演（`C6`）**：后端 SQLite/MySQL 同步新增 `EvacuationPlans` 表与 `/api/evacuation/plan`、`/api/evacuation/delete`；`CampusNavigator.buildEvacuationRoutes` 基于警戒半径惩罚计算避险通道；三维场景叠加警戒圈、疏散路径与集结点标识，弹窗实时评估受影响课程与人数并支持预案持久化。
+
+### 个人导出、二维码分享与业务闭环增强
+- **`.ics` 标准日历导出（`A3`）**：后端新增 `GET /api/timetable/ics`（RFC 5545 `VCALENDAR`，按起止周与单双周展开并自动跳过法定节假日）；前端课表页（管理员/教师/学生）一键下载或复制 `.ics` 日历文件。
+- **零依赖纯 Dart 二维码与深链分享（`A8`）**：新增 `frontend/lib/qr_code.dart`（ISO/IEC 18004 QR 编码器 + Liquid Glass 分享弹窗），支持建筑详情、教室详情及步行路线一键生成二维码与只读深链（`?share=building|room|route`），打开即自动定位还原。
+- **报修闭环增强（`B7`）**：SQLite/MySQL `Repairs` 表扩展 `Category / Urgency / PhotoData / Rating / Feedback`，新增重复报修 409 拦截确认（`allowDuplicate`）、浏览器端画布压缩现场图片上传预览及 `POST /api/repair/rate` 1–5 星满意度评价。
+- **公告分级定向与定时上下架（`B8`）**：SQLite/MySQL `Announcements` 表扩展 `TargetScope / TargetValue / PublishAt / ExpiresAt`，支持全校/指定年级/指定班级定向投放与通知、定时发布与到期自动下架。
+- **架构遗留项收口**：补齐建筑新增（`isNew`）与带引用拦截删除（`POST /api/admin/building/delete`）；新增 `WaitlistAndMaintenanceSweepWorker` 每 5 分钟后台清理过期候补与到期维护；校历弹窗补齐单条事件编辑按钮，节假日冲突同步告警已预约用户；桌面非移动平台升级为二维交互式校园平面沙盘并诚实说明 macOS 原生 WebView 现状。
+
+---
+
 ## [Stage 2 / P2 体验、性能、3D 与工程收口] 2026-12-23 (`F-21 ~ F-40, F-47, F-48`)
 
 ### 前端体验与性能

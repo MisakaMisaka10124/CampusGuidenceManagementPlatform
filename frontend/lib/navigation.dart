@@ -187,6 +187,21 @@ class CampusNavigator {
     return true;
   }
 
+  static const List<Map<String, dynamic>> safeAssemblyPoints = [
+    {'id': 'track', 'name': '西侧田径场集结点', 'x': -256.0, 'z': -308.0},
+    {'id': 'courts', 'name': '南侧篮球场集结点', 'x': 184.0, 'z': 480.0},
+    {'id': 'north_plaza', 'name': '北大门广场集结点', 'x': 4.0, 'z': -290.0},
+  ];
+
+  static List<double> entranceOf(String id, Map<String, dynamic> b) {
+    final fixed = _entrances[id];
+    if (fixed != null) return fixed;
+    return [
+      ((b['x'] as num?) ?? 0).toDouble(),
+      ((b['z'] as num?) ?? 0).toDouble(),
+    ];
+  }
+
   static List<List<double>> findRoute(
     String fromId,
     String toId,
@@ -194,14 +209,25 @@ class CampusNavigator {
     Map<String, dynamic> toB,
   ) {
     if (fromId == toId || fromB.isEmpty || toB.isEmpty) return const [];
+    return findRouteByAnchors(
+      entranceOf(fromId, fromB),
+      entranceOf(toId, toB),
+      cacheTag: '$fromId->$toId',
+    );
+  }
 
-    final startAnchor = _entrances[fromId] ??
-        [(fromB['x'] as num).toDouble(), (fromB['z'] as num).toDouble()];
-    final endAnchor = _entrances[toId] ??
-        [(toB['x'] as num).toDouble(), (toB['z'] as num).toDouble()];
-
+  static List<List<double>> findRouteByAnchors(
+    List<double> startAnchor,
+    List<double> endAnchor, {
+    String? cacheTag,
+    List<double>? avoidCenter,
+    double avoidRadius = 0,
+  }) {
+    final avoidKey = (avoidCenter != null && avoidRadius > 0)
+        ? '|av:${avoidCenter[0].toStringAsFixed(0)},${avoidCenter[1].toStringAsFixed(0)},${avoidRadius.toStringAsFixed(0)}'
+        : '';
     final cacheKey =
-        '$fromId->$toId@${startAnchor[0].toStringAsFixed(1)},${startAnchor[1].toStringAsFixed(1)}->${endAnchor[0].toStringAsFixed(1)},${endAnchor[1].toStringAsFixed(1)}';
+        '${cacheTag ?? ''}@${startAnchor[0].toStringAsFixed(1)},${startAnchor[1].toStringAsFixed(1)}->${endAnchor[0].toStringAsFixed(1)},${endAnchor[1].toStringAsFixed(1)}$avoidKey';
     final cached = _routeCache[cacheKey];
     if (cached != null) return cached;
 
@@ -211,6 +237,10 @@ class CampusNavigator {
     final (gx, gz) = _nearestWalkable(endAnchor[0], endAnchor[1]);
     final startIdx = sz * _nx + sx;
     final goalIdx = gz * _nx + gx;
+    final hasAvoid = avoidCenter != null && avoidRadius > 0;
+    final avX = hasAvoid ? avoidCenter[0] : 0.0;
+    final avZ = hasAvoid ? avoidCenter[1] : 0.0;
+    final avR2 = avoidRadius * avoidRadius;
 
     final total = _nx * _nz;
     final gScore = Float64List(total)..fillRange(0, total, double.infinity);
@@ -292,7 +322,21 @@ class CampusNavigator {
         }
         final nIdx = nz * _nx + nx;
         if (closed[nIdx] == 1) continue;
-        final tentative = gScore[cur] + stepCost * (1.0 + pen[nIdx]);
+        double hazardPenalty = 0.0;
+        if (hasAvoid) {
+          final wx = _gx0 + nx * _step;
+          final wz = _gz0 + nz * _step;
+          final dAv2 = (wx - avX) * (wx - avX) + (wz - avZ) * (wz - avZ);
+          if (dAv2 < avR2) {
+            // Allow evacuees starting inside the incident zone to exit radially while strongly penalizing routing back through it
+            final dStart2 =
+                (wx - startAnchor[0]) * (wx - startAnchor[0]) +
+                (wz - startAnchor[1]) * (wz - startAnchor[1]);
+            hazardPenalty = dStart2 < 256.0 ? 2.5 : 42.0;
+          }
+        }
+        final tentative =
+            gScore[cur] + stepCost * (1.0 + pen[nIdx] + hazardPenalty);
         if (tentative < gScore[nIdx]) {
           gScore[nIdx] = tentative;
           parent[nIdx] = cur;
@@ -375,6 +419,84 @@ class CampusNavigator {
     if (_routeCache.length >= 256) _routeCache.clear();
     _routeCache[cacheKey] = pts;
     return pts;
+  }
+
+  /// C4: Real campus road polylines connecting teaching buildings, dining halls, and dormitories.
+  static List<List<List<double>>> buildCampusFlowPaths(
+    List<Map<String, dynamic>> buildings,
+  ) {
+    final byId = {for (final b in buildings) '${b['id']}': b};
+    const pairs = [
+      ('main', 'dining'),
+      ('main', 'home'),
+      ('east', 'dining'),
+      ('east', 'dorm2'),
+      ('west', 'cafe'),
+      ('west', 'home3'),
+      ('arts', 'dining'),
+      ('home', 'dorm4'),
+    ];
+    final out = <List<List<double>>>[];
+    for (final (a, b) in pairs) {
+      final ba = byId[a], bb = byId[b];
+      if (ba == null || bb == null) continue;
+      final r = findRoute(a, b, ba, bb);
+      if (r.length >= 2) out.add(r);
+    }
+    return out;
+  }
+
+  /// C6: Compute hazard-avoiding evacuation corridors from the incident building & nearby buildings to a safe assembly point.
+  static List<List<List<double>>> buildEvacuationRoutes({
+    required Map<String, dynamic> incidentBuilding,
+    required String assemblyPointId,
+    required double blockRadius,
+    required List<Map<String, dynamic>> buildings,
+  }) {
+    final assembly = safeAssemblyPoints.firstWhere(
+      (p) => p['id'] == assemblyPointId,
+      orElse: () => safeAssemblyPoints.first,
+    );
+    final goal = [(assembly['x'] as double), (assembly['z'] as double)];
+    final incId = '${incidentBuilding['id']}';
+    final incCenter = [
+      ((incidentBuilding['x'] as num?) ?? 0).toDouble(),
+      ((incidentBuilding['z'] as num?) ?? 0).toDouble(),
+    ];
+
+    final sources = <Map<String, dynamic>>[incidentBuilding];
+    final others = buildings
+        .where(
+          (b) =>
+              '${b['id']}' != incId &&
+              '${b['id']}' != assemblyPointId &&
+              '${b['kind']}' != '运动',
+        )
+        .toList();
+    others.sort((a, b) {
+      final da =
+          math.pow(((a['x'] as num?) ?? 0) - incCenter[0], 2) +
+          math.pow(((a['z'] as num?) ?? 0) - incCenter[1], 2);
+      final db =
+          math.pow(((b['x'] as num?) ?? 0) - incCenter[0], 2) +
+          math.pow(((b['z'] as num?) ?? 0) - incCenter[1], 2);
+      return da.compareTo(db);
+    });
+    sources.addAll(others.take(2));
+
+    final routes = <List<List<double>>>[];
+    for (final src in sources) {
+      final sid = '${src['id']}';
+      final r = findRouteByAnchors(
+        entranceOf(sid, src),
+        goal,
+        cacheTag: 'evac:$sid->$assemblyPointId',
+        avoidCenter: incCenter,
+        avoidRadius: blockRadius,
+      );
+      if (r.length >= 2) routes.add(r);
+    }
+    return routes;
   }
 
   static double routeDistanceMeters(List<List<double>> pts) {

@@ -13,26 +13,27 @@ frontend/
 ├── lib/
 │   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（带 O(1) 索引缓存与 dataRevision/clockRevision 局部刷新）、HUD 浮层、全局搜索、通知中心、建筑目录
 │   ├── design.dart               # Apple HIG Liquid Glass 设计系统（HigTokens、CampusPalette、Glass、GlassButton、GlassSelectField、GlassSegmentedControl、GlassDialog、GlassSkeletonView、GlassEmptyState）
-│   ├── glass_web.dart            # Web 端深色偏好/预约模板 localStorage 持久化与浏览器本地文件选择器
-│   ├── glass_native.dart         # 原生端应用私有支持目录偏好/预约模板持久化与本地文本读取
-│   ├── resources.dart            # part of main.dart：课表页、教室资源目录、智能找房切换、预约/候补/周期预约、报修工单、校园公告、用户与班级管理、图形验证码登录弹窗
-│   ├── workbench.dart            # part of main.dart：NTP 标准时钟横幅、学期与校历管理弹窗、7天×5节周课表网格（支持跨节长课）、空教室智能找房与实时空闲榜、管理员全权工作台、CSV/JSON 文件与文本批量导入
+│   ├── glass_web.dart            # Web 端深色偏好/预约模板持久化、文本导出(.ics)、压缩图片上传与深链 URL 读写
+│   ├── glass_native.dart         # 原生端应用私有支持目录偏好/预约模板持久化、文本读取与深链辅助
+│   ├── qr_code.dart              # 零依赖纯 Dart ISO/IEC 18004 二维码编码器与 Apple Liquid Glass 分享弹窗（A8）
+│   ├── resources.dart            # part of main.dart：课表页（含 .ics 导出）、教室资源目录、预约/候补、报修工单（分类/紧急度/照片/重复确认/评分）、定向定时公告、建筑增改删、用户与班级管理
+│   ├── workbench.dart            # part of main.dart：NTP 标准时钟横幅、学期与校历管理（增改删）、7天×5节周课表网格、空教室智能找房、应急疏散推演弹窗（C6）、管理员全权工作台与批量导入
 │   ├── time_sync.dart            # 前端标准授时服务（CampusTimeSync：启动校准、每日 00:00 自动校准、教学周次与单双周推算）
 │   ├── time_sync_native.dart     # 原生端 RFC 5905 UDP 123 NTPv4 客户端（失败自动回退 /api/time RTT 校准）
 │   ├── time_sync_web.dart        # Web 端 Cristian RTT 半程延迟补偿授时器（受限于浏览器网络栈，对接后端 /api/time）
-│   ├── navigation.dart           # 4m 精度校园道路/桥梁网格 RLE 解码 + 路径缓存 + A* 寻路与视线平滑（CampusNavigator）
-│   ├── api.dart                  # 统一 API 客户端与 ApiException（保留状态码与批量 results 结构）
+│   ├── navigation.dart           # 4m 精度校园道路/桥梁网格 RLE 解码、A* 寻路、C4 校园人流通道与 C6 警戒避险疏散路径
+│   ├── api.dart                  # 统一 API 客户端（含 /api/weather、带查询参数 getText 与 ApiException）
 │   ├── session_web.dart          # Web 端 BrowserClient（withCredentials）会话实现
 │   ├── session_native.dart       # 原生端持久化 Cookie 会话存储（应用私有支持目录，支持 Cookie 过期与多端重启保持登录）
 │   ├── build_config.dart         # 编译期配置（应用名称、默认后端地址）
 │   └── scene/
 │       ├── scene.dart            # 条件导出三维场景组件
-│       ├── browser.dart          # Web 端 HtmlElementView iframe 桥接（postMessage 同源校验双向通信，v=12）
-│       └── native.dart           # iOS/Android 本地 127.0.0.1 回环 HTTP 资产服务 + 原生 WebView 桥接（macOS 当前使用建筑列表回退视图）
+│       ├── browser.dart          # Web 端 HtmlElementView iframe 桥接（postMessage 同源校验双向通信，v=13）
+│       └── native.dart           # iOS/Android 本地 127.0.0.1 回环 HTTP 资产服务 + 原生 WebView 桥接（v=13）；桌面端提供二维交互式校园平面沙盘
 └── web/
     ├── index.html                # Web 入口（仅清理自身旧版本缓存）
-    ├── scene.html                # WebGL 2 三维校园承载页与纯黑白灰磨砂建筑标注样式（scene.js?v=12）
-    ├── scene.js                  # WebGL 2 渲染器、95 个 OBB 遮挡消隐、首次启动上南下北→大门主楼 FPV 运镜（打断后平滑落位）、建筑深度排序标注、步行路线叠加
+    ├── scene.html                # WebGL 2 三维校园承载页、#fx 粒子层与磨砂标注/疏散覆盖层样式（scene.js?v=13）
+    ├── scene.js                  # WebGL 2 渲染器、95 个 OBB 遮挡消隐、首次 FPV 运镜、C4 道路人流粒子、C5 昼夜光照与雨雪雾氛围（含夜间窗灯，无楼体染色）、C6 应急疏散覆盖层
     └── scene-assets/             # scene.json / campus.bin.gz / materials.jpg / skybox.jpg / campus.webp
 ```
 
@@ -81,8 +82,9 @@ frontend/
   1. 初始镜头定位于上南下北高空俯视图（`TOP_YAW = Math.PI, TOP_PITCH = 1.495, TOP_DIST = 760`）；
   2. 沿三维三次贝塞尔曲线（含轻微无人机侧倾 `fpvRoll`）俯冲拉平至正对北大门与 `A座教学楼` 的主视角（`HERO_YAW = 2.7624, HERO_PITCH = 0.29, HERO_DIST = 215`）；
   3. 任意鼠标/触摸打断立即启动 260ms 平滑落位插值接管镜头，避免突兀跳变；侧边栏不提供重复触发按钮。
-- **纯净建筑渲染与标注**：
-  - 建筑本体保持原生材质与光影（无楼体红黄绿染色与热力覆盖层）。
+- **纯净建筑渲染、氛围增强与标注（`v=13`）**：
+  - 建筑本体保持原生材质与光影（严禁对楼体做红黄绿染色）；`C5` 仅调整天空/太阳/环境光照、雾效及黄昏/夜间建筑窗格暖光，并在 `#fx` 叠加雨/雪/雾气象粒子。
+  - `C4` 在教学楼与食堂/公寓真实道路网上叠加可开关的黑白银辉流动粒子；`C6` 在 `#overlay` 投射警戒封控圈、避险疏散通道与集结点标识。
   - 地图标注与点击拾取统一仅针对建筑物（`A座教学楼`、`B座教学楼`、`C座教学楼`、`一公寓`～`五公寓`、`艺体中心`、`学生食堂`、`小食堂`），不标注或误选桥梁与露天运动场地；采用 DOM 复用池、95 个 OBB 射线遮挡消隐、近到远深度排序防重叠与 `postMessage` 同源校验。
 
 ---
@@ -101,13 +103,14 @@ flutter analyze
 # 3. 构建 Web 生产产物（后端将自动托管 frontend/build/web）
 flutter build web --no-web-resources-cdn
 
-# 4. 可选：构建原生桌面 / 移动包（需配置对应平台 SDK）
+# 4. 可选：构建原生移动包（需配置对应平台 SDK）
 # iOS 需要 Xcode 16+（objectVersion = 60），并复制 ios/Flutter/LocalSigning.xcconfig.example 为 LocalSigning.xcconfig 配置个人 Team ID
 # flutter build apk --dart-define=CAMPUS_API=https://your-domain
 # flutter build ios --no-codesign --dart-define=CAMPUS_API=https://your-domain
-# flutter build macos --dart-define=CAMPUS_API=https://your-domain
+# macOS 桌面端说明：仓库当前未生成 frontend/macos/ 平台工程，桌面模式默认运行二维交互式校园平面沙盘；
+# 若需打包 macOS 原生应用并接入原生 WKWebView，请在本地 macOS 环境先执行 flutter create --platforms=macos .
 ```
 
 > 约定：
-> 1. 修改 `frontend/web/scene.js` 后，需同步递增 `frontend/web/scene.html`、`frontend/web/scene.js`、`frontend/lib/scene/browser.dart` 与 `frontend/lib/scene/native.dart` 中的 `v=12` 版本号并重新执行 `flutter build web`，避免缓存旧脚本。
+> 1. 修改 `frontend/web/scene.js` 后，需同步递增 `frontend/web/scene.html`、`frontend/web/scene.js`、`frontend/lib/scene/browser.dart` 与 `frontend/lib/scene/native.dart` 中的 `v=13` 版本号并重新执行 `flutter build web`，避免缓存旧脚本。
 > 2. 同步代码至 `android` / `ios` 独立构建分支时，**严禁 `git merge`**，请使用仓库根目录的 `./scripts/sync_branches.sh --dry-run` / `./scripts/sync_branches.sh`。

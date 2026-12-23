@@ -42,10 +42,10 @@ dotnet build backend/Campus.csproj -p:DatabaseProvider=MySql
 
 - 模型中的 13 处建筑与设施（`A/B/C座教学楼`、`一公寓`～`五公寓`、`艺体中心`、`学生食堂`、`小食堂`、`田径场`、`篮球场`）按坐标关联；初始化共生成 196 间空间（含 126 间教学/文体教室、68 间公寓/餐饮房间与 2 处露天运动场地）及 630 条每周课程演示数据（含起止周与单双周）。
 - 查询按指定日期、时间、楼层、容量及设备筛选。待审核预约保留时段，相邻时段可分别预约。审核通过前再次检查冲突；支持满员候补 FIFO 自动递补与连续 2–12 周周期预约。
-- 管理员在建筑详情维护名称、用途与楼层，在教室详情编辑设备、容量、教室和每周课程。批量导入接口 `POST /api/admin/import` 支持班级、教室与课程按序校验写入，批量注册接口 `POST /api/admin/import-users` 支持 CSV 导入学生/教师并通过一次性凭证导出初始密码 CSV。
-- 开始处理报修时，对应教室或整栋建筑进入维护状态，工单完成或超过 `ExpectedEnd` 预计恢复时间后自动解除封锁。
-- 校园步行导航基于 4m 精度道路与桥梁网格执行 A* 寻路与视线平滑，距离为模型平面估算。
-- SQLite 与 MySQL 均启用外键强约束、参数化查询与事务同步；静态场景资源通过 `v=12` 版本查询参数配合浏览器缓存；前端按需刷新并在后台定时同步状态。
+- 管理员在建筑目录支持新增、编辑与带引用保护的建筑删除，在教室详情维护设备、容量与每周课程；课表支持一键导出标准 `.ics` 日历文件（自动跳过法定节假日），建筑/教室/步行路线均支持生成只读深链与二维码分享。
+- 报修工单支持故障分类、紧急程度、压缩现场照片上传、同位置重复提交提醒与完工 1–5 星满意度评价；公告支持全校/年级/班级定向投放与定时上下架；后台巡检线程每 5 分钟自动清理过期候补与到期维护状态。
+- 校园步行导航基于 4m 精度道路与桥梁网格执行 A* 寻路与视线平滑，并支持下课/上课道路人流粒子模拟、昼夜光影与实时天气氛围（Open-Meteo 代理 + 离线降级）及管理员/教师应急疏散沙盘推演与预案管理。
+- SQLite 与 MySQL 均启用外键强约束、参数化查询与事务同步；静态场景资源通过 `v=13` 版本查询参数配合浏览器缓存；前端按需刷新并在后台定时同步状态。
 
 ## 场景、多端与分支协作
 
@@ -54,7 +54,7 @@ dotnet build backend/Campus.csproj -p:DatabaseProvider=MySql
 `scripts/build_scene.py` 需要 Python 3 与 Pillow，可重建几何、纹理和实例文件。平面预览图随仓库提供。
 
 - `frontend/lib/api.dart` 与 `session_web.dart` / `session_native.dart` 封装跨端会话客户端：Web 使用同源 Cookie，iOS/Android/macOS 将会话持久化在应用私有支持目录（不写入 `/tmp`）。
-- `frontend/lib/scene/` 通过条件导出隔离渲染桥接：Web 端使用同源 `HtmlElementView` iframe；iOS（`WKWebView`）与 Android（`android.webkit.WebView`）通过 `127.0.0.1` 本地回环服务加载打包的三维 WebGL 2 资产；macOS 桌面端目前使用建筑列表回退视图（原生 WebGL 视图计划于后续阶段补齐）。
+- `frontend/lib/scene/` 通过条件导出隔离渲染桥接：Web 端使用同源 `HtmlElementView` iframe；iOS（`WKWebView`）与 Android（`android.webkit.WebView`）通过 `127.0.0.1` 本地回环服务加载打包的三维 WebGL 2 资产（`v=13`）；桌面端（仓库尚未初始化 `frontend/macos/` 平台工程）当前提供升级版二维交互式校园平面沙盘，支持建筑点击、步行路线与应急疏散预览（如需 macOS 原生 `WKWebView`，需在本地执行 `flutter create --platforms=macos .` 后接入）。
 - **iOS 本地签名说明**：`frontend/ios/Runner.xcodeproj/project.pbxproj` 使用 `objectVersion = 60`（需 **Xcode 16+**），仓库不提交个人 `DEVELOPMENT_TEAM`。本地真机构建请复制 `frontend/ios/Flutter/LocalSigning.xcconfig.example` 为 `LocalSigning.xcconfig`（已加入 `.gitignore`）并填写个人 Team ID。原生构建请使用 `--dart-define=CAMPUS_API=https://你的服务域名` 指向 HTTPS 后端。
 - **三分支同步规范（严禁 `git merge`）**：`main` 分支（前端位于 `frontend/`）与 `android` / `ios` 独立构建分支目录层级不同，**严禁在三分支之间执行 `git merge`**。请始终在 `main` 上提交代码后，使用 `./scripts/sync_branches.sh --dry-run` 预检并执行 `./scripts/sync_branches.sh` 按文件白名单与 SHA-256 校验同步。
 - 界面以整幅三维校园为底图，侧栏、顶栏、内容面板与浮窗均为冷色调纯黑白灰磨砂半透明 Liquid Glass 材质，三维建筑保持原生材质无染色。资料参见 [Apple 材质指南](https://developer.apple.com/design/human-interface-guidelines/materials) 与 [排版指南](https://developer.apple.com/design/human-interface-guidelines/typography)。
