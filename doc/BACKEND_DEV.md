@@ -11,10 +11,11 @@
 backend/
 ├── Campus.csproj             # .NET 10 项目文件；通过 -p:DatabaseProvider=Sqlite|MySql 在编译期切换数据库驱动
 ├── database.props            # 可选本地数据库配置覆盖文件
-├── appsettings.json          # 基础配置（不含明文密码/连接串；MySQL 连接串通过环境变量注入）
+├── appsettings.Example.json  # 基础配置模板（appsettings.json 不入库，按需复制；禁止写入密码/连接串）
+├── ApiRoutes.cs              # 唯一的网络/路由配置：NetworkConfig（默认监听 http://localhost:5180、CAMPUS_URLS、CORS 本机主机、天气接口）与 ApiRoutes（全部 /api/* 路由常量）
 ├── ICampusDatabase.cs           # 统一数据库抽象（含 SupportsFileSnapshot / CreateSnapshot）、Record 反射序列化、ConflictDataException 约束异常定义
 ├── SqliteDatabase.cs            # SQLite 驱动（WAL 模式、外键强约束、VACUUM INTO 在线热快照、自动建表与增量迁移）
-├── MySqlDatabase.cs             # MySQL 驱动（INFORMATION_SCHEMA 增量迁移、Meta.Value TEXT、显式 ORDER BY 排序、连接池恢复）
+├── MySqlDatabase.cs             # MySQL 驱动（库不存在时自动 CREATE DATABASE utf8mb4、INFORMATION_SCHEMA 增量迁移、Meta.Value TEXT、显式 ORDER BY 排序、连接池恢复）
 ├── ReadOnlyKnowledgeService.cs  # 物理隔离纯只读 AI 知识库与教务智能分析引擎（零写库依赖、敏感字段脱敏、可选 LLM 润色自动降级）
 └── Program.cs                   # 全部 HTTP API 路由、安全中间件、CampusClock（NTPv4）、后台巡检、State 领域逻辑与 Store 事务同步
 ```
@@ -35,6 +36,8 @@ backend/
   dotnet build backend/Campus.csproj -p:DatabaseProvider=MySql
   dotnet run --project backend/Campus.csproj -p:DatabaseProvider=MySql --urls http://localhost:5180
   ```
+- **切换逻辑**：`database.props` 给出默认值 `Sqlite`，`Campus.csproj` 依 `DatabaseProvider` 定义 `DB_SQLITE` / `DB_MYSQL` 编译符号并 `Compile Remove` 另一个驱动文件，非法值直接编译失败。运行期不存在双库切换或回退。
+- **首次启动建库**：SQLite 在 `CAMPUS_DATA` 下自动创建 `campus.db`；MySQL 先用原连接串探测，若返回 `UnknownDatabase` 则以去掉 `Database` 的连接执行 `CREATE DATABASE IF NOT EXISTS ... utf8mb4_unicode_ci`（账号需有建库权限），之后两者都自动建表、迁移并写入种子数据。两库数据互不迁移；`VACUUM INTO` 热快照与回滚仅 SQLite（`SupportsFileSnapshot`）。
 
 ### 2.2 核心数据表（单一数据源，SQLite / MySQL 16 表 100% 同步）
 | 表名 | 主键 | 说明 |
@@ -80,7 +83,9 @@ backend/
   - `CAMPUS_ADMIN_PASSWORD`：可选指定首次初始化管理员密码；若显式传入空/纯空白字符串，服务将直接拦截拒绝启动；未设置则随机生成 12 位高熵口令并在控制台单次打印。
   - `CAMPUS_MYSQL_CONNECTION`：MySQL 模式必填连接串。
   - `CAMPUS_LLM_ENDPOINT` / `CAMPUS_LLM_MODEL` / `CAMPUS_LLM_API_KEY`：可选外部大模型只读润色配置（亦可在管理员运营配置中心动态配置，经 `IDataProtector` 加密存储，接口绝不向前端回传明文密钥；未配置或超时自动降级本地规则引擎）。
-  - `CAMPUS_SSO_ISSUER` / `CAMPUS_SSO_PROVIDER`：可选校内统一身份认证（CAS/OIDC）元数据配置。
+  - `CAMPUS_SSO_ISSUER` / `CAMPUS_SSO_PROVIDER`：仅作为元数据回显；统一身份认证尚未实现。
+  - `CAMPUS_URLS`：未传 `--urls` / `ASPNETCORE_URLS` 时的监听地址（默认 `http://localhost:5180`）。
+  - `CAMPUS_WEATHER_LAT` / `CAMPUS_WEATHER_LON`：天气代理坐标覆盖。
 - **鉴权与物理隔离**：
   - `ReadOnlyKnowledgeService` 不持有 `Store` 或 `ICampusDatabase` 引用，仅接收脱敏后的 `CampusReadOnlySnapshot`（剥离密码盐/哈希、手机号、`SessionVersion`、`ApiKeys`、`PhotoData`），并对危险 SQL/写库指令实施前置拦截与全量审计。
   - 首次初始化与旧库迁移自动轮换历史弱口令，标记 `MustChangePassword = 1`；自助注册仅允许 `student` 角色；`SessionVersion` 实现会话级即时吊销；图形验证码绑定 IP/Cookie/用途并全量限流。
@@ -94,13 +99,13 @@ backend/
 ### 公开 / 基础接口
 | 方法 | 路径 | 权限 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/time` | 公开 | 返回后端 NTP 校准后的标准时间与偏差信息 |
+| `GET` | `/api/time` | 公开 | 返回后端 NTP 校准后的标准时间与偏差信息（`calibrated` 标明是否曾成功校准） |
 | `GET` | `/api/weather` | 公开 | 15 分钟缓存的 Open-Meteo 校园实时气象与昼夜阶段代理（离线自动降级） |
 | `GET` | `/api/state` | 公开（登录后返回个人/管理视图） | 单一数据源全量状态（含 `version`、`timeCalibration`、`semester`、`calendarEvents`、`buildings`、`rooms`、`courses`、`classes`、`announcements`、`bookings`、`busy`、`waitlists`、`repairs`、`maintenance`、`notifications`、`evacuationPlans`、`permissions`、`opsConfig`） |
 | `GET` | `/api/captcha?purpose=login\|register` | 公开（限流） | 获取图形验证码（BMP Base64 + `id`） |
 | `POST` | `/api/login` / `/api/register` | 公开（限流） | 登录与在校学生自助注册 |
 | `GET` | `/api/open/sync/snapshot` | `X-API-Key` | 外部教务/BI 只读同步快照（按密钥 `scope` 返回教学楼/教室/班级/课表/校历） |
-| `GET` / `POST` | `/api/sso/status` / `/api/sso/callback` | 公开 | 统一身份认证（CAS/OIDC）配置状态与标准回调占位 |
+| `GET` / `POST` | `/api/sso/status` / `/api/sso/callback` | 公开 | 统一身份认证未实现：status 返回 `implemented=false` 与说明，callback 固定返回 501 |
 
 ### 智能问答与纯只读教务分析接口（`ReadOnlyKnowledgeService`）
 | 方法 | 路径 | 权限 | 说明 |
@@ -118,6 +123,7 @@ backend/
 | `POST` | `/api/book` / `/api/book/cancel` | 任意已登录 / 本人或管理员 | 单次与周期预约（受动态运营规则约束）、取消预约并自动递补候补队列 |
 | `POST` | `/api/waitlist` / `/api/waitlist/cancel` | 任意已登录 / 本人或管理员 | 满员候补登记与取消 |
 | `POST` | `/api/repair` / `/api/repair/rate` | 任意已登录 / 提交人或管理员 | 设施报修（分类/紧急度/压缩照片/重复提醒）与完工 1–5 星满意度评价 |
+| `GET` | `/api/repair/photo?id=` | 提交人 / `repair:manage` / `analytics:read` | 按需读取报修现场照片（`/api/state` 只下发 `hasPhoto`，不再携带 `PhotoData`；无权或不存在均返回 404） |
 | `POST` | `/api/notification/read` | 任意已登录 | 站内通知单条/一键已读 |
 | `POST` | `/api/announce` / `/update` / `/delete` | teacher / admin（或作者） | 校园公告分级定向投放、定时上下架、置顶编辑与删除 |
 | `POST` | `/api/evacuation/plan` / `/delete` | teacher / admin | 应急疏散演练预案增改删 |

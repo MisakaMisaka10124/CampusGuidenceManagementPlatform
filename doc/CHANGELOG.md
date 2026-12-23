@@ -4,6 +4,36 @@
 
 ---
 
+## [Stage 5 / 全量问题清单修复] 2026-12-24 (`F-49 ~ F-80, X-11, X-12`；`F-6` 历史口令轮换由仓库所有者自行处理)
+
+### 工程与配置
+- **恢复可构建**：修复前端分析错误与后端编译错误，`flutter analyze` 0 issues，SQLite / MySQL 两种编译均 0 warning 0 error（MySqlConnector 升级至 2.6.2 消除 NU1902）。
+- **API 集中管理**：后端新增 `backend/ApiRoutes.cs`（`NetworkConfig` + `ApiRoutes`），前端新增 `frontend/lib/api_config.dart`（`ApiHost` + `ApiPaths`），全部主机位与接口路径各自只在一处维护；支持 `CAMPUS_URLS`、`CAMPUS_DEV_HOST`。
+- **MySQL 首次启动自动建库**：连接串中的库不存在时自动 `CREATE DATABASE IF NOT EXISTS ... utf8mb4`；SQLite 继续自动创建 `campus.db`。
+- **仓库卫生**：`backend/appsettings.json` 改为不入库（提供 `appsettings.Example.json`），签名文件与本地 xcconfig 全部 gitignore。
+- **三分支同步脚本**：默认 dry-run，`--apply` 才写入；复用已存在的 worktree；修复 bash 3.2 下变量后紧跟全角字符被误判变量名导致脚本中途退出（此前 `all` 模式会跳过 iOS 分支）。
+
+### 后端口径与安全
+- 候补递补在待审额度已满时只在时段确实空闲时暂留并去重通知；后台巡检的变更即使不递增版本也会在下次写入时补递增。
+- 审核通过前校验申请人存在且未禁用、教学教室校验考试周；周期预约 SeriesId 改为随机 GUID，按系列取消限定本人。
+- 课表导入拒绝空载荷与超过 5000 条，仅在确有变更时更新学期；CSV 导出加公式注入防护（初始密码列除外）；一次性导出限总量与单人数量。
+- 密码重置限流、拒绝禁用账号并写审计；角色变更禁止改自己、有课教师不可改角色、转学生需显式班级；用户与教室删除写审计；回滚快照后吊销全部会话。
+- 注册时班级解析不泄露候选列表；教师解析严格匹配，重名报错；非管理员编辑公告需 `announce:write`。
+- `/api/state` 不再下发报修照片，新增 `GET /api/repair/photo` 按权限按需读取；`/api/time` 增加 `calibrated`，校准失败不再伪造校准时间。
+- SSO 如实返回未实现（status `implemented=false`，callback 501）。
+
+### 前端
+- 所有弹窗首次加载移出 `build`，异步回调统一经 `guardSetter` 防止关闭后 `setState`；智能问答、冲突检测、统计报表弹窗修复竞态与重复请求。
+- 强制改密弹窗提供「退出登录」出口；CSV 解析支持引号字段与 BOM；`.ics` 内容校验；原生端无文件上传/下载能力时如实提示，不再假装成功。
+- 天气每 15 分钟刷新，昼夜阶段统一使用有效值；人流通道按建筑类型数据驱动生成（上限 12 条）；疏散人数按课程班级规模估算。
+- 三维场景 `postMessage` 不再向 `'*'` 发送，资源版本升至 `v=14`。
+
+### 原生壳
+- Android：`compileSdk` / `targetSdk` 36、`minSdk` 24、NDK 钉版，启用预测性返回，`allowBackup=false`；R8 staging release 构建验证通过。
+- iOS：新增 `PrivacyInfo.xcprivacy` 隐私清单并接入工程；模拟器构建验证产物内含清单。
+
+---
+
 ## [Stage 4 / Batch 4 智能化只读知识库与 Batch 5 企业级运营保障] 2026-12-23 (`D1, D4, D5, D6, T-AI1 ~ T-AI5, E1 ~ E7`)
 
 ### 物理隔离纯只读 AI 知识库与教务智能助手（`D1, D4, D5, D6`）

@@ -36,9 +36,15 @@
 - [x] **E3 细粒度 RBAC 权限**：在三角色基础上扩展院系管理员（`dept_admin`）、维修专员（`maintainer`）、只读观察员（`observer`）及自定义权限令牌配置矩阵。
 - [x] **E4 SQLite 一键备份/快照与回滚**：基于 `VACUUM INTO` 生成 WAL 安全在线快照，支持管理员下载与事务级回滚（批量导入课表/用户、归档及回滚前自动创建保护快照）。
 - [x] **E5 学期归档与新学期初始化**：学期末一键只读封存历史课表/预约/工单摘要，支持初始化新学期参数、可选清空本学期排课预约及班级年级递进。
-- [x] **E6 开放同步接口与 SSO 占位**：提供 `X-API-Key`（SHA-256 + 常量时间比对）只读增量快照接口 `/api/open/sync/snapshot`、API Key 生命周期管理及 `/api/sso/status`、`/api/sso/callback` 统一身份认证占位。
+- [x] **E6 开放同步接口**：提供 `X-API-Key`（SHA-256 + 常量时间比对）只读增量快照接口 `/api/open/sync/snapshot` 与 API Key 生命周期管理。
+- [ ] **E6 统一身份认证（SSO）**：目前未实现，`/api/sso/status` 如实返回 `implemented=false`，`/api/sso/callback` 返回 501；接入 CAS/OIDC 前不得宣称支持。
 - [x] **E7 动态运营配置中心**：将预约提前天数、单人待审配额、待审超时释放时长、公告字数上限、AI 频控与外部大模型参数改为管理员后台动态可配。
-- [ ] **全端最终构建与回归验收**：完成 Web、macOS / iOS / Android 端打包回归验证与部署手册核对。
+- [x] **Web / iOS / Android 构建回归**：Web `flutter build web`、Android staging release（R8）、iOS 模拟器构建均已通过。
+- [ ] **macOS 原生工程**：仓库未生成 `frontend/macos/`，桌面端仍为二维沙盘。
+- [x] **MySQL 实库验证**：MySQL 8.4 容器上首次启动自动建库（utf8mb4）、建 16 表并写入种子数据，二次启动复用已有库且不重复写种子。
+- [ ] **F-72 多实例一致性**：`Store` 仍为全表读入 + 差量写回的单实例模型，多实例部署需改为行级读写与乐观锁。
+- [ ] **Android 自适应图标**：仓库只有 Flutter 默认图标，待提供品牌素材后生成 adaptive icon。
+- [ ] **场景硬编码数据**：集结点、建筑入口与 `scene.js` 中 `BUILDING_IDS` 仍与三维模型几何绑定硬编码，改模型时需同步。
 
 ---
 

@@ -22,10 +22,11 @@ frontend/
 │   ├── time_sync_native.dart     # 原生端 RFC 5905 UDP 123 NTPv4 客户端（失败自动回退 /api/time RTT 校准）
 │   ├── time_sync_web.dart        # Web 端 Cristian RTT 半程延迟补偿授时器（受限于浏览器网络栈，对接后端 /api/time）
 │   ├── navigation.dart           # 4m 精度校园道路/桥梁网格 RLE 解码、A* 寻路、C4 校园人流通道与 C6 警戒避险疏散路径
-│   ├── api.dart                  # 统一 API 客户端（含 getJson / getText / send / weather 与 ApiException）
+│   ├── api_config.dart           # 唯一的主机位/路径配置：ApiHost（CAMPUS_API、开发端口 5180、模拟器回环、CAMPUS_DEV_HOST、场景回环、超时、NTP 服务器）与 ApiPaths（全部接口相对路径）；新增接口只改这里
+│   ├── api.dart                  # 统一 API 客户端（含 getJson / getText / send / weather 与 ApiException），地址与路径全部取自 api_config.dart
 │   ├── session_web.dart          # Web 端 BrowserClient（withCredentials）会话实现
 │   ├── session_native.dart       # 原生端持久化 Cookie 会话存储（应用私有支持目录，支持 Cookie 过期与多端重启保持登录）
-│   ├── build_config.dart         # 编译期配置（应用名称、默认后端地址）
+│   ├── build_config.dart         # 编译期配置（应用名称、环境标识；后端地址统一见 api_config.dart）
 │   └── scene/
 │       ├── scene.dart            # 条件导出三维场景组件
 │       ├── browser.dart          # Web 端 HtmlElementView iframe 桥接（postMessage 同源校验双向通信，v=14）
@@ -62,6 +63,10 @@ frontend/
 | **主导航** | 左侧磨砂玻璃列表（支持折叠为 68px 紧凑图标栏）；管理员置顶「管理工作台」 | 底部 4 入口磨砂胶囊（`课表 / 导航 / 预约 / 更多`）；其余模块、账户与深浅色主题收纳进「更多」二级磨砂菜单 |
 | **系统返回** | `Esc` 关闭搜索 | `PopScope` 按「收起搜索 → 关二级菜单/浮窗 → 返回 3D 场景 → 退出」顺序响应 |
 | **3D 互操作** | 所有浮层与弹窗均包裹 `PointerInterceptor` 防止穿透至 WebGL iframe；动画/悬停期间自动暂停场景重绘省电 | 底部悬浮窗叠加 `SafeArea` 与 `maxHeight` 滚动约束 |
+
+> **竖屏布局冻结**：竖屏现有布局（左上搜索钮、右上铃铛、底部 4 入口胶囊）不得改动；新增功能按钮一律放进 `main.dart` 中竖屏「更多功能与设置」二级菜单。
+>
+> **弹窗异步约定**：`showGlassModal` 内的首次加载放在 `WidgetsBinding.instance.addPostFrameCallback` 中触发，不要在 `build` 里直接请求；异步回调更新弹窗状态时使用 `workbench.dart` 的 `guardSetter(context, setModalState)`，避免弹窗关闭后继续 `setState`。
 
 ---
 
@@ -113,4 +118,4 @@ flutter build web --no-web-resources-cdn
 
 > 约定：
 > 1. 修改 `frontend/web/scene.js` 后，需同步递增 `frontend/web/scene.html`、`frontend/web/scene.js`、`frontend/lib/scene/browser.dart` 与 `frontend/lib/scene/native.dart` 中的 `v=14` 版本号并重新执行 `flutter build web`，避免缓存旧脚本。
-> 2. 同步代码至 `android` / `ios` 独立构建分支时，**严禁 `git merge`**，请使用仓库根目录的 `./scripts/sync_branches.sh --dry-run` / `./scripts/sync_branches.sh`。
+> 2. 同步代码至 `android` / `ios` 独立构建分支时，**严禁 `git merge`**，请使用仓库根目录的 `./scripts/sync_branches.sh all`（默认 dry-run）预检，再 `./scripts/sync_branches.sh --apply all` 写入 worktree，分别 analyze / 构建后各自提交。
