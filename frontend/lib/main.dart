@@ -305,6 +305,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   int evacFocusCount = 0;
   RowData? weatherInfo;
   List<List<List<double>>>? _cachedFlowPaths;
+  String _cachedFlowKey = '';
   List<List<List<double>>> evacRoutes = const [];
   List<_BookingTemplate> bookingTemplates = const [];
   final ValueNotifier<int> dataRevision = ValueNotifier<int>(0);
@@ -321,6 +322,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   DateTime? _lastCampusDay;
   double navButtonY = 230;
   Timer? syncTimer;
+  Timer? weatherTimer;
   int requestVersion = 0;
   final scaffold = GlobalKey<ScaffoldState>();
   final TextEditingController globalSearchCtrl = TextEditingController();
@@ -540,13 +542,14 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   String get semesterName {
     final n = safeStr(_semesterMap['name']).trim();
-    return n.isNotEmpty ? n : '2026-2027学年第一学期';
+    return n.isNotEmpty ? n : '当前学期（未同步）';
   }
 
+  // 学期起点以后端为准；未同步时以本周为第 1 周，避免写死某个年份
   DateTime get semesterStartMonday {
     final raw = safeStr(_semesterMap['startDate']).trim();
     final parsed = DateTime.tryParse(raw);
-    return CampusTimeSync.alignMonday(parsed ?? DateTime(2026, 9, 7));
+    return CampusTimeSync.alignMonday(parsed ?? campusToday);
   }
 
   int get totalSemesterWeeks =>
@@ -746,6 +749,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     _lastCampusDay = date;
     _bootstrapSessionAndLoad();
     syncTimer = Timer.periodic(const Duration(seconds: 30), (_) => refresh());
+    weatherTimer = Timer.periodic(
+      const Duration(minutes: 15),
+      (_) => _loadWeather(),
+    );
   }
 
   /// Cold-start persistent session verification (F-41): validates any stored cookie
@@ -821,12 +828,16 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   };
 
   List<List<List<double>>> _ensureFlowPaths() {
-    if (_cachedFlowPaths != null && _cachedFlowPaths!.isNotEmpty) {
+    if (buildings.isEmpty) return const [];
+    final key = buildings
+        .map((b) => '${b['id']}:${b['kind']}:${b['x']}:${b['z']}')
+        .join('|');
+    if (_cachedFlowPaths != null && _cachedFlowKey == key) {
       return _cachedFlowPaths!;
     }
-    if (buildings.isEmpty) return const [];
     final paths = CampusNavigator.buildCampusFlowPaths(buildings);
-    if (paths.isNotEmpty) _cachedFlowPaths = paths;
+    _cachedFlowPaths = paths;
+    _cachedFlowKey = key;
     return paths;
   }
 
@@ -896,6 +907,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   @override
   void dispose() {
     syncTimer?.cancel();
+    weatherTimer?.cancel();
     timeSync.removeListener(_onTimeTick);
     timeSync.dispose();
     globalSearchCtrl.dispose();
@@ -1778,9 +1790,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       'focus': focus,
       'navFocus': navFocus,
       'route': navigating ? currentRoutePoints() : const [],
-      'dayPhase': dayPhaseOverride == 'auto'
-          ? (widget.darkMode ? 'night' : effectiveDayPhase)
-          : dayPhaseOverride,
+      'dayPhase': effectiveDayPhase,
       'weather': effectiveWeather,
       'flowEnabled': flowEnabled,
       'flowDirection': flowDirection,

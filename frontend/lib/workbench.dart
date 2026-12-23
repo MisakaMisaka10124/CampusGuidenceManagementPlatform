@@ -1,5 +1,11 @@
 part of 'main.dart';
 
+/// 弹窗关闭（StatefulBuilder 卸载）后丢弃异步回调里的 setState。
+void Function(VoidCallback) guardSetter(BuildContext c, StateSetter set) =>
+    (fn) {
+      if (c.mounted) set(fn);
+    };
+
 class _BookingTemplate {
   final String title;
   final String roomId;
@@ -2469,7 +2475,13 @@ extension WorkbenchAndTimetable on _Campus {
                   onPressed: busy
                       ? null
                       : () async {
-                          final users = _parseUsersCsv(ctrl.text);
+                          final List<RowData> users;
+                          try {
+                            users = _parseUsersCsv(ctrl.text);
+                          } on FormatException catch (e) {
+                            setModalState(() => summary = 'CSV 格式错误：${e.message}');
+                            return;
+                          }
                           if (users.isEmpty) {
                             message('请先粘贴或输入有效的 CSV 用户数据');
                             return;
@@ -3308,13 +3320,20 @@ extension WorkbenchAndTimetable on _Campus {
                         isCourseActiveOnDate(x, todayDate),
                   )
                   .toList();
-              final estStudents = affectedCourses.isEmpty
-                  ? 0
-                  : affectedCourses.fold<int>(0, (acc, x) {
-                      final rm = _roomById[safeStr(x['room'])];
-                      final cap = safeInt(rm?['capacity'], 45);
-                      return acc + math.min(cap, 50);
-                    });
+              // 同一教室一天多节课是同一批座位，按教室取峰值（班级人数不超过教室容量）再求和
+              final sizes = data?['classSizes'] is Map
+                  ? Map<String, dynamic>.from(data!['classSizes'] as Map)
+                  : const <String, dynamic>{};
+              final peakByRoom = <String, int>{};
+              for (final x in affectedCourses) {
+                final roomId = safeStr(x['room']);
+                final cap = safeInt(_roomById[roomId]?['capacity'], 45);
+                final clsSize = safeInt(sizes[safeStr(x['classId'])], cap);
+                final n = math.min(cap, clsSize > 0 ? clsSize : cap);
+                peakByRoom[roomId] = math.max(peakByRoom[roomId] ?? 0, n);
+              }
+              final estStudents =
+                  peakByRoom.values.fold<int>(0, (acc, n) => acc + n);
               final routes = CampusNavigator.buildEvacuationRoutes(
                 incidentBuilding: incB,
                 assemblyPointId: pickedAssembly,
@@ -3654,21 +3673,27 @@ extension WorkbenchAndTimetable on _Campus {
     final canViewInsights = admin ||
         teacher ||
         hasPermission('analytics:read');
+    // 弹窗关闭后不再 setState；每类请求只采纳最后一次发出的响应
+    bool closed = false;
+    int qaSeq = 0, recSeq = 0;
 
     Future<void> runQa(String question, void Function(VoidCallback) setM) async {
       final q = question.trim();
-      if (q.isEmpty) return;
+      if (q.isEmpty || busy || closed) return;
+      final mySeq = ++qaSeq;
       setM(() {
         busy = true;
         qaError = '';
       });
       try {
         final res = await api.send(ApiPaths.aiQuery, {'question': q});
+        if (closed || mySeq != qaSeq) return;
         setM(() {
           qaResult = res;
           busy = false;
         });
       } catch (e) {
+        if (closed || mySeq != qaSeq) return;
         setM(() {
           qaError = e.toString().replaceFirst('Exception: ', '');
           busy = false;
@@ -3677,6 +3702,8 @@ extension WorkbenchAndTimetable on _Campus {
     }
 
     Future<void> runRecommend(void Function(VoidCallback) setM) async {
+      if (busy || closed) return;
+      final mySeq = ++recSeq;
       setM(() {
         busy = true;
         recNote = '';
@@ -3695,6 +3722,7 @@ extension WorkbenchAndTimetable on _Campus {
         final list = (res['items'] as List? ?? const [])
             .map((e) => Map<String, dynamic>.from(e as Map))
             .toList();
+        if (closed || mySeq != recSeq) return;
         setM(() {
           recItems = list;
           final notice = safeStr(res['notice']);
@@ -3702,6 +3730,7 @@ extension WorkbenchAndTimetable on _Campus {
           busy = false;
         });
       } catch (e) {
+        if (closed || mySeq != recSeq) return;
         setM(() {
           recNote = e.toString().replaceFirst('Exception: ', '');
           busy = false;
@@ -3710,18 +3739,20 @@ extension WorkbenchAndTimetable on _Campus {
     }
 
     Future<void> loadInsights(void Function(VoidCallback) setM) async {
-      if (!canViewInsights || loadingInsights) return;
+      if (!canViewInsights || loadingInsights || closed) return;
       setM(() {
         loadingInsights = true;
         insightsErr = '';
       });
       try {
         final res = await api.getJson(ApiPaths.aiInsights);
+        if (closed) return;
         setM(() {
           insightsData = res;
           loadingInsights = false;
         });
       } catch (e) {
+        if (closed) return;
         setM(() {
           insightsErr = e.toString().replaceFirst('Exception: ', '');
           loadingInsights = false;
@@ -4135,6 +4166,7 @@ extension WorkbenchAndTimetable on _Campus {
         ),
       );
     } finally {
+      closed = true;
       qCtrl.dispose();
       minSeatsCtrl.dispose();
     }
@@ -4161,7 +4193,10 @@ extension WorkbenchAndTimetable on _Campus {
     int endW = math.min(16, totalSemesterWeeks);
     int weekType = 0;
     bool busy = false;
+    bool closed = false;
     RowData? analysis;
+    // 采纳方案时使用检测当时的参数，避免检测后改了表单导致写入与方案不符
+    RowData analyzedParams = const {};
     String errMsg = '';
 
     final roomChoices = {
@@ -4195,29 +4230,34 @@ extension WorkbenchAndTimetable on _Campus {
         builder: (ctx) => StatefulBuilder(
           builder: (c, setModalState) {
             Future<void> runCheck() async {
+              if (busy || closed) return;
+              final params = <String, dynamic>{
+                'room': pickedRoom,
+                'day': pickedDay,
+                'start': pickedStart,
+                'end': pickedEnd,
+                'name': nameCtrl.text.trim().isEmpty ? '拟排课程' : nameCtrl.text.trim(),
+                'classId': pickedClass,
+                'teacherId': pickedTeacher,
+                'startWeek': startW,
+                'endWeek': endW,
+                'weekType': weekType,
+                'requiredEquipment': equipCtrl.text.trim(),
+              };
               setModalState(() {
                 busy = true;
                 errMsg = '';
               });
               try {
-                final res = await api.send(ApiPaths.aiCourseConflicts, {
-                  'room': pickedRoom,
-                  'day': pickedDay,
-                  'start': pickedStart,
-                  'end': pickedEnd,
-                  'name': nameCtrl.text.trim().isEmpty ? '拟排课程' : nameCtrl.text.trim(),
-                  'classId': pickedClass,
-                  'teacherId': pickedTeacher,
-                  'startWeek': startW,
-                  'endWeek': endW,
-                  'weekType': weekType,
-                  'requiredEquipment': equipCtrl.text.trim(),
-                });
+                final res = await api.send(ApiPaths.aiCourseConflicts, params);
+                if (closed) return;
                 setModalState(() {
                   analysis = res;
+                  analyzedParams = params;
                   busy = false;
                 });
               } catch (e) {
+                if (closed) return;
                 setModalState(() {
                   errMsg = e.toString().replaceFirst('Exception: ', '');
                   busy = false;
@@ -4403,21 +4443,21 @@ extension WorkbenchAndTimetable on _Campus {
                                   onPressed: () async {
                                     final ok = await confirmAction(
                                       title: '确认采纳调课方案',
-                                      body: '将《${nameCtrl.text.trim()}》正式排入 ${safeStr(p['roomLabel'])}（星期${'一二三四五六日'[(safeInt(p['day'], 1) - 1).clamp(0, 6)]} ${clock(safeInt(p['start']))}-${clock(safeInt(p['end']))}），确定写入课表吗？',
+                                      body: '将《${safeStr(analyzedParams['name'])}》正式排入 ${safeStr(p['roomLabel'])}（星期${'一二三四五六日'[(safeInt(p['day'], 1) - 1).clamp(0, 6)]} ${clock(safeInt(p['start']))}-${clock(safeInt(p['end']))}），确定写入课表吗？',
                                       confirmText: '确认写入',
                                     );
                                     if (!ok) return;
                                     if (await submit(ApiPaths.adminCourse, {
-                                      'name': nameCtrl.text.trim(),
+                                      'name': analyzedParams['name'],
                                       'room': safeStr(p['room']),
                                       'day': safeInt(p['day'], 1),
                                       'start': safeInt(p['start'], 480),
                                       'end': safeInt(p['end'], 570),
-                                      'classId': pickedClass,
-                                      'teacherId': pickedTeacher,
-                                      'startWeek': startW,
-                                      'endWeek': endW,
-                                      'weekType': weekType,
+                                      'classId': analyzedParams['classId'],
+                                      'teacherId': analyzedParams['teacherId'],
+                                      'startWeek': analyzedParams['startWeek'],
+                                      'endWeek': analyzedParams['endWeek'],
+                                      'weekType': analyzedParams['weekType'],
                                     })) {
                                       if (c.mounted) Navigator.of(c).pop();
                                       message('已按推荐方案完成排课并通知相关师生');
@@ -4448,6 +4488,7 @@ extension WorkbenchAndTimetable on _Campus {
         ),
       );
     } finally {
+      closed = true;
       nameCtrl.dispose();
       equipCtrl.dispose();
     }
@@ -4461,12 +4502,14 @@ extension WorkbenchAndTimetable on _Campus {
   Future<void> openAnalyticsModal() async {
     RowData? report;
     bool loading = true;
+    bool requested = false;
     String err = '';
 
     await showGlassModal<void>(
       builder: (ctx) => StatefulBuilder(
         builder: (c, setModalState) {
-          if (loading && report == null && err.isEmpty) {
+          if (!requested) {
+            requested = true;
             api.getJson(ApiPaths.adminAnalytics).then((res) {
               if (c.mounted) {
                 setModalState(() {
@@ -4619,7 +4662,12 @@ extension WorkbenchAndTimetable on _Campus {
                       csv,
                       mimeType: 'text/csv;charset=utf-8',
                     );
-                    message(saved != null ? '已导出统计报表：$saved' : '已触发统计报表 CSV 下载');
+                    if (saved != null) {
+                      message('已开始下载统计报表：$saved');
+                    } else {
+                      await Clipboard.setData(ClipboardData(text: csv));
+                      message('当前终端不支持直接保存文件，已将统计报表 CSV 内容复制到剪贴板');
+                    }
                   } catch (e) {
                     message(e.toString().replaceFirst('Exception: ', ''));
                   }
@@ -4674,7 +4722,9 @@ extension WorkbenchAndTimetable on _Campus {
           builder: (c, setModalState) {
             if (!booted) {
               booted = true;
-              fetch(setModalState);
+              WidgetsBinding.instance.addPostFrameCallback(
+                (_) => fetch(guardSetter(c, setModalState)),
+              );
             }
             return GlassDialog(
               maxWidth: 680,
@@ -4688,7 +4738,7 @@ extension WorkbenchAndTimetable on _Campus {
                       Expanded(
                         child: TextField(
                           controller: qCtrl,
-                          onSubmitted: (_) => fetch(setModalState),
+                          onSubmitted: (_) => fetch(guardSetter(c, setModalState)),
                           decoration: const InputDecoration(
                             labelText: '按操作人 / 动作 / 摘要检索',
                           ),
@@ -4699,7 +4749,7 @@ extension WorkbenchAndTimetable on _Campus {
                         compact: true,
                         primary: true,
                         text: '检索',
-                        onPressed: () => fetch(setModalState),
+                        onPressed: () => fetch(guardSetter(c, setModalState)),
                       ),
                     ],
                   ),
@@ -4723,7 +4773,7 @@ extension WorkbenchAndTimetable on _Campus {
                           selected: actionFilter == pair.$1,
                           onSelected: (_) {
                             actionFilter = pair.$1;
-                            fetch(setModalState);
+                            fetch(guardSetter(c, setModalState));
                           },
                         ),
                     ],
@@ -4829,7 +4879,9 @@ extension WorkbenchAndTimetable on _Campus {
           builder: (c, setModalState) {
             if (!booted) {
               booted = true;
-              fetch(setModalState);
+              WidgetsBinding.instance.addPostFrameCallback(
+                (_) => fetch(guardSetter(c, setModalState)),
+              );
             }
             return GlassDialog(
               maxWidth: 620,
@@ -4867,7 +4919,7 @@ extension WorkbenchAndTimetable on _Campus {
                                       'label': labelCtrl.text.trim(),
                                     });
                                     message('已生成快照：${safeStr(res['name'])}');
-                                    await fetch(setModalState);
+                                    await fetch(guardSetter(c, setModalState));
                                   } catch (e) {
                                     message(e.toString().replaceFirst('Exception: ', ''));
                                   } finally {
@@ -5006,7 +5058,9 @@ extension WorkbenchAndTimetable on _Campus {
           builder: (c, setModalState) {
             if (!booted) {
               booted = true;
-              fetch(setModalState);
+              WidgetsBinding.instance.addPostFrameCallback(
+                (_) => fetch(guardSetter(c, setModalState)),
+              );
             }
             return GlassDialog(
               maxWidth: 600,
@@ -5109,7 +5163,7 @@ extension WorkbenchAndTimetable on _Campus {
                             });
                             await refresh();
                             message('已完成学期归档（保护快照：${safeStr(res['preArchiveSnapshot'], '无')}）');
-                            await fetch(setModalState);
+                            await fetch(guardSetter(c, setModalState));
                           } catch (e) {
                             message(e.toString().replaceFirst('Exception: ', ''));
                           } finally {
@@ -5163,7 +5217,9 @@ extension WorkbenchAndTimetable on _Campus {
           builder: (c, setModalState) {
             if (!booted) {
               booted = true;
-              fetch(setModalState);
+              WidgetsBinding.instance.addPostFrameCallback(
+                (_) => fetch(guardSetter(c, setModalState)),
+              );
             }
             return GlassDialog(
               maxWidth: 620,
@@ -5243,7 +5299,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   setModalState(() {
                                     freshPlainKey = safeStr(res['apiKey']);
                                   });
-                                  await fetch(setModalState);
+                                  await fetch(guardSetter(c, setModalState));
                                 } catch (e) {
                                   message(e.toString().replaceFirst('Exception: ', ''));
                                 } finally {
@@ -5324,7 +5380,7 @@ extension WorkbenchAndTimetable on _Campus {
                               onPressed: () async {
                                 if (await submit(ApiPaths.adminApiKeyDelete, {'id': k['id']})) {
                                   message('已吊销密钥 ${safeStr(k['name'])}');
-                                  await fetch(setModalState);
+                                  await fetch(guardSetter(c, setModalState));
                                 }
                               },
                             ),
@@ -5384,8 +5440,10 @@ extension WorkbenchAndTimetable on _Campus {
                   keySource = safeStr(res['llmKeySource']);
                   loading = false;
                 });
-              }).catchError((_) {
-                if (c.mounted) setModalState(() => loading = false);
+              }).catchError((Object e) {
+                if (!c.mounted) return;
+                Navigator.of(c).pop();
+                message('读取运营配置失败，未打开编辑以免用空值覆盖：${e.toString().replaceFirst('Exception: ', '')}');
               });
             }
 
