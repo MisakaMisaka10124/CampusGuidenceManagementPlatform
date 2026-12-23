@@ -93,11 +93,23 @@ sealed class SqliteDatabase : ICampusDatabase {
                     Name TEXT NOT NULL,
                     ClassId TEXT NOT NULL,
                     TeacherId TEXT NOT NULL DEFAULT '',
-                    Teacher TEXT NOT NULL
+                    Teacher TEXT NOT NULL,
+                    StartWeek INTEGER NOT NULL DEFAULT 1,
+                    EndWeek INTEGER NOT NULL DEFAULT 18,
+                    WeekType INTEGER NOT NULL DEFAULT 0
                 )
                 """);
             if (!HasColumn("Courses", "TeacherId")) {
                 Execute("ALTER TABLE Courses ADD COLUMN TeacherId TEXT NOT NULL DEFAULT ''");
+            }
+            if (!HasColumn("Courses", "StartWeek")) {
+                Execute("ALTER TABLE Courses ADD COLUMN StartWeek INTEGER NOT NULL DEFAULT 1");
+            }
+            if (!HasColumn("Courses", "EndWeek")) {
+                Execute("ALTER TABLE Courses ADD COLUMN EndWeek INTEGER NOT NULL DEFAULT 18");
+            }
+            if (!HasColumn("Courses", "WeekType")) {
+                Execute("ALTER TABLE Courses ADD COLUMN WeekType INTEGER NOT NULL DEFAULT 0");
             }
 
             Execute("""
@@ -133,7 +145,32 @@ sealed class SqliteDatabase : ICampusDatabase {
                 Execute("ALTER TABLE Repairs ADD COLUMN ExpectedEnd TEXT NOT NULL DEFAULT ''");
             }
 
-            Execute("CREATE TABLE IF NOT EXISTS Announcements (Id TEXT PRIMARY KEY, Title TEXT NOT NULL, Body TEXT NOT NULL, Author TEXT NOT NULL, Created TEXT NOT NULL)");
+            Execute("CREATE TABLE IF NOT EXISTS Announcements (Id TEXT PRIMARY KEY, Title TEXT NOT NULL, Body TEXT NOT NULL, Author TEXT NOT NULL, Created TEXT NOT NULL, Pinned INTEGER NOT NULL DEFAULT 0)");
+            if (!HasColumn("Announcements", "Pinned")) {
+                Execute("ALTER TABLE Announcements ADD COLUMN Pinned INTEGER NOT NULL DEFAULT 0");
+            }
+            Execute("""
+                CREATE TABLE IF NOT EXISTS CalendarEvents (
+                    Id TEXT PRIMARY KEY,
+                    Title TEXT NOT NULL,
+                    StartDate TEXT NOT NULL,
+                    EndDate TEXT NOT NULL,
+                    Kind TEXT NOT NULL
+                )
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS Waitlists (
+                    Id TEXT PRIMARY KEY,
+                    Room TEXT NOT NULL REFERENCES Rooms(Id),
+                    Date TEXT NOT NULL,
+                    Start INTEGER NOT NULL,
+                    End INTEGER NOT NULL,
+                    Purpose TEXT NOT NULL,
+                    Owner TEXT NOT NULL REFERENCES Users(Name),
+                    Status TEXT NOT NULL,
+                    Created TEXT NOT NULL
+                )
+                """);
             Execute("""
                 CREATE TABLE IF NOT EXISTS Notifications (
                     Id TEXT PRIMARY KEY,

@@ -95,11 +95,17 @@ sealed class MySqlDatabase : ICampusDatabase {
                     ClassId VARCHAR(64) NOT NULL,
                     TeacherId VARCHAR(64) NOT NULL DEFAULT '',
                     Teacher VARCHAR(300) NOT NULL,
+                    StartWeek INT NOT NULL DEFAULT 1,
+                    EndWeek INT NOT NULL DEFAULT 18,
+                    WeekType INT NOT NULL DEFAULT 0,
                     KEY IDX_CourseSlots (Room, Day, Start, End),
                     CONSTRAINT FK_Courses_Rooms FOREIGN KEY (Room) REFERENCES Rooms(Id)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             if (!HasColumn("Courses", "TeacherId")) Execute("ALTER TABLE Courses ADD COLUMN TeacherId VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Courses", "StartWeek")) Execute("ALTER TABLE Courses ADD COLUMN StartWeek INT NOT NULL DEFAULT 1");
+            if (!HasColumn("Courses", "EndWeek")) Execute("ALTER TABLE Courses ADD COLUMN EndWeek INT NOT NULL DEFAULT 18");
+            if (!HasColumn("Courses", "WeekType")) Execute("ALTER TABLE Courses ADD COLUMN WeekType INT NOT NULL DEFAULT 0");
 
             Execute("""
                 CREATE TABLE IF NOT EXISTS Bookings (
@@ -141,7 +147,33 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Title VARCHAR(300) NOT NULL,
                     Body TEXT NOT NULL,
                     Author VARCHAR(64) NOT NULL,
-                    Created VARCHAR(64) NOT NULL
+                    Created VARCHAR(64) NOT NULL,
+                    Pinned INT NOT NULL DEFAULT 0
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            if (!HasColumn("Announcements", "Pinned")) Execute("ALTER TABLE Announcements ADD COLUMN Pinned INT NOT NULL DEFAULT 0");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS CalendarEvents (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    Title VARCHAR(300) NOT NULL,
+                    StartDate VARCHAR(16) NOT NULL,
+                    EndDate VARCHAR(16) NOT NULL,
+                    Kind VARCHAR(32) NOT NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS Waitlists (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    Room VARCHAR(64) NOT NULL,
+                    Date VARCHAR(16) NOT NULL,
+                    Start INT NOT NULL,
+                    End INT NOT NULL,
+                    Purpose VARCHAR(300) NOT NULL,
+                    Owner VARCHAR(64) NOT NULL,
+                    Status VARCHAR(32) NOT NULL,
+                    Created VARCHAR(64) NOT NULL,
+                    CONSTRAINT FK_Waitlists_Rooms FOREIGN KEY (Room) REFERENCES Rooms(Id),
+                    CONSTRAINT FK_Waitlists_Users FOREIGN KEY (Owner) REFERENCES Users(Name)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             Execute("""

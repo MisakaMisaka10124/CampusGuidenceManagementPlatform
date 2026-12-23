@@ -13,8 +13,10 @@ import 'build_config.dart';
 import 'design.dart';
 import 'navigation.dart';
 import 'scene/scene.dart';
+import 'time_sync.dart';
 
 part 'resources.dart';
+part 'workbench.dart';
 
 void main() => runApp(const CampusApp());
 
@@ -142,7 +144,7 @@ class Campus extends StatefulWidget {
   State<Campus> createState() => _Campus();
 }
 
-const pages = ['建筑目录', '我的课表', '教室资源', '预约管理', '设施报修', '校园公告'];
+const pages = ['建筑目录', '我的课表', '教室资源', '预约管理', '设施报修', '校园公告', '管理工作台'];
 const icons = [
   Icons.apartment_rounded,
   Icons.calendar_month_rounded,
@@ -150,6 +152,7 @@ const icons = [
   Icons.event_available_rounded,
   Icons.handyman_rounded,
   Icons.campaign_rounded,
+  Icons.space_dashboard_rounded,
 ];
 
 String safeStr(dynamic v) => v?.toString() ?? '';
@@ -219,6 +222,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   CampusPalette get pal => CampusPalette(widget.darkMode);
 
   final api = CampusApi();
+  final timeSync = CampusTimeSync();
   RowData? data;
   String error = '',
       selected = '',
@@ -232,7 +236,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       globalSearchQuery = '',
       adminTimetableMode = 'class',
       adminSelectedClassId = '',
-      adminSelectedTeacherId = '';
+      adminSelectedTeacherId = '',
+      adminSelectedRoomId = '',
+      finderBuilding = '';
   int page = 0,
       _targetPage = 0,
       heatTab = 0,
@@ -243,8 +249,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       floor = 0,
       focus = 0,
       navFocus = 0,
-      introReplay = 0;
+      introReplay = 0,
+      viewingWeek = 0,
+      finderDurationMin = 90,
+      finderMinSeats = 0;
   DateTime date = DateTime.now();
+  DateTime? heatPreviewDate;
   bool heat = false,
       heatExpanded = false,
       navOpen = false,
@@ -257,9 +267,29 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       sidebarOpen = true,
       uiHovering = false,
       syncStale = false,
+      timetableGridMode = true,
+      roomFinderMode = true,
+      finderNeedProjector = false,
+      finderNeedBoard = false,
       _returnToPortraitSettings = false,
       _wasNarrow = false,
       _promptedForcePassword = false;
+  List<_BookingTemplate> bookingTemplates = [
+    const _BookingTemplate(
+      title: '研讨室连排自习',
+      roomId: 'main103',
+      start: 840,
+      end: 960,
+      purpose: '课程小组研讨与自习',
+    ),
+    const _BookingTemplate(
+      title: '晚间社团例会',
+      roomId: 'arts102',
+      start: 1140,
+      end: 1260,
+      purpose: '学生社团每周例会',
+    ),
+  ];
   double navButtonY = 230;
   Timer? timer, syncTimer;
   int requestVersion = 0;
@@ -312,29 +342,87 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   String get currentRole => safeStr(data?['role']);
   int get unreadNotifications => safeInt(data?['unreadNotifications']);
 
-  DateTime get campusNow {
-    final raw = safeStr(data?['serverTime']);
+  DateTime get campusNow => timeSync.campusNow;
+
+  DateTime get campusToday => timeSync.campusToday;
+
+  DateTime get activeHeatDate => heatPreviewDate ?? campusToday;
+
+  RowData get _semesterMap {
+    final raw = data?['semester'];
+    return raw is Map ? Map<String, dynamic>.from(raw) : const {};
+  }
+
+  String get semesterName {
+    final n = safeStr(_semesterMap['name']).trim();
+    return n.isNotEmpty ? n : '2026-2027学年第一学期';
+  }
+
+  DateTime get semesterStartMonday {
+    final raw = safeStr(_semesterMap['startDate']).trim();
     final parsed = DateTime.tryParse(raw);
-    if (parsed != null) {
-      return parsed.toUtc().add(const Duration(hours: 8));
+    return CampusTimeSync.alignMonday(parsed ?? DateTime(2026, 9, 7));
+  }
+
+  int get totalSemesterWeeks =>
+      safeInt(_semesterMap['totalWeeks'], 20).clamp(4, 30);
+
+  int get examStartWeek =>
+      safeInt(_semesterMap['examStartWeek'], 19).clamp(1, totalSemesterWeeks);
+
+  int weekOfDate(DateTime d) => timeSync.weekNumberOf(d, semesterStartMonday);
+
+  int get rawAcademicWeek => weekOfDate(campusToday);
+
+  int get currentAcademicWeek => rawAcademicWeek.clamp(1, totalSemesterWeeks);
+
+  RowData? holidayOn(DateTime d) {
+    final target = day(d);
+    for (final ev in rows('calendarEvents')) {
+      if (safeStr(ev['kind']) != 'holiday') continue;
+      final s = safeStr(ev['startDate']);
+      final e = safeStr(ev['endDate']);
+      if (s.isNotEmpty &&
+          e.isNotEmpty &&
+          target.compareTo(s) >= 0 &&
+          target.compareTo(e) <= 0) {
+        return ev;
+      }
     }
-    return DateTime.now();
+    return null;
   }
 
-  DateTime get campusToday {
-    final n = campusNow;
-    return DateTime(n.year, n.month, n.day);
+  bool courseMatchesWeek(RowData c, int week) {
+    final sw = safeInt(c['startWeek'], 1);
+    final ew = safeInt(c['endWeek'], totalSemesterWeeks);
+    if (week < sw || week > ew) return false;
+    final wt = safeInt(c['weekType'], 0);
+    if (wt == 1 && week.isEven) return false;
+    if (wt == 2 && week.isOdd) return false;
+    return true;
   }
 
-  /// Landscape left sidebar page entries (all roles have consistent access; visitors see guided sign-in empty states on personal pages).
+  bool isCourseActiveOnDate(RowData c, DateTime d) {
+    if (safeInt(c['day']) != d.weekday) return false;
+    if (holidayOn(d) != null) return false;
+    final w = weekOfDate(d);
+    if (w < 1 || w > totalSemesterWeeks) return false;
+    return courseMatchesWeek(c, w);
+  }
+
+  /// Landscape left sidebar page entries (all roles have consistent access; admin gets Management Workbench at top).
   List<int> get visiblePageIndices {
     if (!signed || currentRole.isEmpty) {
       return const [0, 1, 2, 3, 5];
+    }
+    if (admin) {
+      return const [6, 0, 1, 2, 3, 4, 5];
     }
     return const [0, 1, 2, 3, 4, 5];
   }
 
   String pageTitle(int i) => switch ((currentRole, i)) {
+    (_, 6) => '管理工作台',
     ('admin', 1) => '全校课表',
     ('admin', 2) => '教室管理',
     ('admin', 3) => '预约审核',
@@ -404,6 +492,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     child: child,
   );
 
+  void _onTimeTick() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
@@ -417,6 +509,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         setState(() => searchFocused = globalSearchFocus.hasFocus);
       }
     });
+    timeSync.addListener(_onTimeTick);
+    timeSync.start(
+      timeEndpointBuilder: () => api.endpoint('time'),
+      client: api.client,
+    );
+    date = timeSync.campusToday;
+    hour = timeSync.campusNow.hour;
     refresh();
     syncTimer = Timer.periodic(const Duration(seconds: 30), (_) => refresh());
   }
@@ -425,6 +524,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   void dispose() {
     timer?.cancel();
     syncTimer?.cancel();
+    timeSync.removeListener(_onTimeTick);
+    timeSync.dispose();
     globalSearchCtrl.dispose();
     globalSearchFocus.dispose();
     reveal.dispose();
@@ -441,6 +542,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     try {
       final fresh = await api.state();
       if (mounted && version == requestVersion) {
+        final cal = fresh['timeCalibration'];
+        if (cal is Map) {
+          timeSync.absorbBackendFallback(
+            cal['epochMs'],
+            cal['source'] as String?,
+          );
+        }
         final needsForcedPwd =
             fresh['user'] != null && fresh['mustChangePassword'] == true;
         setState(() {
@@ -448,8 +556,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           error = '';
           syncStale = false;
           if (!needsForcedPwd) _promptedForcePassword = false;
-          // Allow visitors to view guided sign-in pages for Timetable (2) & Bookings (4); only reset Repair (5) if logged out
-          if (page == 5 && fresh['user'] == null) {
+          if (viewingWeek <= 0) {
+            viewingWeek = currentAcademicWeek;
+          }
+          if (DateTime(date.year, date.month, date.day).isBefore(campusToday)) {
+            date = campusToday;
+          }
+          // Allow visitors to view guided sign-in pages for Timetable (2) & Bookings (4); reset Repair (5) or Admin Workbench (7) when unauthorized
+          if ((page == 5 && fresh['user'] == null) ||
+              (page == 7 && fresh['admin'] != true)) {
             page = 0;
             _targetPage = 0;
             reveal.value = 0;
@@ -587,6 +702,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             onSelect: () {
               collapseGlobalSearch();
               choose(bId, locate: true);
+              roomFinderMode = false;
               roomBuilding = bId;
               floor = 0;
               roomQuery = rName;
@@ -664,7 +780,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           _GlobalSearchHit(
             category: '课程',
             icon: Icons.menu_book_rounded,
-            title: '$cName · $tName',
+            title: '$cName · $tName [${courseWeekBadge(c)}]',
             subtitle:
                 '星期${'一二三四五六日'[dIdx]} ${clock(safeInt(c['start']))}-${clock(safeInt(c['end']))} · ${roomName(rmId)} · $clsLabel',
             onSelect: () {
@@ -899,23 +1015,71 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     });
   }
 
-  int people(RowData b, int h) {
+  int people(RowData b, int h, [DateTime? forDate]) {
+    final evalD = forDate ?? activeHeatDate;
+    final bid = safeStr(b['id']);
     final kind = safeStr(b['kind']);
-    final bx = safeDouble(b['x']);
-    final peak =
-        {
-          '教学': 10,
-          '生活': 21,
-          '餐饮': 12,
-          '运动': 17,
-          '文体': 16,
-          '交通': 8,
-        }[kind] ??
-        14;
-    return (50 +
-            (bx + 430) * .14 +
-            520 * math.exp(-math.pow((h - peak) / 3.1, 2)))
-        .round();
+    final isHol = holidayOn(evalD) != null;
+    final slotStart = h * 60;
+    final slotEnd = math.min(1440, slotStart + 60);
+
+    // 1. Authoritative course-driven attendance in this building during [slotStart, slotEnd)
+    final roomIds = {
+      for (final r in rooms)
+        if (r['building'] == bid) safeStr(r['id']),
+    };
+    final classSizesRaw = data?['classSizes'];
+    final classSizes = classSizesRaw is Map ? classSizesRaw : const {};
+    int scheduledStudents = 0;
+    if (roomIds.isNotEmpty) {
+      for (final c in rows('courses')) {
+        if (!roomIds.contains(safeStr(c['room']))) continue;
+        if (!isCourseActiveOnDate(c, evalD)) continue;
+        if (safeInt(c['start']) < slotEnd && safeInt(c['end']) > slotStart) {
+          final regCnt = safeInt(classSizes[safeStr(c['classId'])], 0);
+          scheduledStudents += regCnt >= 10 ? regCnt : (38 + regCnt);
+        }
+      }
+      for (final bk in rows('busy')) {
+        if (!roomIds.contains(safeStr(bk['room']))) continue;
+        if (bk['date'] == day(evalD) &&
+            safeInt(bk['start']) < slotEnd &&
+            safeInt(bk['end']) > slotStart) {
+          scheduledStudents += 26;
+        }
+      }
+    }
+
+    // 2. Campus daily schedule & regional baseline curve
+    double gauss(double center, double width) =>
+        math.exp(-math.pow((h - center) / width, 2));
+
+    double baseline = switch (kind) {
+      '教学' =>
+        14 +
+            (h >= 7 && h <= 22 ? 48 * gauss(10.2, 3.2) + 46 * gauss(15.2, 3.4) + 32 * gauss(19.8, 2.2) : 0),
+      '餐饮' =>
+        24 +
+            230 * gauss(7.6, 1.1) +
+            510 * gauss(12.1, 1.25) +
+            470 * gauss(18.0, 1.35),
+      '生活' =>
+        85 +
+            435 * (h <= 7 ? gauss(3.5, 4.2) : (h >= 21 ? gauss(23.0, 2.4) : 0)) +
+            195 * gauss(13.2, 1.3),
+      '运动' =>
+        20 + 115 * gauss(10.0, 2.4) + 310 * gauss(17.4, 2.1),
+      '文体' =>
+        28 + 140 * gauss(14.8, 2.8) + 275 * gauss(19.2, 2.2),
+      '交通' =>
+        22 + 195 * gauss(8.0, 1.2) + 140 * gauss(12.2, 1.3) + 215 * gauss(18.0, 1.5),
+      _ => 40 + 180 * gauss(14.0, 3.5),
+    };
+
+    if (isHol) {
+      baseline *= (kind == '教学' ? 0.42 : 0.68);
+    }
+    return (scheduledStudents + baseline).round();
   }
 
   String status(RowData r, DateTime d, int a, int e) {
@@ -943,7 +1107,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
     bool overlap(RowData x) =>
         x['room'] == r['id'] && safeInt(x['start']) < e && safeInt(x['end']) > a;
-    if (rows('courses').any((x) => safeInt(x['day']) == d.weekday && overlap(x))) {
+    if (rows('courses').any((x) => isCourseActiveOnDate(x, d) && overlap(x))) {
       return '上课';
     }
     if (rows('busy').any((x) => x['date'] == day(d) && overlap(x))) {
@@ -961,7 +1125,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   Map<String, dynamic> buildingSceneData(RowData b) {
     final bid = safeStr(b['id']);
     final bRooms = rooms.where((r) => r['building'] == bid).toList();
-    final evalDate = heat ? campusToday : date;
+    final evalDate = heat ? activeHeatDate : date;
     final evalStart = heat ? hour * 60 : start;
     final evalEnd = heat ? math.min(1440, hour * 60 + 60) : end;
 
@@ -2325,7 +2489,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   /// Portrait Bottom Frosted Capsule with exactly 4 Core Entries: 课表, 导航, 预约, 更多!
   Widget portraitFourTabDock() {
-    final inSecondaryPage = page == 1 || page == 3 || page == 5 || page == 6;
+    final inSecondaryPage =
+        page == 1 || page == 3 || page == 5 || page == 6 || page == 7;
     return SizedBox(
       height: 66,
       child: Padding(
@@ -2511,6 +2676,18 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 ],
               ),
               const SizedBox(height: 10),
+
+              if (admin) ...[
+                featureTile(
+                  icon: Icons.space_dashboard_rounded,
+                  title: '管理员全权工作台',
+                  sub: '全校态势、批量导师生/课表分发与校历周次配置',
+                  active: page == 7,
+                  onTapDown: (d) => revealCenter = d.globalPosition,
+                  onTap: () => go(7, fromPortraitSettings: true),
+                ),
+                const SizedBox(height: 9),
+              ],
 
               // 1. 2x2 Merged Campus Service Tiles (建筑目录 / 教室资源 / 设施报修 / 校园公告)
               Row(
@@ -2933,17 +3110,61 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             const SizedBox(height: 8),
           ],
           Padding(
-            padding: const EdgeInsets.only(bottom: 4),
+            padding: const EdgeInsets.only(bottom: 6),
             child: Wrap(
-              spacing: 12,
-              runSpacing: 4,
+              spacing: 10,
+              runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                GlassButton(
+                  compact: true,
+                  icon: Icons.event_rounded,
+                  text: () {
+                    final d = activeHeatDate;
+                    final w = weekOfDate(d);
+                    final hol = holidayOn(d);
+                    final wTag = hol != null
+                        ? '休·${safeStr(hol['title'])}'
+                        : (w >= 1 && w <= totalSemesterWeeks
+                              ? '第$w周·${w.isOdd ? '单周' : '双周'}'
+                              : '非教学周');
+                    return '推演日：${day(d)}（$wTag）';
+                  }(),
+                  onPressed: () async {
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: activeHeatDate,
+                      firstDate: semesterStartMonday.subtract(
+                        const Duration(days: 30),
+                      ),
+                      lastDate: DateTime(campusToday.year + 2, 12, 31),
+                      builder: (c, child) => PointerInterceptor(child: child!),
+                    );
+                    if (picked != null) {
+                      setState(() => heatPreviewDate = picked);
+                    }
+                  },
+                ),
+                if (heatPreviewDate != null &&
+                    !DateTime(
+                      heatPreviewDate!.year,
+                      heatPreviewDate!.month,
+                      heatPreviewDate!.day,
+                    ).isAtSameMomentAs(campusToday))
+                  GlassButton(
+                    compact: true,
+                    icon: Icons.today_rounded,
+                    text: '回到今日',
+                    onPressed: () => setState(() {
+                      heatPreviewDate = null;
+                      hour = campusNow.hour;
+                    }),
+                  ),
                 _legendDot(pal.freeColor, '低密 <240人'),
                 _legendDot(pal.warnColor, '中密 240–490人'),
                 _legendDot(pal.busyColor, '高密 >490人'),
                 label(
-                  '注：人流为按区域时段模拟估算数据，建筑圆点与着色为真实课表/占用状态',
+                  '注：建筑着色同步所选日期生效排课/预约（含单双周与假期停课），人流按排课班级规模与作息推演',
                   size: HigTokens.footnote,
                   color: pal.muted,
                 ),
@@ -2989,7 +3210,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   );
 
   Widget metricChips() {
-    final evalDate = campusToday;
+    final evalDate = activeHeatDate;
     final evalMin = hour * 60;
     final free = rooms
         .where(
@@ -2998,13 +3219,20 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               '空闲',
         )
         .length;
+    final activeClassesNow = rows('courses')
+        .where(
+          (c) =>
+              isCourseActiveOnDate(c, evalDate) &&
+              safeInt(c['start']) < math.min(1440, evalMin + 60) &&
+              safeInt(c['end']) > evalMin,
+        )
+        .length;
     final items = [
-      (buildings.length, '校园建筑', Icons.apartment_rounded),
-      (rooms.length, '教学与活动室', Icons.meeting_room_rounded),
-      (free, '${clock(evalMin)} 空闲', Icons.door_sliding_outlined),
+      (activeClassesNow, '${clock(evalMin)} 在授课堂', Icons.menu_book_rounded),
+      (free, '${clock(evalMin)} 空闲空间', Icons.door_sliding_outlined),
       (
-        buildings.fold<int>(0, (v, b) => v + people(b, hour)),
-        '模拟估算人数',
+        buildings.fold<int>(0, (v, b) => v + people(b, hour, evalDate)),
+        '课表与作息推演人数',
         Icons.groups_outlined,
       ),
     ];
@@ -3173,12 +3401,14 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                 24,
                               ),
                               children: [
-                                if (page == 2 || syncStale) dataVersionBar(),
+                                if (page == 2 || page == 7 || syncStale)
+                                  dataVersionBar(),
                                 switch (page) {
                                   1 => buildingPanel(),
                                   2 => timetablePage(),
                                   4 => bookingsPage(),
                                   5 => repairsPage(),
+                                  7 => adminWorkbenchPage(),
                                   _ => announcementsPage(),
                                 },
                               ],
@@ -3438,6 +3668,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             'bookings' => 4,
             'repairs' => 5,
             'announcements' => 6,
+            'workbench' => 7,
             _ => 0,
           };
 
@@ -3794,6 +4025,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             text: '查看教室',
             onPressed: () {
               Navigator.pop(c);
+              roomFinderMode = false;
               roomBuilding = safeStr(b['id']);
               floor = 0;
               roomQuery = '';
