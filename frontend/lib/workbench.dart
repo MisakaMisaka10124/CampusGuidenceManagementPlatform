@@ -126,7 +126,7 @@ extension WorkbenchAndTimetable on _Campus {
                         ? null
                         : () async {
                             final clientOk = await timeSync.calibrateNow(
-                              timeEndpoint: api.endpoint('time'),
+                              timeEndpoint: api.endpoint(ApiPaths.time),
                               client: api.client,
                               trigger: 'manual-ui',
                             );
@@ -135,7 +135,7 @@ extension WorkbenchAndTimetable on _Campus {
                             bool refreshOk = true;
                             if (admin) {
                               try {
-                                await api.send('admin/time/calibrate', {});
+                                await api.send(ApiPaths.adminTimeCalibrate, {});
                                 refreshOk = await refresh();
                               } catch (e) {
                                 backendErr = e.toString().replaceFirst(
@@ -248,7 +248,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 ],
                               );
                               if (f != null &&
-                                  await submit('admin/semester', {
+                                  await submit(ApiPaths.adminSemester, {
                                     'name': f['name'],
                                     'startDate': f['startDate'],
                                     'totalWeeks': int.parse(f['totalWeeks']!),
@@ -309,7 +309,7 @@ extension WorkbenchAndTimetable on _Campus {
                             },
                           ),
                         ]);
-                        if (f != null && await submit('admin/calendar', f)) {
+                        if (f != null && await submit(ApiPaths.adminCalendar, f)) {
                           if (c.mounted) setModalState(() {});
                         }
                       },
@@ -427,7 +427,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 action: '保存修改',
                               );
                               if (f != null &&
-                                  await submit('admin/calendar', {
+                                  await submit(ApiPaths.adminCalendar, {
                                     'id': ev['id'],
                                     ...f,
                                   })) {
@@ -445,7 +445,7 @@ extension WorkbenchAndTimetable on _Campus {
                               color: pal.busyColor,
                             ),
                             onPressed: () async {
-                              if (await submit('admin/calendar/delete', {
+                              if (await submit(ApiPaths.adminCalendarDelete, {
                                 'id': ev['id'],
                               })) {
                                 if (c.mounted) setModalState(() {});
@@ -1305,7 +1305,7 @@ extension WorkbenchAndTimetable on _Campus {
       body: '确定要删除《${safeStr(c['name'])}》（${className(safeStr(c['classId']))} · ${roomName(safeStr(c['room']))}）吗？关联师生将收到课表变更通知。',
       confirmText: '确认删除',
     );
-    if (ok && await submit('admin/course/delete', {'id': c['id']})) {
+    if (ok && await submit(ApiPaths.adminCourseDelete, {'id': c['id']})) {
       message('课程已删除并同步通知关联师生');
     }
   }
@@ -2028,7 +2028,7 @@ extension WorkbenchAndTimetable on _Campus {
     }
     try {
       final csv = await api.getText(
-        'admin/import-users/export/$lastUserImportExportToken',
+        ApiPaths.adminImportUsersExport(lastUserImportExportToken),
       );
       updateView(() {
         lastUserImportCsvCache = csv;
@@ -2476,7 +2476,7 @@ extension WorkbenchAndTimetable on _Campus {
                           }
                           setModalState(() => busy = true);
                           try {
-                            final res = await api.send('admin/import-users', {
+                            final res = await api.send(ApiPaths.adminImportUsers, {
                               'users': users,
                             });
                             final rowsList = List<RowData>.from(
@@ -2965,7 +2965,7 @@ extension WorkbenchAndTimetable on _Campus {
 
                           setModalState(() => busy = true);
                           try {
-                            final res = await api.send('admin/import', payload);
+                            final res = await api.send(ApiPaths.adminImport, payload);
                             final rowsList = List<RowData>.from(
                               (res['results'] as List? ?? const []).map(
                                 (e) => Map<String, dynamic>.from(e as Map),
@@ -3195,7 +3195,7 @@ extension WorkbenchAndTimetable on _Campus {
                           }
                           setModalState(() => busy = true);
                           try {
-                            final res = await api.send('admin/import', body);
+                            final res = await api.send(ApiPaths.adminImport, body);
                             final rowsList = List<RowData>.from(
                               (res['results'] as List? ?? const []).map(
                                 (e) => Map<String, dynamic>.from(e as Map),
@@ -3485,7 +3485,7 @@ extension WorkbenchAndTimetable on _Campus {
                             final pname = nameCtrl.text.trim().isNotEmpty
                                 ? nameCtrl.text.trim()
                                 : '${safeStr(incB['name'])} $pickedType预案';
-                            if (await submit('evacuation/plan', {
+                            if (await submit(ApiPaths.evacuationPlan, {
                               'name': pname,
                               'incidentType': pickedType,
                               'buildingId': pickedBuilding,
@@ -3570,7 +3570,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   color: pal.busyColor,
                                 ),
                                 onPressed: () async {
-                                  if (await submit('evacuation/delete', {
+                                  if (await submit(ApiPaths.evacuationDelete, {
                                     'id': pl['id'],
                                   })) {
                                     if (c.mounted) setModalState(() {});
@@ -3656,7 +3656,7 @@ extension WorkbenchAndTimetable on _Campus {
         qaError = '';
       });
       try {
-        final res = await api.send('ai/query', {'question': q});
+        final res = await api.send(ApiPaths.aiQuery, {'question': q});
         setM(() {
           qaResult = res;
           busy = false;
@@ -3675,7 +3675,7 @@ extension WorkbenchAndTimetable on _Campus {
         recNote = '';
       });
       try {
-        final res = await api.send('ai/recommend-rooms', {
+        final res = await api.send(ApiPaths.aiRecommendRooms, {
           'date': day(date),
           'start': start,
           'end': end,
@@ -3690,7 +3690,8 @@ extension WorkbenchAndTimetable on _Campus {
             .toList();
         setM(() {
           recItems = list;
-          recNote = safeStr(res['disclaimer']);
+          final notice = safeStr(res['notice']);
+          recNote = notice.isNotEmpty ? notice : safeStr(res['disclaimer']);
           busy = false;
         });
       } catch (e) {
@@ -3708,7 +3709,7 @@ extension WorkbenchAndTimetable on _Campus {
         insightsErr = '';
       });
       try {
-        final res = await api.getJson('ai/insights');
+        final res = await api.getJson(ApiPaths.aiInsights);
         setM(() {
           insightsData = res;
           loadingInsights = false;
@@ -4192,7 +4193,7 @@ extension WorkbenchAndTimetable on _Campus {
                 errMsg = '';
               });
               try {
-                final res = await api.send('ai/course-conflicts', {
+                final res = await api.send(ApiPaths.aiCourseConflicts, {
                   'room': pickedRoom,
                   'day': pickedDay,
                   'start': pickedStart,
@@ -4399,7 +4400,7 @@ extension WorkbenchAndTimetable on _Campus {
                                       confirmText: '确认写入',
                                     );
                                     if (!ok) return;
-                                    if (await submit('admin/course', {
+                                    if (await submit(ApiPaths.adminCourse, {
                                       'name': nameCtrl.text.trim(),
                                       'room': safeStr(p['room']),
                                       'day': safeInt(p['day'], 1),
@@ -4459,7 +4460,7 @@ extension WorkbenchAndTimetable on _Campus {
       builder: (ctx) => StatefulBuilder(
         builder: (c, setModalState) {
           if (loading && report == null && err.isEmpty) {
-            api.getJson('admin/analytics').then((res) {
+            api.getJson(ApiPaths.adminAnalytics).then((res) {
               if (c.mounted) {
                 setModalState(() {
                   report = res;
@@ -4605,7 +4606,7 @@ extension WorkbenchAndTimetable on _Campus {
                 text: '导出 CSV 报表',
                 onPressed: () async {
                   try {
-                    final csv = await api.getText('admin/analytics/export');
+                    final csv = await api.getText(ApiPaths.adminAnalyticsExport);
                     final saved = await downloadTextFile(
                       'campus-analytics-report.csv',
                       csv,
@@ -4639,7 +4640,7 @@ extension WorkbenchAndTimetable on _Campus {
         err = '';
       });
       try {
-        final res = await api.getJson('admin/audit', {
+        final res = await api.getJson(ApiPaths.adminAudit, {
           if (qCtrl.text.trim().isNotEmpty) 'q': qCtrl.text.trim(),
           if (actionFilter.isNotEmpty) 'action': actionFilter,
           'limit': '120',
@@ -4797,7 +4798,7 @@ extension WorkbenchAndTimetable on _Campus {
         err = '';
       });
       try {
-        final res = await api.getJson('admin/backups');
+        final res = await api.getJson(ApiPaths.adminBackups);
         setM(() {
           supports = res['supportsSnapshot'] == true;
           note = safeStr(res['note']);
@@ -4855,7 +4856,7 @@ extension WorkbenchAndTimetable on _Campus {
                               : () async {
                                   setModalState(() => busy = true);
                                   try {
-                                    final res = await api.send('admin/backup', {
+                                    final res = await api.send(ApiPaths.adminBackup, {
                                       'label': labelCtrl.text.trim(),
                                     });
                                     message('已生成快照：${safeStr(res['name'])}');
@@ -4910,7 +4911,7 @@ extension WorkbenchAndTimetable on _Campus {
                               text: '复制下载链接',
                               onPressed: () async {
                                 final url = api
-                                    .endpoint('admin/backup/download/${safeStr(snap['name'])}')
+                                    .endpoint(ApiPaths.adminBackupDownload(safeStr(snap['name'])))
                                     .toString();
                                 await Clipboard.setData(ClipboardData(text: url));
                                 message('已复制快照下载链接（需保持管理员登录态访问）');
@@ -4932,7 +4933,7 @@ extension WorkbenchAndTimetable on _Campus {
                                       if (!ok) return;
                                       setModalState(() => busy = true);
                                       try {
-                                        final res = await api.send('admin/backup/restore', {
+                                        final res = await api.send(ApiPaths.adminBackupRestore, {
                                           'name': safeStr(snap['name']),
                                         });
                                         await refresh();
@@ -4979,7 +4980,7 @@ extension WorkbenchAndTimetable on _Campus {
     Future<void> fetch(void Function(VoidCallback) setM) async {
       setM(() => loading = true);
       try {
-        final res = await api.getJson('admin/archives');
+        final res = await api.getJson(ApiPaths.adminArchives);
         setM(() {
           archives = (res['items'] as List? ?? const [])
               .map((e) => Map<String, dynamic>.from(e as Map))
@@ -5091,7 +5092,7 @@ extension WorkbenchAndTimetable on _Campus {
                           if (!ok) return;
                           setModalState(() => busy = true);
                           try {
-                            final res = await api.send('admin/semester/archive', {
+                            final res = await api.send(ApiPaths.adminSemesterArchive, {
                               'nextSemesterName': nextNameCtrl.text.trim(),
                               'nextStartDate': nextDateCtrl.text.trim(),
                               'nextTotalWeeks': int.tryParse(nextWeeksCtrl.text.trim()) ?? 20,
@@ -5134,8 +5135,8 @@ extension WorkbenchAndTimetable on _Campus {
     Future<void> fetch(void Function(VoidCallback) setM) async {
       setM(() => loading = true);
       try {
-        final kRes = await api.getJson('admin/api-keys');
-        final sRes = await api.getJson('sso/status');
+        final kRes = await api.getJson(ApiPaths.adminApiKeys);
+        final sRes = await api.getJson(ApiPaths.ssoStatus);
         setM(() {
           keys = (kRes['items'] as List? ?? const [])
               .map((e) => Map<String, dynamic>.from(e as Map))
@@ -5227,7 +5228,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 }
                                 setModalState(() => busy = true);
                                 try {
-                                  final res = await api.send('admin/api-key', {
+                                  final res = await api.send(ApiPaths.adminApiKey, {
                                     'name': keyNameCtrl.text.trim(),
                                     'scope': scope,
                                   });
@@ -5314,7 +5315,7 @@ extension WorkbenchAndTimetable on _Campus {
                               compact: true,
                               text: '吊销',
                               onPressed: () async {
-                                if (await submit('admin/api-key/delete', {'id': k['id']})) {
+                                if (await submit(ApiPaths.adminApiKeyDelete, {'id': k['id']})) {
                                   message('已吊销密钥 ${safeStr(k['name'])}');
                                   await fetch(setModalState);
                                 }
@@ -5362,7 +5363,7 @@ extension WorkbenchAndTimetable on _Campus {
           builder: (c, setModalState) {
             if (!booted) {
               booted = true;
-              api.getJson('admin/config').then((res) {
+              api.getJson(ApiPaths.adminConfig).then((res) {
                 if (!c.mounted) return;
                 advCtrl.text = '${safeInt(res['bookingAdvanceDays'], 180)}';
                 quotaCtrl.text = '${safeInt(res['maxPendingBookings'], 8)}';
@@ -5477,7 +5478,7 @@ extension WorkbenchAndTimetable on _Campus {
                   onPressed: busy
                       ? null
                       : () async {
-                          if (await submit('admin/config', {'clearLlmKey': true})) {
+                          if (await submit(ApiPaths.adminConfig, {'clearLlmKey': true})) {
                             message('已清除数据库加密存储的 LLM API Key');
                             if (c.mounted) Navigator.of(c).pop();
                           }
@@ -5494,7 +5495,7 @@ extension WorkbenchAndTimetable on _Campus {
                       ? null
                       : () async {
                           setModalState(() => busy = true);
-                          final ok = await submit('admin/config', {
+                          final ok = await submit(ApiPaths.adminConfig, {
                             'bookingAdvanceDays': int.tryParse(advCtrl.text.trim()),
                             'maxPendingBookings': int.tryParse(quotaCtrl.text.trim()),
                             'pendingExpireHours': int.tryParse(expCtrl.text.trim()),

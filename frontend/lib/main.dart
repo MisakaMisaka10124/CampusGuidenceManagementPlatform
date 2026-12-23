@@ -739,7 +739,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     });
     timeSync.addListener(_onTimeTick);
     timeSync.start(
-      timeEndpointBuilder: () => api.endpoint('time'),
+      timeEndpointBuilder: () => api.endpoint(ApiPaths.time),
       client: api.client,
     );
     date = timeSync.campusToday;
@@ -911,11 +911,27 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     super.dispose();
   }
 
-  Future<bool> refresh() async {
-    final version = ++requestVersion;
+  Future<bool>? _latestRefresh;
+
+  /// A superseded call resolves with the outcome of the newest refresh, never a bare `true`.
+  Future<bool> refresh() {
+    final run = _refreshOnce(++requestVersion);
+    _latestRefresh = run;
+    return run.then((ok) {
+      final latest = _latestRefresh;
+      if (latest == null || identical(latest, run)) return ok;
+      return latest;
+    });
+  }
+
+  Future<bool> _refreshOnce(int version) async {
     try {
+      await api.flushPendingLogout();
       final fresh = await api.state();
       if (mounted && version == requestVersion) {
+        final prevUser = safeStr(data?['user']);
+        final nextUser = safeStr(fresh['user']);
+        if (prevUser.isNotEmpty && prevUser != nextUser) _clearPrivateCaches();
         final cal = fresh['timeCalibration'];
         if (cal is Map) {
           timeSync.absorbBackendFallback(
@@ -957,8 +973,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             }
           });
         }
+        return true;
       }
-      return true;
+      return version != requestVersion;
     } catch (_) {
       if (mounted && version == requestVersion) {
         setState(() {
@@ -973,7 +990,24 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
   }
 
+  /// Drops everything that belongs to the previous account, including the one-time initial
+  /// password CSV and import reports, so a different user on this device can never see them.
+  void _clearPrivateCaches() {
+    lastUserImportSummary = '';
+    lastUserImportExportToken = '';
+    lastUserImportCsvCache = '';
+    lastCourseImportSummary = '';
+    lastClassRoomImportSummary = '';
+    lastUserImportRows = const [];
+    lastCourseImportRows = const [];
+    lastClassRoomImportRows = const [];
+    adminSelectedClassId = '';
+    adminSelectedTeacherId = '';
+    adminSelectedRoomId = '';
+  }
+
   void _clearLocalAuthView() {
+    _clearPrivateCaches();
     if (data == null) return;
     final cleared = Map<String, dynamic>.from(data!);
     cleared['user'] = null;
@@ -1009,10 +1043,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     _inFlightSubmits.add(lockKey);
     bool serverOk = true;
     try {
-      await api.send('logout', {});
+      await api.send(ApiPaths.logout, {});
     } catch (_) {
       serverOk = false;
-      await api.clearLocalSession();
+      await api.logoutOffline();
     } finally {
       _inFlightSubmits.remove(lockKey);
     }
@@ -1038,18 +1072,19 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   Future<bool> submit(String path, RowData body) async {
     final normalizedPath = path.trim().replaceFirst(RegExp(r'^/+'), '');
     if (mustChangePassword &&
-        normalizedPath != 'password' &&
-        normalizedPath != 'logout' &&
-        normalizedPath != 'login' &&
-        normalizedPath != 'register') {
+        !ApiPaths.passwordGateExempt.contains(normalizedPath)) {
       message('当前账号需先修改初始密码，完成修改后方可执行业务操作');
       changePassword(forced: true);
       return false;
     }
-    if (_inFlightSubmits.contains(normalizedPath)) {
+    // Lock per identical request so a double tap is ignored, while approving a second
+    // item on the same endpoint is still sent.
+    final lockKey = '$normalizedPath ${jsonEncode(body)}';
+    if (_inFlightSubmits.contains(lockKey)) {
+      message('该操作正在提交中，请稍候');
       return false;
     }
-    _inFlightSubmits.add(normalizedPath);
+    _inFlightSubmits.add(lockKey);
     try {
       await api.send(path, body);
       final synced = await refresh();
@@ -1061,7 +1096,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       message(e.toString().replaceFirst('Exception: ', ''));
       return false;
     } finally {
-      _inFlightSubmits.remove(normalizedPath);
+      _inFlightSubmits.remove(lockKey);
     }
   }
 
@@ -3970,7 +4005,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     icon: Icons.done_all_rounded,
                     text: '全部已读',
                     onPressed: () async {
-                      await submit('notification/read', {'all': true});
+                      await submit(ApiPaths.notificationRead, {'all': true});
                       if (c.mounted) setModalState(() {});
                     },
                   )
@@ -4129,7 +4164,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                     ),
                                     onTap: () async {
                                       if (unread) {
-                                        await submit('notification/read', {
+                                        await submit(ApiPaths.notificationRead, {
                                           'id': n['id'],
                                         });
                                       }
@@ -4342,7 +4377,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                           '确定要删除「${safeStr(liveB['name'])}」吗？若该建筑下仍有教室或未完成报修工单，系统将自动拦截保护。',
                       confirmText: '确认删除',
                     )) {
-                      if (await submit('admin/building/delete', {'id': bid})) {
+                      if (await submit(ApiPaths.adminBuildingDelete, {'id': bid})) {
                         if (selected == bid) setState(() => selected = '');
                         message('建筑已删除');
                       }

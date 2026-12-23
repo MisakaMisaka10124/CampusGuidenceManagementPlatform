@@ -361,20 +361,29 @@ sealed class SqliteDatabase : ICampusDatabase {
     public void Sync<T>(string table, List<T> before, List<T> after) where T : notnull {
         var fields = RecordMapping<T>.Properties;
         var key = fields[0].Name;
-        var previous = new Dictionary<object, (object RawKey, T Record)>();
+        var previous = new Dictionary<object, List<(object RawKey, T Record)>>();
         foreach (var v in before) {
             var rawKey = fields[0].GetValue(v)!;
-            previous[NormalizeKey(rawKey)] = (rawKey, v);
+            var norm = NormalizeKey(rawKey);
+            if (!previous.TryGetValue(norm, out var bucket)) previous[norm] = bucket = [];
+            bucket.Add((rawKey, v));
         }
         var changed = string.Join(",", fields.Skip(1).Select(f => $"{f.Name}=excluded.{f.Name}"));
         var sql = $"INSERT INTO {table} ({RecordMapping<T>.Columns}) VALUES ({string.Join(",", fields.Select(_ => "?"))}) ON CONFLICT({key}) DO UPDATE SET {changed}";
         foreach (var record in after) {
             var rawId = fields[0].GetValue(record)!;
-            var normId = NormalizeKey(rawId);
-            if (previous.Remove(normId, out var old) && EqualityComparer<T>.Default.Equals(old.Record, record)) continue;
+            bool unchanged = false;
+            if (previous.Remove(NormalizeKey(rawId), out var olds)) {
+                // SQLite keys are case-sensitive: drop stale case variants so they never coexist.
+                foreach (var o in olds.Where(o => !Equals(o.RawKey, rawId))) {
+                    Execute($"DELETE FROM {table} WHERE {key}=?", o.RawKey);
+                }
+                unchanged = olds.Any(o => Equals(o.RawKey, rawId) && EqualityComparer<T>.Default.Equals(o.Record, record));
+            }
+            if (unchanged) continue;
             Execute(sql, fields.Select(f => f.GetValue(record)).ToArray());
         }
-        foreach (var entry in previous.Values) {
+        foreach (var entry in previous.Values.SelectMany(b => b)) {
             Execute($"DELETE FROM {table} WHERE {key}=?", entry.RawKey);
         }
     }

@@ -6,6 +6,8 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import 'api_config.dart';
+
 const int _maxTrustedOffsetMs = 5 * 60 * 1000; // ±5 minutes anti-skew threshold
 
 /// Native platform standalone RFC 5905 UDP Port 123 NTPv4 calibrator with strict
@@ -17,13 +19,7 @@ Future<(int offsetMs, String source, String? warning)?> platformCalibrateStandar
   http.Client client,
 ) async {
   const ntpEpochOffsetSec = 2208988800;
-  const ntpHosts = [
-    'ntp.ntsc.ac.cn',
-    'ntp.aliyun.com',
-    'ntp.tencent.com',
-    'time.apple.com',
-    'pool.ntp.org',
-  ];
+  const ntpHosts = ApiHost.ntpServers;
   final rng = math.Random.secure();
   String? ntpRejectReason;
 
@@ -73,7 +69,7 @@ Future<(int offsetMs, String source, String? warning)?> platformCalibrateStandar
             if (dg == null) break;
             final recvMs = DateTime.now().toUtc().millisecondsSinceEpoch;
             // Strictly verify source IP, source port 123, and 8-byte Originate echo
-            if (dg.address != targetIp || dg.port != 123) {
+            if (dg.address != targetIp || dg.port != ApiHost.ntpPort) {
               continue;
             }
             if (!matchesOriginate(dg.data)) {
@@ -87,7 +83,7 @@ Future<(int offsetMs, String source, String? warning)?> platformCalibrateStandar
         }
       });
 
-      socket.send(packet, targetIp, 123);
+      socket.send(packet, targetIp, ApiHost.ntpPort);
       final (dg, t4Ms) = await completer.future.timeout(
         const Duration(milliseconds: 1500),
       );

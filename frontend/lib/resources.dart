@@ -196,11 +196,17 @@ extension Resources on _Campus {
       dismissible: !forced,
     );
     if (f != null) {
-      if (await submit('password', f)) {
+      if (await submit(ApiPaths.password, f)) {
         message('密码已安全更新，历史旧会话已失效');
       } else if (forced && mustChangePassword) {
         await changePassword(forced: true);
       }
+    } else if (forced && signed && mustChangePassword) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && signed && mustChangePassword) {
+          changePassword(forced: true);
+        }
+      });
     }
   }
 
@@ -221,7 +227,7 @@ extension Resources on _Campus {
         maxLength: 20,
       ),
     ]);
-    if (f != null && await submit('profile', f)) {
+    if (f != null && await submit(ApiPaths.profile, f)) {
       message('个人资料已更新');
     }
   }
@@ -267,7 +273,7 @@ extension Resources on _Campus {
       message('学生账号必须选择有效的所属班级');
       return;
     }
-    if (await submit('admin/user', f)) {
+    if (await submit(ApiPaths.adminUser, f)) {
       message('账号已创建（首次登录将要求修改初始密码）');
     }
   }
@@ -380,7 +386,7 @@ extension Resources on _Campus {
       );
       if (!ok) return;
       try {
-        final res = await api.send('admin/user/reset-password', {
+        final res = await api.send(ApiPaths.adminUserResetPassword, {
           'name': targetName,
         });
         await refresh();
@@ -447,7 +453,7 @@ extension Resources on _Campus {
         body: '确定要删除账号「$targetName（${safeStr(chosen['realName'])}）」吗？若其名下仍关联授课或未完成预约，系统将自动拦截保护。',
         confirmText: '确认删除',
       );
-      if (ok && await submit('admin/user/delete', {'id': targetName})) {
+      if (ok && await submit(ApiPaths.adminUserDelete, {'id': targetName})) {
         message('已删除用户 $targetName');
       }
       return;
@@ -456,7 +462,7 @@ extension Resources on _Campus {
       message('将账号设为学生时，必须指定有效的所属班级');
       return;
     }
-    if (await submit('admin/role', {
+    if (await submit(ApiPaths.adminRole, {
       'name': targetName,
       'role': f['role'],
       'classId': f['classId'],
@@ -473,8 +479,6 @@ extension Resources on _Campus {
       'announce:write': '校园公告发布与管理 (announce:write)',
       'analytics:read': '统计分析报表与导出 (analytics:read)',
       'audit:read': '系统与 AI 审计日志查看 (audit:read)',
-      'backup:manage': '数据库快照备份管理 (backup:manage)',
-      'config:manage': '动态运营规则配置 (config:manage)',
       'evac:run': '应急疏散沙盘推演 (evac:run)',
     };
     final targetName = safeStr(user['name']);
@@ -482,7 +486,7 @@ extension Resources on _Campus {
     final selected = safeStr(user['permissions'])
         .split(',')
         .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
+        .where(allPermLabels.containsKey)
         .toSet();
     bool busy = false;
 
@@ -548,7 +552,7 @@ extension Resources on _Campus {
                   ? null
                   : () async {
                       setModalState(() => busy = true);
-                      final ok = await submit('admin/user/permissions', {
+                      final ok = await submit(ApiPaths.adminUserPermissions, {
                         'name': targetName,
                         'role': pickedRole,
                         'permissions': selected.join(','),
@@ -628,7 +632,7 @@ extension Resources on _Campus {
           message('班级编号「$newId」已存在，请更换编号或点击原班级进行编辑');
           return;
         }
-        if (await submit('admin/class', {...f, 'id': newId, 'isEdit': false})) {
+        if (await submit(ApiPaths.adminClass, {...f, 'id': newId, 'isEdit': false})) {
           message('班级已添加');
         }
       }
@@ -663,12 +667,12 @@ extension Resources on _Campus {
         body: '确定要删除「${safeStr(k['name'])}（${safeStr(k['id'])}）」吗？',
         confirmText: '确认删除',
       );
-      if (ok && await submit('admin/class/delete', {'id': safeStr(k['id'])})) {
+      if (ok && await submit(ApiPaths.adminClassDelete, {'id': safeStr(k['id'])})) {
         message('班级已删除');
       }
       return;
     }
-    await submit('admin/class', {
+    await submit(ApiPaths.adminClass, {
       'id': safeStr(k['id']),
       'name': f['name'],
       'grade': f['grade'],
@@ -900,7 +904,7 @@ extension Resources on _Campus {
     String fileName = 'campus-timetable.ics',
   }) async {
     try {
-      final ics = await api.getText('timetable/ics', query);
+      final ics = await api.getText(ApiPaths.timetableIcs, query);
       final saved = await downloadTextFile(
         fileName,
         ics,
@@ -1097,7 +1101,7 @@ extension Resources on _Campus {
                                         compact: true,
                                         text: isPinned ? '取消置顶' : '置顶',
                                         onPressed: () =>
-                                            submit('announce/update', {
+                                            submit(ApiPaths.announceUpdate, {
                                               'id': a['id'],
                                               'pinned': isPinned ? 0 : 1,
                                             }),
@@ -1117,7 +1121,7 @@ extension Resources on _Campus {
                                                 '确定要删除公告《${safeStr(a['title'])}》吗？',
                                             confirmText: '删除',
                                           )) {
-                                            await submit('announce/delete', {
+                                            await submit(ApiPaths.announceDelete, {
                                               'id': a['id'],
                                             });
                                           }
@@ -1316,7 +1320,7 @@ extension Resources on _Campus {
                           'expiresAt': expCtrl.text.trim(),
                         };
                         final ok = await submit(
-                          isEdit ? 'announce/update' : 'announce',
+                          isEdit ? ApiPaths.announceUpdate : ApiPaths.announce,
                           payload,
                         );
                         if (ok) {
@@ -1378,7 +1382,7 @@ extension Resources on _Campus {
       action: '创建建筑',
     );
     if (f != null) {
-      if (await submit('admin/building', {
+      if (await submit(ApiPaths.adminBuilding, {
         'id': (f['id'] ?? '').trim(),
         'name': (f['name'] ?? '').trim(),
         'kind': (f['kind'] ?? '教学').trim(),
@@ -1404,7 +1408,7 @@ extension Resources on _Campus {
       ),
     ]);
     if (f != null) {
-      await submit('admin/building', {
+      await submit(ApiPaths.adminBuilding, {
         ...b,
         ...f,
         'floors': int.parse(f['floors']!),
@@ -1455,7 +1459,7 @@ extension Resources on _Campus {
       ),
     ]);
     if (f != null) {
-      await submit('admin/room', {
+      await submit(ApiPaths.adminRoom, {
         ...f,
         'id': safeStr(r?['id']),
         'floor': int.parse(f['floor']!),
@@ -1562,7 +1566,7 @@ extension Resources on _Campus {
       ),
     ]);
     if (f != null) {
-      if (await submit('admin/course', {
+      if (await submit(ApiPaths.adminCourse, {
         'id': safeStr(course?['id']),
         'room': r['id'],
         'name': f['name'],
@@ -1669,7 +1673,7 @@ extension Resources on _Campus {
     final f = await form(
       '预约 ${roomName(snapRoomId)}（${day(snapDate)} ${clock(snapStart)}-${clock(snapEnd)}）',
       [
-        _Field('purpose', '预约用途', initial: initialPurpose, maxLength: 260),
+        _Field('purpose', '预约用途', initial: initialPurpose, maxLength: 260, maxLines: 3),
         _Field(
           'repeatWeeks',
           '预约周期',
@@ -1694,11 +1698,11 @@ extension Resources on _Campus {
       action: '提交申请',
     );
     if (f == null) return;
-    if (_inFlightSubmits.contains('book')) return;
-    _inFlightSubmits.add('book');
+    if (_inFlightSubmits.contains(ApiPaths.book)) return;
+    _inFlightSubmits.add(ApiPaths.book);
     final rep = int.tryParse(f['repeatWeeks'] ?? '1') ?? 1;
     try {
-      final res = await api.send('book', {
+      final res = await api.send(ApiPaths.book, {
         'room': snapRoomId,
         'date': day(snapDate),
         'start': snapStart,
@@ -1758,7 +1762,7 @@ extension Resources on _Campus {
     } catch (e) {
       message(e.toString().replaceFirst('Exception: ', ''));
     } finally {
-      _inFlightSubmits.remove('book');
+      _inFlightSubmits.remove(ApiPaths.book);
     }
   }
 
@@ -1791,7 +1795,7 @@ extension Resources on _Campus {
       action: '加入候补队列',
     );
     if (f != null &&
-        await submit('waitlist', {
+        await submit(ApiPaths.waitlist, {
           'room': snapRoomId,
           'date': day(snapDate),
           'start': snapStart,
@@ -2017,7 +2021,7 @@ extension Resources on _Campus {
                           '确定要删除「${roomName(safeStr(r['id']))}」吗？若仍有排课、预约或未完结报修，系统将自动拦截保护。',
                       confirmText: '确认删除',
                     )) {
-                      if (await submit('admin/room/delete', {'id': r['id']})) {
+                      if (await submit(ApiPaths.adminRoomDelete, {'id': r['id']})) {
                         message('教室已删除');
                       }
                     }
@@ -2592,7 +2596,7 @@ extension Resources on _Campus {
                                     '确定要取消「${roomName(safeStr(w['room']))}（${safeStr(w['date'])} ${clock(safeInt(w['start']))}-${clock(safeInt(w['end']))}）」的候补排队吗？',
                                 confirmText: '取消候补',
                               )) {
-                                if (await submit('waitlist/cancel', {
+                                if (await submit(ApiPaths.waitlistCancel, {
                                   'id': w['id'],
                                 })) {
                                   message('候补已取消');
@@ -2697,7 +2701,7 @@ extension Resources on _Campus {
                                         primary: true,
                                         text: '通过',
                                         onPressed: () =>
-                                            submit('admin/booking', {
+                                            submit(ApiPaths.adminBooking, {
                                               'id': b['id'],
                                               'status': '已通过',
                                             }),
@@ -2706,7 +2710,7 @@ extension Resources on _Campus {
                                         compact: true,
                                         text: '拒绝',
                                         onPressed: () =>
-                                            submit('admin/booking', {
+                                            submit(ApiPaths.adminBooking, {
                                               'id': b['id'],
                                               'status': '已拒绝',
                                             }),
@@ -2723,7 +2727,7 @@ extension Resources on _Campus {
                                                 '确定要取消 ${safeStr(b['date'])} ${clock(safeInt(b['start']))}-${clock(safeInt(b['end']))} 的 ${roomName(safeStr(b['room']))} 预约吗？取消后房间将立即释放给候补队列。',
                                             confirmText: '确认取消',
                                           )) {
-                                            if (await submit('book/cancel', {
+                                            if (await submit(ApiPaths.bookCancel, {
                                               'id': b['id'],
                                               'cancelSeries': false,
                                             })) {
@@ -2743,7 +2747,7 @@ extension Resources on _Campus {
                                                   '确定要一并取消本周期组（${roomName(safeStr(b['room']))}）下所有未开始的待审核/已通过预约吗？取消后各周空闲时段将立即释放给候补队列。',
                                               confirmText: '整组取消',
                                             )) {
-                                              if (await submit('book/cancel', {
+                                              if (await submit(ApiPaths.bookCancel, {
                                                 'id': b['id'],
                                                 'cancelSeries': true,
                                               })) {
@@ -2932,7 +2936,7 @@ extension Resources on _Campus {
                 errMsg = '';
               });
               try {
-                await api.send('repair', {
+                await api.send(ApiPaths.repair, {
                   'building': pickedBuilding,
                   'room': pickedRoom,
                   'note': noteCtrl.text.trim(),
@@ -3191,7 +3195,7 @@ extension Resources on _Campus {
                     ? null
                     : () async {
                         setModalState(() => busy = true);
-                        final ok = await submit('repair/rate', {
+                        final ok = await submit(ApiPaths.repairRate, {
                           'id': r['id'],
                           'rating': stars,
                           'feedback': fbCtrl.text.trim(),
@@ -3236,7 +3240,7 @@ extension Resources on _Campus {
       action: '确认开始处理',
     );
     if (f != null) {
-      await submit('admin/repair', {
+      await submit(ApiPaths.adminRepair, {
         'id': r['id'],
         'status': '处理中',
         'expectedEnd': f['expectedEnd'],
@@ -3419,7 +3423,7 @@ extension Resources on _Campus {
                             if (st == '待处理') {
                               startRepairProcessing(r);
                             } else {
-                              submit('admin/repair', {
+                              submit(ApiPaths.adminRepair, {
                                 'id': r['id'],
                                 'status': '已完成',
                               });
@@ -3533,6 +3537,10 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
 
   Future<void> _handleSubmit() async {
     if (!_formKey.currentState!.validate() || submitting) return;
+    if (loadingCaptcha || captchaId.isEmpty) {
+      setState(() => errorText = '验证码尚未加载完成，请稍候或点击图片刷新');
+      return;
+    }
     if (isRegister && classId.isEmpty) {
       setState(() => errorText = '当前暂无可选班级，请联系管理员');
       return;
@@ -3545,14 +3553,14 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
     });
     try {
       if (!submitReg) {
-        await widget.campus.api.send('login', {
+        await widget.campus.api.send(ApiPaths.login, {
           'name': name,
           'password': password,
           'captchaId': captchaId,
           'captchaCode': _captchaCtrl.text.trim(),
         });
       } else {
-        await widget.campus.api.send('register', {
+        await widget.campus.api.send(ApiPaths.register, {
           'name': name,
           'password': password,
           'role': 'student',
@@ -3566,6 +3574,16 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
       }
       final synced = await widget.campus.refresh();
       if (!mounted || seq != _submitSeq) return;
+      if (synced && widget.campus.data?['user'] == null) {
+        // The server accepted the credentials but the follow-up state is still anonymous,
+        // typically because the browser/proxy dropped the session cookie.
+        setState(() {
+          submitting = false;
+          errorText = '服务器已验证账号，但登录状态未能保存（Cookie 被浏览器或代理拦截），请检查浏览器 Cookie 设置后重试';
+        });
+        _loadCaptcha(clearError: false);
+        return;
+      }
       Navigator.of(context).pop(true);
       if (!synced) {
         widget.campus.message(
@@ -3573,6 +3591,8 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
               ? '学生账号已注册，但加载校园数据失败，请手动刷新'
               : '账号验证已通过，但加载校园数据失败，请手动刷新',
         );
+      } else if (widget.campus.api.sessionNotPersisted) {
+        widget.campus.message('登录成功，但本机安全存储写入失败，重启应用后需重新登录');
       } else {
         widget.campus.message(submitReg ? '学生账户注册并登录成功' : '登录成功');
       }

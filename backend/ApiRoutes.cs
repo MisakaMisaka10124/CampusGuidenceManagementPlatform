@@ -1,0 +1,166 @@
+// 后端网络统一配置：「主机位」（监听地址、端口、外部服务主机）与「网络位」（接口前缀与全部路由）。
+// 更换端口 / 外部服务 / 路由时只改本文件；前端对应的接口表位于 frontend/lib/api_config.dart，两边路径必须一致。
+
+using System.Net;
+using System.Net.Sockets;
+
+/// 主机位：服务监听地址与依赖的外部主机。
+static class NetworkConfig {
+    /// 未通过 --urls / ASPNETCORE_URLS / CAMPUS_URLS 指定时使用的默认监听地址。
+    public const string DefaultScheme = "http";
+    public const string DefaultHost = "localhost";
+    public const int DefaultPort = 5180;
+    public static string DefaultListenUrl => $"{DefaultScheme}://{DefaultHost}:{DefaultPort}";
+
+    /// 可选环境变量：以逗号或分号分隔的监听地址，例如 `http://0.0.0.0:5180`。
+    public const string ListenUrlsEnv = "CAMPUS_URLS";
+
+    /// Development 环境未配置 CAMPUS_CORS_ORIGINS 时自动放行的本机前端主机。
+    public static readonly string[] DevCorsHosts = ["localhost", "127.0.0.1"];
+
+    /// NTPv4 授时服务器（UDP）。
+    public const int NtpPort = 123;
+    public static readonly string[] NtpServers = [
+        "ntp.ntsc.ac.cn",
+        "ntp.aliyun.com",
+        "ntp.tencent.com",
+        "time.apple.com",
+        "pool.ntp.org"
+    ];
+
+    /// UDP 123 被拦截时使用 HTTPS Date 响应头回退授时的站点。
+    public static readonly string[] HttpDateFallbacks = [
+        "https://www.aliyun.com",
+        "https://www.baidu.com"
+    ];
+
+    /// Open-Meteo 天气接口与默认校园坐标（可被 CAMPUS_WEATHER_LAT / CAMPUS_WEATHER_LON 覆盖）。
+    public const string WeatherApiBase = "https://api.open-meteo.com/v1/forecast";
+    public const string DefaultWeatherLat = "39.9042";
+    public const string DefaultWeatherLon = "116.4074";
+
+    /// 后端同源托管的 Flutter Web 构建产物（相对 ContentRoot）。
+    public const string FrontendBuildRelativePath = "../frontend/build/web";
+
+    /// 出站调用外部服务（LLM）时禁止访问的地址：回环、内网、链路本地、CGNAT。
+    public static bool IsPrivateAddress(IPAddress ip) {
+        if (IPAddress.IsLoopback(ip)) return true;
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6) {
+            return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6UniqueLocal || ip.Equals(IPAddress.IPv6Any);
+        }
+        var b = ip.GetAddressBytes();
+        return b[0] == 10
+            || b[0] == 127
+            || b[0] == 0
+            || (b[0] == 169 && b[1] == 254)
+            || (b[0] == 172 && b[1] is >= 16 and <= 31)
+            || (b[0] == 192 && b[1] == 168)
+            || (b[0] == 100 && b[1] is >= 64 and <= 127);
+    }
+
+    /// SocketsHttpHandler.ConnectCallback：在真正建连时校验解析出的 IP，防止域名解析到内网绕过校验。
+    public static async ValueTask<Stream> ConnectPublicOnlyAsync(SocketsHttpConnectionContext ctx, CancellationToken ct) {
+        var addresses = await Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, ct);
+        if (addresses.Length == 0 || addresses.Any(IsPrivateAddress)) {
+            throw new HttpRequestException($"拒绝连接内网或本机地址：{ctx.DnsEndPoint.Host}");
+        }
+        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try {
+            await socket.ConnectAsync(new IPEndPoint(addresses[0], ctx.DnsEndPoint.Port), ct);
+            return new NetworkStream(socket, ownsSocket: true);
+        } catch {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    public static string[] ResolveListenUrls(string? configuredUrls) {
+        if (!string.IsNullOrWhiteSpace(configuredUrls)) return [];
+        var raw = Environment.GetEnvironmentVariable(ListenUrlsEnv);
+        var urls = (raw ?? "").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return urls.Length > 0 ? urls : [DefaultListenUrl];
+    }
+}
+
+/// 网络位：全部 HTTP 接口路由。
+static class ApiRoutes {
+    public const string Prefix = "/api";
+
+    // 公开 / 会话
+    public const string Time = Prefix + "/time";
+    public const string Session = Prefix + "/session";
+    public const string Captcha = Prefix + "/captcha";
+    public const string Login = Prefix + "/login";
+    public const string Register = Prefix + "/register";
+    public const string Password = Prefix + "/password";
+    public const string Profile = Prefix + "/profile";
+    public const string Logout = Prefix + "/logout";
+    public const string State = Prefix + "/state";
+    public const string Weather = Prefix + "/weather";
+    public const string OpenSyncSnapshot = Prefix + "/open/sync/snapshot";
+    public const string SsoStatus = Prefix + "/sso/status";
+    public const string SsoCallback = Prefix + "/sso/callback";
+
+    // 登录用户业务
+    public const string TimetableIcs = Prefix + "/timetable/ics";
+    public const string Book = Prefix + "/book";
+    public const string BookCancel = Prefix + "/book/cancel";
+    public const string Waitlist = Prefix + "/waitlist";
+    public const string WaitlistCancel = Prefix + "/waitlist/cancel";
+    public const string Repair = Prefix + "/repair";
+    public const string RepairRate = Prefix + "/repair/rate";
+    public const string Announce = Prefix + "/announce";
+    public const string AnnounceUpdate = Prefix + "/announce/update";
+    public const string AnnounceDelete = Prefix + "/announce/delete";
+    public const string EvacuationPlan = Prefix + "/evacuation/plan";
+    public const string EvacuationDelete = Prefix + "/evacuation/delete";
+    public const string NotificationRead = Prefix + "/notification/read";
+
+    // 智能问答（只读）
+    public const string AiQuery = Prefix + "/ai/query";
+    public const string AiRecommendRooms = Prefix + "/ai/recommend-rooms";
+    public const string AiCourseConflicts = Prefix + "/ai/course-conflicts";
+    public const string AiInsights = Prefix + "/ai/insights";
+
+    // 管理（均为完整路径）
+    public const string Admin = Prefix + "/admin";
+    public const string AdminTimeCalibrate = Admin + "/time/calibrate";
+    public const string AdminSemester = Admin + "/semester";
+    public const string AdminCalendar = Admin + "/calendar";
+    public const string AdminCalendarDelete = Admin + "/calendar/delete";
+    public const string AdminUser = Admin + "/user";
+    public const string AdminUserResetPassword = Admin + "/user/reset-password";
+    public const string AdminUserDelete = Admin + "/user/delete";
+    public const string AdminUserPermissions = Admin + "/user/permissions";
+    public const string AdminRole = Admin + "/role";
+    public const string AdminImportUsers = Admin + "/import-users";
+    public const string AdminImportUsersExport = Admin + "/import-users/export/{token}";
+    public const string AdminClass = Admin + "/class";
+    public const string AdminClassDelete = Admin + "/class/delete";
+    public const string AdminBooking = Admin + "/booking";
+    public const string AdminRepair = Admin + "/repair";
+    public const string AdminBuilding = Admin + "/building";
+    public const string AdminBuildingDelete = Admin + "/building/delete";
+    public const string AdminRoom = Admin + "/room";
+    public const string AdminRoomDelete = Admin + "/room/delete";
+    public const string AdminCourse = Admin + "/course";
+    public const string AdminCourseDelete = Admin + "/course/delete";
+    public const string AdminImport = Admin + "/import";
+    public const string AdminAnalytics = Admin + "/analytics";
+    public const string AdminAnalyticsExport = Admin + "/analytics/export";
+    public const string AdminAudit = Admin + "/audit";
+    public const string AdminBackups = Admin + "/backups";
+    public const string AdminBackup = Admin + "/backup";
+    public const string AdminBackupDownload = Admin + "/backup/download/{name}";
+    public const string AdminBackupRestore = Admin + "/backup/restore";
+    public const string AdminArchives = Admin + "/archives";
+    public const string AdminSemesterArchive = Admin + "/semester/archive";
+    public const string AdminApiKeys = Admin + "/api-keys";
+    public const string AdminApiKey = Admin + "/api-key";
+    public const string AdminApiKeyDelete = Admin + "/api-key/delete";
+    public const string AdminConfig = Admin + "/config";
+
+    /// 强制改密期间仍允许调用的写接口（与前端 ApiPaths.passwordGateExempt 一致）。
+    public static readonly string[] PasswordGateExempt = [Password, Logout, Login, Register];
+}

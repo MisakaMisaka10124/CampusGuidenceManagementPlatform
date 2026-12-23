@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -97,10 +96,15 @@ class QrMatrix {
     return rem;
   }
 
+  static const int maxBytes = 134;
+
+  static bool fits(String text) => utf8.encode(text).length <= maxBytes;
+
+  /// Throws [ArgumentError] instead of silently truncating, since a truncated URL opens the wrong page.
   static QrMatrix encode(String text) {
-    var bytes = Uint8List.fromList(utf8.encode(text));
-    if (bytes.length > 134) {
-      bytes = bytes.sublist(0, 134);
+    final bytes = Uint8List.fromList(utf8.encode(text));
+    if (bytes.length > maxBytes) {
+      throw ArgumentError('二维码内容超过 $maxBytes 字节上限');
     }
 
     // Pick smallest version whose data capacity fits 4-bit mode + 8-bit length + bytes + 4-bit terminator
@@ -416,7 +420,12 @@ Future<void> showShareQrModal({
   required String subtitle,
   required String url,
   required ValueChanged<String> onNotice,
-}) {
+}) async {
+  if (url.isEmpty) {
+    onNotice('当前客户端连接的是本机调试地址，生成的链接他人无法打开；请使用正式服务地址（CAMPUS_API）构建后再分享');
+    return;
+  }
+  final qrFits = QrMatrix.fits(url);
   final p = CampusPalette(darkMode);
   return showGeneralDialog<void>(
     context: context,
@@ -450,7 +459,13 @@ Future<void> showShareQrModal({
                     style: TextStyle(fontSize: 13.5, color: p.muted),
                   ),
                   const SizedBox(height: 16),
-                  Center(child: QrCodeView(data: url, dimension: 220)),
+                  if (qrFits)
+                    Center(child: QrCodeView(data: url, dimension: 220))
+                  else
+                    Text(
+                      '链接长度超过二维码容量（${QrMatrix.maxBytes} 字节），无法生成二维码，请直接复制下方链接分享。',
+                      style: TextStyle(fontSize: 13, color: p.warnColor),
+                    ),
                   const SizedBox(height: 14),
                   Container(
                     padding: const EdgeInsets.symmetric(

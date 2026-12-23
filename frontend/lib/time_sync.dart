@@ -28,6 +28,7 @@ class CampusTimeSync extends ChangeNotifier {
   String get warning => _warning;
   bool get usedFallback => _usedFallback;
   bool get isCalibrating => _calibrating;
+  DateTime? get lastCalibratedAt => _lastCalibratedUtc;
 
   /// Authoritative calibrated UTC timestamp.
   DateTime get utcNow =>

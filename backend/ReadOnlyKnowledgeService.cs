@@ -28,7 +28,8 @@ sealed record CampusReadOnlySnapshot(
     string CallerName,
     string CallerRole,
     string CallerClassId,
-    bool CanReadOperations,
+    bool CanReadAllBookings,
+    bool CanReadAllRepairs,
     IReadOnlyList<RoBuilding> Buildings,
     IReadOnlyList<RoRoom> Rooms,
     IReadOnlyList<RoClass> Classes,
@@ -115,7 +116,11 @@ sealed record CourseConflictAnalysis(
 );
 
 static class ReadOnlyKnowledgeService {
-    static readonly HttpClient LlmHttp = new() { Timeout = TimeSpan.FromMilliseconds(4500) };
+    static readonly HttpClient LlmHttp = new(new SocketsHttpHandler { AllowAutoRedirect = false, ConnectCallback = NetworkConfig.ConnectPublicOnlyAsync }) {
+        Timeout = TimeSpan.FromMilliseconds(4500),
+        MaxResponseContentBufferSize = MaxLlmResponseBytes
+    };
+    const int MaxLlmResponseBytes = 256 * 1024;
 
     static readonly string[] NonTeachingRoomKinds = ["房间", "场地"];
     static readonly (int Start, int End, string Label)[] StandardPeriods = [
@@ -137,8 +142,33 @@ static class ReadOnlyKnowledgeService {
         return diff < 0 ? 0 : (diff / 7) + 1;
     }
 
-    static bool IsHoliday(CampusReadOnlySnapshot snap, DateOnly d) =>
-        snap.CalendarEvents.Any(e => e.Kind == "holiday" && d >= e.StartDate && d <= e.EndDate);
+    static bool IsHoliday(CampusReadOnlySnapshot snap, DateOnly d) => HolidayOn(snap, d) != null;
+
+    static RoCalendarEvent? HolidayOn(CampusReadOnlySnapshot snap, DateOnly d) =>
+        snap.CalendarEvents.FirstOrDefault(e => e.Kind == "holiday" && d >= e.StartDate && d <= e.EndDate);
+
+    static RoCalendarEvent? ExamOn(CampusReadOnlySnapshot snap, DateOnly d) =>
+        snap.CalendarEvents.FirstOrDefault(e => e.Kind == "exam" && d >= e.StartDate && d <= e.EndDate);
+
+    /// Concrete future dates on which a weekly course pattern would take place.
+    static IEnumerable<DateOnly> UpcomingCourseDates(CampusReadOnlySnapshot snap, int day, int sw, int ew, int wt) {
+        var today = DateOnly.FromDateTime(snap.CampusNow.DateTime);
+        for (int w = sw; w <= ew; w++) {
+            if (wt == 1 && w % 2 == 0) continue;
+            if (wt == 2 && w % 2 == 1) continue;
+            var d = snap.SemesterStart.AddDays((w - 1) * 7 + (day - 1));
+            if (d >= today && !IsHoliday(snap, d)) yield return d;
+        }
+    }
+
+    static RoBooking? RecurringBookingClash(CampusReadOnlySnapshot snap, string roomId, int day, int start, int end, int sw, int ew, int wt) {
+        var dates = UpcomingCourseDates(snap, day, sw, ew, wt).ToHashSet();
+        return snap.Bookings.FirstOrDefault(b => b.Room == roomId && dates.Contains(b.Date)
+            && b.Status is "已通过" or "待审核" && Overlaps(b.Start, b.End, start, end));
+    }
+
+    static bool RecurringMaintenanceClash(CampusReadOnlySnapshot snap, RoRoom room, int day, int start, int sw, int ew, int wt) =>
+        UpcomingCourseDates(snap, day, sw, ew, wt).Any(d => IsRoomUnderMaintenance(snap, room, d, start));
 
     static bool CourseActiveOn(CampusReadOnlySnapshot snap, RoCourse c, DateOnly d) {
         if (IsHoliday(snap, d)) return false;
@@ -169,6 +199,8 @@ static class ReadOnlyKnowledgeService {
 
     static string ClassLabel(CampusReadOnlySnapshot snap, string cid) =>
         snap.Classes.FirstOrDefault(x => string.Equals(x.Id, cid, StringComparison.OrdinalIgnoreCase))?.Name ?? cid;
+
+    static string TeacherCall(string realName) => realName.EndsWith("老师", StringComparison.Ordinal) ? realName : $"{realName} 老师";
 
     static string Clock(int m) => $"{m / 60:D2}:{m % 60:D2}";
 
@@ -280,7 +312,18 @@ static class ReadOnlyKnowledgeService {
         // 1. Parse target date & weekday
         DateOnly targetDate = today;
         int? explicitWeekday = null;
-        if (q.Contains("后天")) targetDate = today.AddDays(2);
+        var parseNotes = new List<string>();
+        var isoDate = Regex.Match(q, @"(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})");
+        var mdDate = Regex.Match(q, @"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]");
+        if (isoDate.Success && DateOnly.TryParseExact(
+                $"{isoDate.Groups[1].Value}-{int.Parse(isoDate.Groups[2].Value):D2}-{int.Parse(isoDate.Groups[3].Value):D2}",
+                "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var isoParsed)) {
+            targetDate = isoParsed;
+        } else if (mdDate.Success && int.TryParse(mdDate.Groups[1].Value, out int mo) && int.TryParse(mdDate.Groups[2].Value, out int dd)
+                   && mo is >= 1 and <= 12 && dd >= 1 && dd <= DateTime.DaysInMonth(today.Year, mo)) {
+            targetDate = new DateOnly(today.Year, mo, dd);
+            if (targetDate < today.AddDays(-30)) targetDate = targetDate.AddYears(1);
+        } else if (q.Contains("后天")) targetDate = today.AddDays(2);
         else if (q.Contains("明天")) targetDate = today.AddDays(1);
         else if (q.Contains("昨天")) targetDate = today.AddDays(-1);
         else {
@@ -303,15 +346,30 @@ static class ReadOnlyKnowledgeService {
                     break;
                 }
             }
+            if (explicitWeekday == null) {
+                if (q.Contains("下周")) {
+                    targetDate = today.AddDays(7);
+                    parseNotes.Add("「下周」未指明星期几，已按下周同一天查询");
+                }
+            }
         }
+        bool relativeDay = q.Contains("今天") || q.Contains("今日") || q.Contains("明天") || q.Contains("后天") || q.Contains("昨天");
+        if (explicitWeekday == null && (isoDate.Success || mdDate.Success || relativeDay)) {
+            int dow = targetDate.DayOfWeek == DayOfWeek.Sunday ? 7 : (int)targetDate.DayOfWeek;
+            explicitWeekday = dow;
+        }
+        int targetWeek = WeekOfDate(snap, targetDate);
 
         // 2. Parse time slot
         int startMin = 840, endMin = 935; // default 14:00-15:35 if unspecified for future
         bool timeSpecified = false;
-        var hhmmMatch = Regex.Match(q, @"(\d{1,2})\s*[:：点时]\s*(\d{0,2})");
+        var hhmmMatch = Regex.Match(q, @"(\d{1,2})\s*[:：点时]\s*(半|\d{0,2})");
         if (hhmmMatch.Success && int.TryParse(hhmmMatch.Groups[1].Value, out int h)) {
-            int m = int.TryParse(hhmmMatch.Groups[2].Value, out int mv) ? mv : 0;
+            int m = hhmmMatch.Groups[2].Value == "半" ? 30 : (int.TryParse(hhmmMatch.Groups[2].Value, out int mv) ? mv : 0);
             if ((q.Contains("下午") || q.Contains("晚上") || q.Contains("晚间")) && h < 12) h += 12;
+            if (h < 8 || h > 21) {
+                parseNotes.Add($"{h} 点不在教学楼开放时段（08:00-22:00）内，已就近调整");
+            }
             h = Math.Clamp(h, 8, 21);
             m = Math.Clamp(m, 0, 59);
             startMin = h * 60 + m;
@@ -348,27 +406,44 @@ static class ReadOnlyKnowledgeService {
             (b.Id == "west" && q.Contains("C座")));
 
         // 4. Intent A: Teacher schedule query (e.g. "王老师周四在哪上课", "张老师这周几节课")
-        RoTeacher? matchedTeacher = snap.Teachers.FirstOrDefault(t =>
-            (!string.IsNullOrWhiteSpace(t.RealName) && q.Contains(t.RealName, StringComparison.OrdinalIgnoreCase)) ||
-            q.Contains(t.Id, StringComparison.OrdinalIgnoreCase));
-        if (matchedTeacher == null) {
+        // Prefer exact account ID, then the longest full real name; a bare surname must be unique.
+        var teacherCandidates = snap.Teachers.Where(t => q.Contains(t.Id, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (teacherCandidates.Count == 0) {
+            var byName = snap.Teachers
+                .Where(t => !string.IsNullOrWhiteSpace(t.RealName) && t.RealName.Length >= 2 && q.Contains(t.RealName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (byName.Count > 0) {
+                int longest = byName.Max(t => t.RealName.Length);
+                teacherCandidates = byName.Where(t => t.RealName.Length == longest).ToList();
+            }
+        }
+        if (teacherCandidates.Count == 0) {
             var surnameMatch = Regex.Match(q, @"([\u4e00-\u9fa5])老师");
             if (surnameMatch.Success) {
                 var sur = surnameMatch.Groups[1].Value;
-                matchedTeacher = snap.Teachers.FirstOrDefault(t => t.RealName.StartsWith(sur, StringComparison.OrdinalIgnoreCase));
+                teacherCandidates = snap.Teachers.Where(t => t.RealName.StartsWith(sur, StringComparison.OrdinalIgnoreCase)).ToList();
             }
         }
-        if (matchedTeacher != null && (q.Contains("课") || q.Contains("教") || q.Contains("在哪") || q.Contains("老师"))) {
+        bool teacherIntent = q.Contains("课") || q.Contains("教") || q.Contains("在哪") || q.Contains("老师");
+        if (teacherCandidates.Count > 1 && teacherIntent) {
+            var items = teacherCandidates.Take(8).Select(t => new AiStructuredItem(
+                "teacher", t.Id, t.RealName, $"账号 {t.Id}", "", "", 0.5, ["请使用全名或账号重新提问"])).ToArray();
+            return ("teacher-ambiguous",
+                $"匹配到 {teacherCandidates.Count} 位教师（{string.Join("、", teacherCandidates.Take(8).Select(t => t.RealName))}），无法确定您指的是哪一位，请补充全名或教师账号后再问。",
+                items, ["数据来源：教师名录只读投影"]);
+        }
+        RoTeacher? matchedTeacher = teacherCandidates.Count == 1 ? teacherCandidates[0] : null;
+        if (matchedTeacher != null && teacherIntent) {
             var tCourses = snap.Courses.Where(c =>
-                string.Equals(c.TeacherId, matchedTeacher.Id, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(c.Teacher, matchedTeacher.RealName, StringComparison.OrdinalIgnoreCase)).ToList();
+                string.Equals(c.TeacherId, matchedTeacher.Id, StringComparison.OrdinalIgnoreCase)).ToList();
+            bool weekScoped = q.Contains("这周") || q.Contains("本周") || q.Contains("下周") || explicitWeekday.HasValue;
+            int scopeWeek = explicitWeekday.HasValue || q.Contains("下周") ? targetWeek : curWeek;
             if (explicitWeekday.HasValue) {
-                tCourses = tCourses.Where(c => c.Day == explicitWeekday.Value).ToList();
-            }
-            if (q.Contains("这周") || q.Contains("本周") || explicitWeekday.HasValue) {
+                tCourses = tCourses.Where(c => CourseActiveOn(snap, c, targetDate)).ToList();
+            } else if (weekScoped) {
                 tCourses = tCourses.Where(c =>
-                    curWeek >= c.StartWeek && curWeek <= c.EndWeek &&
-                    (c.WeekType == 0 || (c.WeekType == 1 && curWeek % 2 == 1) || (c.WeekType == 2 && curWeek % 2 == 0))).ToList();
+                    scopeWeek >= c.StartWeek && scopeWeek <= c.EndWeek &&
+                    (c.WeekType == 0 || (c.WeekType == 1 && scopeWeek % 2 == 1) || (c.WeekType == 2 && scopeWeek % 2 == 0))).ToList();
             }
             var items = tCourses.OrderBy(c => c.Day).ThenBy(c => c.Start).Take(12).Select(c => {
                 var rm = snap.Rooms.FirstOrDefault(r => r.Id == c.Room);
@@ -381,11 +456,14 @@ static class ReadOnlyKnowledgeService {
                     [$"教师：{matchedTeacher.RealName}", $"地点：{rLabel}"]);
             }).ToArray();
 
-            var scopeLabel = explicitWeekday.HasValue ? DayName(explicitWeekday.Value) : $"第 {curWeek} 周";
+            var scopeLabel = explicitWeekday.HasValue
+                ? $"{targetDate:MM月dd日}（{DayName(explicitWeekday.Value)}，第 {targetWeek} 周）"
+                : weekScoped ? $"第 {scopeWeek} 周" : "本学期";
+            var unit = weekScoped ? "次课" : "个每周固定课次";
             var ans = items.Length == 0
-                ? $"未查到 {matchedTeacher.RealName} 老师在{scopeLabel}的排课记录。"
-                : $"{matchedTeacher.RealName} 老师在{scopeLabel}共有 {tCourses.Count} 节课程安排，主要分布如下（点击下方条目可在三维校园定位）：";
-            return ("teacher-schedule", ans, items, [$"数据来源：Courses 课表投影（第 {curWeek} 教学周）"]);
+                ? $"未查到 {TeacherCall(matchedTeacher.RealName)}在{scopeLabel}的排课记录。"
+                : $"{TeacherCall(matchedTeacher.RealName)}在{scopeLabel}共有 {tCourses.Count} {unit}，主要分布如下（点击下方条目可在三维校园定位）：";
+            return ("teacher-schedule", ans, items, [$"数据来源：Courses 课表投影（{scopeLabel}）"]);
         }
 
         // 5. Intent B: Class timetable query
@@ -393,7 +471,9 @@ static class ReadOnlyKnowledgeService {
             q.Contains(cl.Name, StringComparison.OrdinalIgnoreCase) || q.Contains(cl.Id, StringComparison.OrdinalIgnoreCase));
         if (matchedClass != null && (q.Contains("课") || q.Contains("安排") || q.Contains("在哪"))) {
             var cList = snap.Courses.Where(c => string.Equals(c.ClassId, matchedClass.Id, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (explicitWeekday.HasValue) cList = cList.Where(c => c.Day == explicitWeekday.Value).ToList();
+            if (explicitWeekday.HasValue) cList = cList.Where(c => CourseActiveOn(snap, c, targetDate)).ToList();
+            else if (q.Contains("这周") || q.Contains("本周")) cList = cList.Where(c => WeeksOverlap(curWeek, curWeek, 0, c.StartWeek, c.EndWeek, c.WeekType)
+                && (c.WeekType == 0 || (c.WeekType == 1) == (curWeek % 2 == 1))).ToList();
             var items = cList.OrderBy(c => c.Day).ThenBy(c => c.Start).Take(12).Select(c => {
                 var rm = snap.Rooms.FirstOrDefault(r => r.Id == c.Room);
                 var rLabel = rm != null ? RoomLabel(snap, rm) : c.Room;
@@ -411,9 +491,28 @@ static class ReadOnlyKnowledgeService {
         }
 
         // 6. Intent C: Specific room schedule query (e.g. "A101今天有什么课")
-        var matchedRoom = snap.Rooms.FirstOrDefault(r =>
-            q.Contains(r.Name, StringComparison.OrdinalIgnoreCase) || q.Contains(r.Id, StringComparison.OrdinalIgnoreCase));
-        if (matchedRoom != null && !q.Contains("空教室") && !q.Contains("推荐")) {
+        // Room numbers like "101" repeat across buildings: match the full room ID first, then a
+        // bare number only within the mentioned building, and ask back when it stays ambiguous.
+        var roomCandidates = snap.Rooms.Where(r => q.Contains(r.Id, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (roomCandidates.Count > 1) {
+            int longestId = roomCandidates.Max(r => r.Id.Length);
+            roomCandidates = roomCandidates.Where(r => r.Id.Length == longestId).ToList();
+        }
+        if (roomCandidates.Count == 0) {
+            var qRoom = Regex.Replace(q, @"(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})|\d{1,2}\s*月\s*\d{1,2}\s*[日号]|\d{1,2}\s*[:：点时]\s*(半|\d{0,2})|\d{2,3}\s*(座|人|位)", " ");
+            roomCandidates = snap.Rooms.Where(r => Regex.IsMatch(qRoom, $@"(?<!\d){Regex.Escape(r.Name)}(?!\d)")
+                && (matchedBuilding == null || r.Building == matchedBuilding.Id)).ToList();
+        }
+        bool roomIntent = !q.Contains("空教室") && !q.Contains("推荐");
+        if (roomCandidates.Count > 1 && roomIntent) {
+            var items = roomCandidates.Take(8).Select(r => new AiStructuredItem(
+                "room", r.Id, RoomLabel(snap, r), $"{r.Floor}层 · {r.Capacity}座", r.Building, r.Id, 0.5, ["请注明所在楼栋"])).ToArray();
+            return ("room-ambiguous",
+                $"有 {roomCandidates.Count} 间教室编号相同（{string.Join("、", roomCandidates.Take(8).Select(r => RoomLabel(snap, r)))}），请注明楼栋后再问。",
+                items, ["数据来源：Rooms 只读投影"]);
+        }
+        var matchedRoom = roomCandidates.Count == 1 ? roomCandidates[0] : null;
+        if (matchedRoom != null && roomIntent) {
             var rCourses = snap.Courses.Where(c => c.Room == matchedRoom.Id && CourseActiveOn(snap, c, targetDate)).OrderBy(c => c.Start).ToList();
             var rBookings = snap.Bookings.Where(b => b.Room == matchedRoom.Id && b.Date == targetDate && b.Status is "已通过" or "待审核").OrderBy(b => b.Start).ToList();
             var items = new List<AiStructuredItem> {
@@ -427,12 +526,13 @@ static class ReadOnlyKnowledgeService {
                     $"{ClassLabel(snap, c.ClassId)} · {c.Teacher}", matchedRoom.Building, matchedRoom.Id, 0.9, ["排课占用"]));
             }
             var ans = $"{RoomLabel(snap, matchedRoom)}（{matchedRoom.Capacity}座，{matchedRoom.Equipment}）在 {targetDate:yyyy-MM-dd} 共有 {rCourses.Count} 门课程、{rBookings.Count} 条预约记录。";
+            if (parseNotes.Count > 0) ans = $"{ans}（提示：{string.Join("；", parseNotes)}）";
             return ("room-schedule", ans, items.ToArray(), [$"数据来源：Rooms/Courses/Bookings 只读投影"]);
         }
 
         // 7. Intent D: Repair / Maintenance status query (role-scoped)
         if (q.Contains("报修") || q.Contains("维修") || q.Contains("故障")) {
-            var visible = snap.CanReadOperations
+            var visible = snap.CanReadAllRepairs
                 ? snap.Repairs.Where(r => r.Status != "已完成").ToList()
                 : snap.Repairs.Where(r => string.Equals(r.Owner, snap.CallerName, StringComparison.OrdinalIgnoreCase)).ToList();
             var items = visible.OrderByDescending(r => r.Created).Take(10).Select(r => new AiStructuredItem(
@@ -442,8 +542,8 @@ static class ReadOnlyKnowledgeService {
                 r.Building, r.Room, 1.0,
                 [$"状态：{r.Status}", $"紧急度：{r.Urgency}"])).ToArray();
             var ans = visible.Count == 0
-                ? (snap.CanReadOperations ? "当前全校暂无未完成的设施报修工单。" : "您名下当前暂无报修工单记录。")
-                : (snap.CanReadOperations ? $"当前全校共有 {visible.Count} 条未完成报修工单：" : $"您共有 {visible.Count} 条个人报修记录：");
+                ? (snap.CanReadAllRepairs ? "当前全校暂无未完成的设施报修工单。" : "您名下当前暂无报修工单记录。")
+                : (snap.CanReadAllRepairs ? $"当前全校共有 {visible.Count} 条未完成报修工单：" : $"您共有 {visible.Count} 条个人报修记录：");
             return ("repairs", ans, items, ["数据来源：Repairs 权限隔离视图"]);
         }
 
@@ -462,7 +562,7 @@ static class ReadOnlyKnowledgeService {
 
         // 9. Intent F: My bookings query (role-scoped)
         if (q.Contains("预约") && (q.Contains("我") || q.Contains("审批") || q.Contains("待审"))) {
-            var bList = snap.CanReadOperations && q.Contains("待审")
+            var bList = snap.CanReadAllBookings && q.Contains("待审")
                 ? snap.Bookings.Where(b => b.Status == "待审核").OrderBy(b => b.Date).ThenBy(b => b.Start).ToList()
                 : snap.Bookings.Where(b => string.Equals(b.Owner, snap.CallerName, StringComparison.OrdinalIgnoreCase))
                     .OrderByDescending(b => b.Date).ThenBy(b => b.Start).ToList();
@@ -486,7 +586,8 @@ static class ReadOnlyKnowledgeService {
             var recs = RecommendRooms(snap, new(
                 targetDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 startMin, endMin, minSeats, needProjector, needBoard,
-                matchedBuilding?.Id, equipKw, 8));
+                matchedBuilding?.Id, equipKw, 8), out var recNotice);
+            if (!string.IsNullOrEmpty(recNotice)) parseNotes.Add(recNotice);
             if (matchedBuilding != null) {
                 var inBuilding = recs.Where(x => x.BuildingId == matchedBuilding.Id).ToArray();
                 if (inBuilding.Length > 0) recs = inBuilding;
@@ -500,7 +601,8 @@ static class ReadOnlyKnowledgeService {
 
             var ans = recs.Length == 0
                 ? $"在条件「{string.Join(" · ", condParts)}」下暂未找到完全匹配的空闲教学教室，建议放宽座位数或更换时段。"
-                : $"已按「{string.Join(" · ", condParts)}」筛选并智能排序，为您推荐 {recs.Length} 间当前真正空闲的教学教室（点击可直接三维定位）：";
+                : $"已按「{string.Join(" · ", condParts)}」筛选并智能排序，为您推荐 {recs.Length} 间当前空闲的教学教室（点击可直接三维定位）：";
+            if (parseNotes.Count > 0) ans = $"{ans}（提示：{string.Join("；", parseNotes)}）";
             return ("empty-rooms", ans, recs, [$"数据来源：Rooms + Courses + Bookings + Repairs 实时占用演算（{snap.SemesterName}）"]);
         }
 
@@ -513,14 +615,36 @@ static class ReadOnlyKnowledgeService {
     }
 
     // --- T-AI3: Multi-factor Explainable Empty Room Recommendation ---
-    public static AiStructuredItem[] RecommendRooms(CampusReadOnlySnapshot snap, RoomRecommendRequest req) {
+    public static AiStructuredItem[] RecommendRooms(CampusReadOnlySnapshot snap, RoomRecommendRequest req) =>
+        RecommendRooms(snap, req, out _);
+
+    /// <param name="notice">Why the result is empty or needs a caveat (exam week, holiday, past slot); empty otherwise.</param>
+    public static AiStructuredItem[] RecommendRooms(CampusReadOnlySnapshot snap, RoomRecommendRequest req, out string notice) {
+        notice = "";
         var today = DateOnly.FromDateTime(snap.CampusNow.DateTime);
         DateOnly date = (!string.IsNullOrWhiteSpace(req.Date) && DateOnly.TryParseExact(req.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
             ? parsed : today;
         int nowMin = Math.Clamp(snap.CampusNow.Hour * 60 + snap.CampusNow.Minute, 480, 1230);
         int start = Math.Clamp(req.Start ?? nowMin, 480, 1320);
         int end = Math.Clamp(req.End ?? (start + 90), start + 30, 1380);
-        if (IsSlotInPast(snap, date, end)) return [];
+        if (IsSlotInPast(snap, date, end)) {
+            notice = "所查时段已经过去，无法再预约";
+            return [];
+        }
+        if (date == today) {
+            int realNow = snap.CampusNow.Hour * 60 + snap.CampusNow.Minute;
+            if (start < realNow) {
+                start = realNow;
+                notice = $"今日 {Clock(realNow)} 之前的时间已过去，已从当前时刻起计算空闲";
+            }
+        }
+        if (snap.CallerRole != "admin" && ExamOn(snap, date) is { } exam) {
+            notice = $"{date:yyyy-MM-dd} 处于考试周「{exam.Title}」，教学教室统一用于考场，暂不开放预约";
+            return [];
+        }
+        if (HolidayOn(snap, date) is { } holiday) {
+            notice = $"{date:yyyy-MM-dd} 为停课假期「{holiday.Title}」，以下结果仅反映排课/预约占用，教学楼是否开放请以学校通知为准";
+        }
 
         int minSeats = Math.Max(0, req.MinSeats ?? 0);
         int limit = Math.Clamp(req.Limit ?? 8, 1, 20);
@@ -567,7 +691,7 @@ static class ReadOnlyKnowledgeService {
             if (origin != null) {
                 var rb = snap.Buildings.FirstOrDefault(b => b.Id == r.Building);
                 if (rb != null) {
-                    double dist = Math.Hypot(rb.X - origin.X, rb.Z - origin.Z);
+                    double dist = Math.Sqrt(Math.Pow(rb.X - origin.X, 2) + Math.Pow(rb.Z - origin.Z, 2));
                     if (rb.Id == origin.Id) {
                         score += 16.0;
                         reasons.Add($"位于目标建筑 {origin.Name}");
@@ -647,6 +771,16 @@ static class ReadOnlyKnowledgeService {
             }
         }
 
+        // 5-6. Dated bookings and in-progress maintenance on the weeks this course would actually run
+        if (targetRoom != null) {
+            if (RecurringBookingClash(snap, targetRoom.Id, req.Day, req.Start, req.End, sw, ew, wt) is { } bk) {
+                conflicts.Add(new("预约", "medium", $"教室在 {bk.Date:yyyy-MM-dd} {Clock(bk.Start)}-{Clock(bk.End)} 已有{bk.Status}预约", bk.Id.ToString()));
+            }
+            if (RecurringMaintenanceClash(snap, targetRoom, req.Day, req.Start, sw, ew, wt)) {
+                conflicts.Add(new("维护", "medium", $"{RoomLabel(snap, targetRoom)} 存在处理中的维修工单，排课周次内可能无法使用", targetRoom.Id));
+            }
+        }
+
         bool IsCandidateFree(RoRoom candRoom, int candDay, int candStart, int candEnd) {
             if (!IsTeachingRoom(candRoom)) return false;
             if (req.MinCapacity.HasValue && candRoom.Capacity < req.MinCapacity.Value) return false;
@@ -654,6 +788,8 @@ static class ReadOnlyKnowledgeService {
                 var toks = req.RequiredEquipment.Split([',', '，', '/', ' '], StringSplitOptions.RemoveEmptyEntries);
                 if (toks.Any(tok => !candRoom.Equipment.Contains(tok, StringComparison.OrdinalIgnoreCase))) return false;
             }
+            if (RecurringBookingClash(snap, candRoom.Id, candDay, candStart, candEnd, sw, ew, wt) != null) return false;
+            if (RecurringMaintenanceClash(snap, candRoom, candDay, candStart, sw, ew, wt)) return false;
             foreach (var c in snap.Courses) {
                 if (!string.IsNullOrWhiteSpace(req.CourseId) && string.Equals(c.Id, req.CourseId, StringComparison.OrdinalIgnoreCase)) continue;
                 if (c.Day != candDay || !Overlaps(c.Start, c.End, candStart, candEnd)) continue;
@@ -682,7 +818,7 @@ static class ReadOnlyKnowledgeService {
                 proposals.Add(new(
                     $"方案 {proposals.Count + 1}（换教室）", "swap-room",
                     ar.Id, RoomLabel(snap, ar), ar.Building, req.Day, req.Start, req.End,
-                    $"保持 {DayName(req.Day)} {Clock(req.Start)}-{Clock(req.End)} 不变，改至 {RoomLabel(snap, ar)}（{ar.Capacity}座，{ar.Equipment}），四维零冲突"));
+                    $"保持 {DayName(req.Day)} {Clock(req.Start)}-{Clock(req.End)} 不变，改至 {RoomLabel(snap, ar)}（{ar.Capacity}座，{ar.Equipment}），按当前数据教室/教师/班级/设备/预约/维护均无冲突"));
             }
         }
 
@@ -700,7 +836,7 @@ static class ReadOnlyKnowledgeService {
                         proposals.Add(new(
                             $"方案 {proposals.Count + 1}（换时段）", "swap-slot",
                             roomForSlot.Id, RoomLabel(snap, roomForSlot), roomForSlot.Building, candDay, ps, pe,
-                            $"在 {RoomLabel(snap, roomForSlot)} 调整至 {DayName(candDay)} {plabel}，教室/教师/班级/设备四维零冲突"));
+                            $"在 {RoomLabel(snap, roomForSlot)} 调整至 {DayName(candDay)} {plabel}，按当前数据教室/教师/班级/设备/预约/维护均无冲突"));
                     }
                 }
             }
@@ -887,8 +1023,7 @@ static class ReadOnlyKnowledgeService {
             using var req = new HttpRequestMessage(HttpMethod.Post, endpoint);
             // Support both OpenAI-compatible (/v1/chat/completions) and Gemini REST (:generateContent)
             if (endpoint.Contains("generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase)) {
-                var sep = endpoint.Contains('?') ? "&" : "?";
-                req.RequestUri = new Uri($"{endpoint}{sep}key={Uri.EscapeDataString(cfg.ApiKey)}");
+                req.Headers.Add("x-goog-api-key", cfg.ApiKey);
                 var body = new {
                     contents = new[] {
                         new { role = "user", parts = new[] { new { text = $"{sysPrompt}\n\n{userPrompt}" } } }
@@ -909,12 +1044,12 @@ static class ReadOnlyKnowledgeService {
                 req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
             }
 
-            using var resp = await LlmHttp.SendAsync(req, ct);
+            using var resp = await LlmHttp.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
             if (!resp.IsSuccessStatusCode) {
                 return (false, "", $"外部大模型返回 HTTP {(int)resp.StatusCode}，已降级为本地规则引擎");
             }
-            using var stream = await resp.Content.ReadAsStreamAsync(ct);
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+            var raw = await resp.Content.ReadAsByteArrayAsync(ct);
+            using var doc = JsonDocument.Parse(raw);
             var root = doc.RootElement;
 
             // Parse OpenAI format
@@ -930,6 +1065,8 @@ static class ReadOnlyKnowledgeService {
             return (false, "", "外部大模型返回格式无法解析，已降级为本地规则引擎");
         } catch (TaskCanceledException) {
             return (false, "", "外部大模型响应超时（>4.5s），已降级为本地规则引擎");
+        } catch (HttpRequestException ex) when (ex.Message.Contains("buffer", StringComparison.OrdinalIgnoreCase)) {
+            return (false, "", "外部大模型响应体超过 256KB 上限，已降级为本地规则引擎");
         } catch {
             return (false, "", "外部大模型连接失败，已降级为本地规则引擎");
         }

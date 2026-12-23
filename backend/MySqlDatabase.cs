@@ -353,10 +353,12 @@ sealed class MySqlDatabase : ICampusDatabase {
     public void Sync<T>(string table, List<T> before, List<T> after) where T : notnull {
         var fields = RecordMapping<T>.Properties;
         var key = fields[0].Name;
-        var previous = new Dictionary<object, (object RawKey, T Record)>();
+        var previous = new Dictionary<object, List<(object RawKey, T Record)>>();
         foreach (var v in before) {
             var rawKey = fields[0].GetValue(v)!;
-            previous[NormalizeKey(rawKey)] = (rawKey, v);
+            var norm = NormalizeKey(rawKey);
+            if (!previous.TryGetValue(norm, out var bucket)) previous[norm] = bucket = [];
+            bucket.Add((rawKey, v));
         }
         var cols = string.Join(",", fields.Select(f => $"`{f.Name}`"));
         var placeholders = string.Join(",", fields.Select((_, i) => $"@p{i}"));
@@ -364,11 +366,17 @@ sealed class MySqlDatabase : ICampusDatabase {
         var sql = $"INSERT INTO `{table}` ({cols}) VALUES ({placeholders}) ON DUPLICATE KEY UPDATE {updates}";
         foreach (var record in after) {
             var rawId = fields[0].GetValue(record)!;
-            var normId = NormalizeKey(rawId);
-            if (previous.Remove(normId, out var old) && EqualityComparer<T>.Default.Equals(old.Record, record)) continue;
+            bool unchanged = false;
+            if (previous.Remove(NormalizeKey(rawId), out var olds)) {
+                // A pure letter-case rename must rewrite the key; the upsert alone would keep the old spelling.
+                bool caseRenamed = olds.Any(o => !Equals(o.RawKey, rawId));
+                if (caseRenamed) Execute($"DELETE FROM `{table}` WHERE `{key}`=@p0", rawId);
+                unchanged = !caseRenamed && olds.Any(o => EqualityComparer<T>.Default.Equals(o.Record, record));
+            }
+            if (unchanged) continue;
             Execute(sql, fields.Select(f => f.GetValue(record)).ToArray());
         }
-        foreach (var entry in previous.Values) {
+        foreach (var entry in previous.Values.SelectMany(b => b)) {
             Execute($"DELETE FROM `{table}` WHERE `{key}`=@p0", entry.RawKey);
         }
     }

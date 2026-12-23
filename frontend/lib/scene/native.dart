@@ -6,6 +6,8 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../api_config.dart';
+
 const String kSceneAssetVersion = 'v=13';
 
 /// Serves bundled 3D WebGL2 campus assets (`web/scene.html`, `web/scene.js`, `web/scene-assets/*`)
@@ -132,7 +134,8 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
     });
     _LocalSceneAssetServer.ensureRunning().then((port) {
       if (mounted) {
-        setState(() => _sceneUrl = 'http://127.0.0.1:$port/scene.html?$kSceneAssetVersion');
+        setState(() => _sceneUrl =
+            'http://${ApiHost.sceneLoopbackHost}:$port/scene.html?$kSceneAssetVersion');
       }
     }).catchError((Object err) {
       if (mounted) {

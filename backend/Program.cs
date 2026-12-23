@@ -24,6 +24,8 @@ if (rawAdminEnv != null && (string.IsNullOrWhiteSpace(rawAdminEnv) || rawAdminEn
 // 1. Standard time calibration runs asynchronously inside MidnightNtpCalibrationWorker so server startup never blocks
 
 var builder = WebApplication.CreateBuilder(args);
+var listenUrls = NetworkConfig.ResolveListenUrls(builder.Configuration["urls"]);
+if (listenUrls.Length > 0) builder.WebHost.UseUrls(listenUrls);
 var directory = Path.GetFullPath(Environment.GetEnvironmentVariable("CAMPUS_DATA") ?? "data");
 Directory.CreateDirectory(directory);
 
@@ -46,7 +48,9 @@ ForwardedHeadersOptions? forwardedOptions = null;
 if (enableForwardedHeaders) {
     forwardedOptions = new ForwardedHeadersOptions {
         ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
-        ForwardLimit = 2
+        // Only the hop appended by our own proxy is trusted; client-supplied XFF entries further left
+        // must never become the rate-limit key.
+        ForwardLimit = 1
     };
     foreach (var rawIp in knownProxyRaw) {
         if (IPAddress.TryParse(rawIp, out var ipAddr)) {
@@ -78,7 +82,7 @@ builder.Services.AddCors(options => {
         } else if (builder.Environment.IsDevelopment()) {
             policy.SetIsOriginAllowed(origin => {
                 if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
-                return uri.Host is "localhost" or "127.0.0.1";
+                return NetworkConfig.DevCorsHosts.Contains(uri.Host, StringComparer.OrdinalIgnoreCase);
             }).AllowAnyHeader().AllowAnyMethod().AllowCredentials();
         }
     });
@@ -136,8 +140,11 @@ LlmRuntimeConfig ResolveLlmConfig(State s) {
     if (!string.IsNullOrWhiteSpace(enc)) {
         try { apiKey = llmKeyProtector.Unprotect(enc); } catch { apiKey = ""; }
     }
-    if (string.IsNullOrWhiteSpace(apiKey)) {
+    if (string.IsNullOrWhiteSpace(apiKey) && s.HasEnvLlmKey) {
         apiKey = Environment.GetEnvironmentVariable("CAMPUS_LLM_API_KEY") ?? "";
+    }
+    if (!string.IsNullOrWhiteSpace(endpoint) && State.ValidateLlmEndpoint(endpoint) != null) {
+        enabled = false;
     }
     return new LlmRuntimeConfig(enabled, endpoint, model, apiKey);
 }
@@ -162,7 +169,7 @@ app.Use(async (c, next) => {
     c.Response.Headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
     c.Response.Headers["Content-Security-Policy"] = "frame-ancestors 'self'";
 
-    if (c.Request.Path.StartsWithSegments("/api")) {
+    if (c.Request.Path.StartsWithSegments(ApiRoutes.Prefix)) {
         c.Response.Headers.CacheControl = "no-store";
         if (c.Request.Method == "POST" && !c.Request.HasJsonContentType()) {
             c.Response.StatusCode = 415;
@@ -207,11 +214,8 @@ app.UseAuthorization();
 
 app.Use(async (c, next) => {
     if (c.Request.Method == "POST"
-        && c.Request.Path.StartsWithSegments("/api")
-        && !c.Request.Path.Equals("/api/password", StringComparison.OrdinalIgnoreCase)
-        && !c.Request.Path.Equals("/api/logout", StringComparison.OrdinalIgnoreCase)
-        && !c.Request.Path.Equals("/api/login", StringComparison.OrdinalIgnoreCase)
-        && !c.Request.Path.Equals("/api/register", StringComparison.OrdinalIgnoreCase)
+        && c.Request.Path.StartsWithSegments(ApiRoutes.Prefix)
+        && !ApiRoutes.PasswordGateExempt.Any(p => c.Request.Path.Equals(p, StringComparison.OrdinalIgnoreCase))
         && c.User.Identity?.IsAuthenticated == true) {
         var mustChange = db.Read(s => s.FindUser(c.User.Identity.Name)?.MustChangePassword == 1);
         if (mustChange) {
@@ -224,7 +228,7 @@ app.Use(async (c, next) => {
 });
 
 // Authoritative NTP-calibrated standard time endpoint for RTT calibration & diagnostics
-app.MapGet("/api/time", () => {
+app.MapGet(ApiRoutes.Time, () => {
     var now = CampusClock.Now;
     return Results.Ok(new {
         utcNow = CampusClock.UtcNow.ToString("O", CultureInfo.InvariantCulture),
@@ -239,7 +243,7 @@ app.MapGet("/api/time", () => {
 });
 
 // Lightweight session verification endpoint for Web & Mobile persistent login bootstrap (F-41)
-app.MapGet("/api/session", async (HttpContext c) => {
+app.MapGet(ApiRoutes.Session, async (HttpContext c) => {
     bool hadCookie = c.Request.Cookies.ContainsKey("campus.session");
     if (c.User.Identity?.IsAuthenticated == true && !string.IsNullOrEmpty(c.User.Identity.Name)) {
         var u = db.Read(s => s.FindUser(c.User.Identity.Name));
@@ -269,7 +273,7 @@ app.MapGet("/api/session", async (HttpContext c) => {
     });
 });
 
-app.MapGet("/api/captcha", (HttpContext c) => {
+app.MapGet(ApiRoutes.Captcha, (HttpContext c) => {
     var ip = AuthHelper.ClientIp(c);
     if (!RateGuard.Allow($"captcha:ip:{ip}", maxCount: 20, windowSeconds: 60)) {
         return Results.Json(new { error = "验证码获取过于频繁，请稍后再试" }, statusCode: 429);
@@ -281,7 +285,7 @@ app.MapGet("/api/captcha", (HttpContext c) => {
     return Results.Ok(new { id, image = bmpBase64, purpose });
 });
 
-app.MapPost("/api/login", async (Credentials f, HttpContext c) => {
+app.MapPost(ApiRoutes.Login, async (Credentials f, HttpContext c) => {
     var ip = AuthHelper.ClientIp(c);
     var accKey = (f.Name ?? "").Trim().ToLowerInvariant();
     if (!RateGuard.Allow($"login:ip:{ip}", maxCount: 10, windowSeconds: 60)
@@ -303,7 +307,7 @@ app.MapPost("/api/login", async (Credentials f, HttpContext c) => {
     return Results.Ok(new { mustChangePassword = u.MustChangePassword == 1 });
 });
 
-app.MapPost("/api/register", async (RegisterInput f, HttpContext c) => {
+app.MapPost(ApiRoutes.Register, async (RegisterInput f, HttpContext c) => {
     var ip = AuthHelper.ClientIp(c);
     if (!RateGuard.Allow($"reg:ip:{ip}", maxCount: 8, windowSeconds: 60)) {
         return Results.Json(new { error = "注册请求过于频繁，请稍后再试" }, statusCode: 429);
@@ -343,7 +347,7 @@ app.MapPost("/api/register", async (RegisterInput f, HttpContext c) => {
     return Results.Ok();
 });
 
-app.MapPost("/api/password", async (PasswordChange f, HttpContext c) => {
+app.MapPost(ApiRoutes.Password, async (PasswordChange f, HttpContext c) => {
     var ip = AuthHelper.ClientIp(c);
     var userName = c.User.Identity?.Name ?? "";
     if (!RateGuard.Allow($"pwd:ip:{ip}", maxCount: 8, windowSeconds: 60)
@@ -381,7 +385,7 @@ app.MapPost("/api/password", async (PasswordChange f, HttpContext c) => {
     return Results.Ok();
 }).RequireAuthorization();
 
-app.MapPost("/api/profile", (ProfileInput f, HttpContext c) => db.Change(s => {
+app.MapPost(ApiRoutes.Profile, (ProfileInput f, HttpContext c) => db.Change(s => {
     var i = s.Users.FindIndex(u => string.Equals(u.Name, c.User.Identity?.Name, StringComparison.OrdinalIgnoreCase));
     Store.Check(i >= 0, "账号不存在");
     var phone = (f.Phone ?? "").Trim();
@@ -397,7 +401,7 @@ app.MapPost("/api/profile", (ProfileInput f, HttpContext c) => db.Change(s => {
     }
 })).RequireAuthorization();
 
-app.MapPost("/api/logout", async (HttpContext c) => {
+app.MapPost(ApiRoutes.Logout, async (HttpContext c) => {
     var name = c.User.Identity?.Name;
     if (!string.IsNullOrEmpty(name)) {
         db.Change(s => {
@@ -409,7 +413,7 @@ app.MapPost("/api/logout", async (HttpContext c) => {
     return Results.Ok();
 });
 
-app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
+app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
     var now = CampusClock.Now;
     var today = DateOnly.FromDateTime(now.DateTime);
     var u = s.FindUser(c.User.Identity?.Name);
@@ -418,6 +422,7 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
     var isTeacher = isSigned && u!.Role == "teacher";
     var teacherNames = s.Users
         .Where(x => x.Role == "teacher")
+        .DistinctBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
         .ToDictionary(x => x.Name, x => string.IsNullOrWhiteSpace(x.RealName) ? x.Name : x.RealName, StringComparer.OrdinalIgnoreCase);
 
     var courses = s.Courses.Select(x => new {
@@ -517,6 +522,7 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
     var announcementsView = s.Announcements
         .Select(a => {
             var schedStatus = State.AnnouncementScheduleStatus(a, now);
+            var mine = isSigned && !string.IsNullOrEmpty(a.AuthorId) && string.Equals(a.AuthorId, u!.Name, StringComparison.OrdinalIgnoreCase);
             return new {
                 a.Id,
                 a.Title,
@@ -524,17 +530,19 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
                 a.Author,
                 a.Created,
                 a.Pinned,
-                a.AuthorId,
+                // Account IDs are only revealed to admins and the author themselves (F-55).
+                AuthorId = isAdmin || mine ? a.AuthorId : "",
                 a.TargetScope,
                 a.TargetValue,
                 a.PublishAt,
                 a.ExpiresAt,
-                scheduleStatus = schedStatus
+                scheduleStatus = schedStatus,
+                mine
             };
         })
         .Where(a => {
             if (isAdmin) return true;
-            if (isSigned && !string.IsNullOrEmpty(a.AuthorId) && string.Equals(a.AuthorId, u!.Name, StringComparison.OrdinalIgnoreCase)) return true;
+            if (a.mine) return true;
             if (a.scheduleStatus != "已发布") return false;
             return State.AnnouncementMatchesUser(a.TargetScope, a.TargetValue, isSigned ? u : null, userGrade);
         })
@@ -618,13 +626,13 @@ app.MapGet("/api/state", (HttpContext c) => db.Read(s => {
 }));
 
 // C5: Cached real-time weather proxy with graceful offline fallback
-app.MapGet("/api/weather", async (CancellationToken ct) => {
+app.MapGet(ApiRoutes.Weather, async (CancellationToken ct) => {
     var snapshot = await CampusWeatherService.GetWeatherAsync(ct);
     return Results.Ok(snapshot);
 });
 
 // A3: Standard RFC 5545 .ics calendar export (expanded by semester week, odd/even parity, skipping statutory holidays)
-app.MapGet("/api/timetable/ics", (HttpContext c) => db.Read(s => {
+app.MapGet(ApiRoutes.TimetableIcs, (HttpContext c) => db.Read(s => {
     var u = s.FindUser(c.User.Identity?.Name);
     if (u == null || u.Role == "disabled") return Results.Unauthorized();
     var reqClass = (c.Request.Query["classId"].ToString() ?? "").Trim();
@@ -676,6 +684,7 @@ app.MapGet("/api/timetable/ics", (HttpContext c) => db.Read(s => {
     var stampUtc = CampusClock.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
     var teacherNames = s.Users
         .Where(x => x.Role == "teacher")
+        .DistinctBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
         .ToDictionary(x => x.Name, x => string.IsNullOrWhiteSpace(x.RealName) ? x.Name : x.RealName, StringComparer.OrdinalIgnoreCase);
 
     foreach (var crs in query.OrderBy(x => x.Day).ThenBy(x => x.Start)) {
@@ -706,7 +715,7 @@ app.MapGet("/api/timetable/ics", (HttpContext c) => db.Read(s => {
 })).RequireAuthorization();
 
 // Supports single booking AND periodic weekly booking (`repeatWeeks`: 1..8) with unified quota, SeriesId, date/length guards, and per-week report (F-14, F-15)
-app.MapPost("/api/book", (BookingInput f, HttpContext c) => {
+app.MapPost(ApiRoutes.Book, (BookingInput f, HttpContext c) => {
     const int MaxRepeatWeeks = 8;
     const int MaxBookingPurposeLength = 260;
 
@@ -817,7 +826,7 @@ app.MapPost("/api/book", (BookingInput f, HttpContext c) => {
     });
 }).RequireAuthorization();
 
-app.MapPost("/api/book/cancel", (CancelBookingInput f, HttpContext c) => {
+app.MapPost(ApiRoutes.BookCancel, (CancelBookingInput f, HttpContext c) => {
     int cancelledCount = 0;
     long nextVer = 0;
     string nextUpdatedAt = "";
@@ -869,7 +878,7 @@ app.MapPost("/api/book/cancel", (CancelBookingInput f, HttpContext c) => {
 }).RequireAuthorization();
 
 // Join Waitlist when a room slot is occupied; automatically promotes & notifies upon cancellation/release (F-10, F-14)
-app.MapPost("/api/waitlist", (BookingInput f, HttpContext c) => db.Change(s => {
+app.MapPost(ApiRoutes.Waitlist, (BookingInput f, HttpContext c) => db.Change(s => {
     var now = CampusClock.Now;
     var today = CampusClock.Today;
     s.SweepExpiredBookings(now);
@@ -899,7 +908,7 @@ app.MapPost("/api/waitlist", (BookingInput f, HttpContext c) => db.Change(s => {
     s.TryNotifyUser(owner, "booking", "已加入教室候补队列", $"您已加入 {s.RoomLabel(f.Room)}（{f.Date:yyyy-MM-dd} {State.FormatClock(f.Start)}-{State.FormatClock(f.End)}）候补，一旦原占用释放将立即通知并为您自动递补。", "bookings", wid.ToString());
 })).RequireAuthorization();
 
-app.MapPost("/api/waitlist/cancel", (IdInput f, HttpContext c) => db.Change(s => {
+app.MapPost(ApiRoutes.WaitlistCancel, (IdInput f, HttpContext c) => db.Change(s => {
     var i = s.Waitlists.FindIndex(w => w.Id == f.Id);
     Store.Check(i >= 0 && s.Waitlists[i].Status == "候补中", "候补记录不存在或状态已变化");
     var caller = c.User.Identity?.Name ?? "";
@@ -908,7 +917,7 @@ app.MapPost("/api/waitlist/cancel", (IdInput f, HttpContext c) => db.Change(s =>
 })).RequireAuthorization();
 
 // B7: Enhanced repair submission with category, urgency, optional compressed photo, and duplicate open-ticket warning
-app.MapPost("/api/repair", (RepairInput f, HttpContext c) => {
+app.MapPost(ApiRoutes.Repair, (RepairInput f, HttpContext c) => {
     Store.Text(f.Note, max: 300, label: "故障描述");
     var room = (f.Room ?? "").Trim();
     var category = string.IsNullOrWhiteSpace(f.Category) ? "其他" : f.Category.Trim();
@@ -966,7 +975,7 @@ app.MapPost("/api/repair", (RepairInput f, HttpContext c) => {
 }).RequireAuthorization();
 
 // B7: Owner/admin satisfaction rating & feedback on completed repair tickets
-app.MapPost("/api/repair/rate", (RepairRateInput f, HttpContext c) => db.Change(s => {
+app.MapPost(ApiRoutes.RepairRate, (RepairRateInput f, HttpContext c) => db.Change(s => {
     var i = s.Repairs.FindIndex(r => r.Id == f.Id);
     Store.Check(i >= 0, "报修工单不存在");
     var cur = s.Repairs[i];
@@ -1020,7 +1029,7 @@ static (string Scope, string Value, string PubAt, string ExpAt) ValidateAnnounce
     return (scope, val, pubStr, expStr);
 }
 
-app.MapPost("/api/announce", (AnnounceInput f, HttpContext c) => db.Change(s => {
+app.MapPost(ApiRoutes.Announce, (AnnounceInput f, HttpContext c) => db.Change(s => {
     var now = CampusClock.Now;
     var authorId = c.User.Identity!.Name!;
     var authorUser = s.FindUser(authorId);
@@ -1051,7 +1060,7 @@ app.MapPost("/api/announce", (AnnounceInput f, HttpContext c) => db.Change(s => 
     }
 })).RequireAuthorization();
 
-app.MapPost("/api/announce/update", (AnnounceUpdateInput f, HttpContext c) => db.Change(s => {
+app.MapPost(ApiRoutes.AnnounceUpdate, (AnnounceUpdateInput f, HttpContext c) => db.Change(s => {
     var i = s.Announcements.FindIndex(a => a.Id == f.Id);
     Store.Check(i >= 0, "公告不存在");
     var cur = s.Announcements[i];
@@ -1087,7 +1096,7 @@ app.MapPost("/api/announce/update", (AnnounceUpdateInput f, HttpContext c) => db
     s.RecordAudit(caller, callerUser?.Role ?? "teacher", "announce.update", "announcement", cur.Id.ToString(), $"更新公告《{nextTitle}》");
 })).RequireAuthorization();
 
-app.MapPost("/api/announce/delete", (IdInput f, HttpContext c) => db.Change(s => {
+app.MapPost(ApiRoutes.AnnounceDelete, (IdInput f, HttpContext c) => db.Change(s => {
     var i = s.Announcements.FindIndex(a => a.Id == f.Id);
     Store.Check(i >= 0, "公告不存在");
     var cur = s.Announcements[i];
@@ -1097,10 +1106,14 @@ app.MapPost("/api/announce/delete", (IdInput f, HttpContext c) => db.Change(s =>
         || (!string.IsNullOrEmpty(cur.AuthorId) && string.Equals(cur.AuthorId, caller, StringComparison.OrdinalIgnoreCase)),
         "仅管理员或发布人本人可删除该公告");
     s.Announcements.RemoveAt(i);
-})).RequireAuthorization(p => p.RequireRole("admin", "teacher"));
+    s.RecordAudit(caller, s.FindUser(caller)?.Role ?? "", "announce.delete", "announcement", cur.Id.ToString(), $"删除公告《{cur.Title}》");
+})).RequireAuthorization();
 
-// C6: Emergency evacuation drill plan persistence (admin & teacher)
-app.MapPost("/api/evacuation/plan", (EvacuationPlanInput f, HttpContext c) => db.Change(s => {
+// C6: Emergency evacuation drill plan persistence (evac:run; edit/delete limited to admin or the plan's creator)
+app.MapPost(ApiRoutes.EvacuationPlan, (EvacuationPlanInput f, HttpContext c) => db.Change(s => {
+    var caller = c.User.Identity!.Name!;
+    var callerUser = s.FindUser(caller);
+    Store.Check(State.HasPermission(callerUser, "evac:run"), "当前账号无应急疏散推演权限");
     Store.Text(f.Name, max: 100, label: "演练预案名称");
     var incidentType = string.IsNullOrWhiteSpace(f.IncidentType) ? "火情演练" : f.IncidentType.Trim();
     Store.Check(incidentType is "火情演练" or "道路封控" or "地震应急" or "综合演练", "演练类型无效");
@@ -1111,11 +1124,12 @@ app.MapPost("/api/evacuation/plan", (EvacuationPlanInput f, HttpContext c) => db
     var radius = Math.Clamp(f.BlockRadius <= 0 ? 60.0 : f.BlockRadius, 15.0, 220.0);
     var note = (f.Note ?? "").Trim();
     Store.Check(note.Length <= 400, "预案备注不能超过 400 字");
-    var caller = c.User.Identity!.Name!;
     if (f.Id.HasValue && f.Id.Value != Guid.Empty) {
         var idx = s.EvacuationPlans.FindIndex(p => p.Id == f.Id.Value);
         Store.Check(idx >= 0, "应急演练预案不存在");
         var cur = s.EvacuationPlans[idx];
+        Store.Check(callerUser?.Role == "admin" || string.Equals(cur.CreatedBy, caller, StringComparison.OrdinalIgnoreCase),
+            "仅管理员或预案创建人可修改该预案");
         s.EvacuationPlans[idx] = cur with {
             Name = f.Name.Trim(),
             IncidentType = incidentType,
@@ -1127,15 +1141,20 @@ app.MapPost("/api/evacuation/plan", (EvacuationPlanInput f, HttpContext c) => db
     } else {
         s.EvacuationPlans.Add(new(Guid.NewGuid(), f.Name.Trim(), incidentType, bId, assembly, radius, note, caller, CampusClock.Now));
     }
-})).RequireAuthorization(p => p.RequireRole("admin", "teacher"));
+})).RequireAuthorization();
 
-app.MapPost("/api/evacuation/delete", (IdInput f, HttpContext c) => db.Change(s => {
+app.MapPost(ApiRoutes.EvacuationDelete, (IdInput f, HttpContext c) => db.Change(s => {
+    var caller = c.User.Identity!.Name!;
+    var callerUser = s.FindUser(caller);
+    Store.Check(State.HasPermission(callerUser, "evac:run"), "当前账号无应急疏散推演权限");
     var idx = s.EvacuationPlans.FindIndex(p => p.Id == f.Id);
     Store.Check(idx >= 0, "应急演练预案不存在");
+    Store.Check(callerUser?.Role == "admin" || string.Equals(s.EvacuationPlans[idx].CreatedBy, caller, StringComparison.OrdinalIgnoreCase),
+        "仅管理员或预案创建人可删除该预案");
     s.EvacuationPlans.RemoveAt(idx);
-})).RequireAuthorization(p => p.RequireRole("admin", "teacher"));
+})).RequireAuthorization();
 
-app.MapPost("/api/notification/read", (NotificationReadInput f, HttpContext c) => db.Change(s => {
+app.MapPost(ApiRoutes.NotificationRead, (NotificationReadInput f, HttpContext c) => db.Change(s => {
     var user = c.User.Identity?.Name ?? "";
     if (f.All == true) {
         for (int i = 0; i < s.Notifications.Count; i++) {
@@ -1151,9 +1170,9 @@ app.MapPost("/api/notification/read", (NotificationReadInput f, HttpContext c) =
     }
 }, bumpVersion: false)).RequireAuthorization();
 
-var management = app.MapGroup("/api/admin").RequireAuthorization(p => p.RequireRole("admin"));
+var management = app.MapGroup(string.Empty).RequireAuthorization(p => p.RequireRole("admin"));
 
-management.MapPost("/time/calibrate", async () => {
+management.MapPost(ApiRoutes.AdminTimeCalibrate, async () => {
     var result = await CampusClock.CalibrateAsync("manual-admin");
     if (result.Busy) {
         return Results.Json(new {
@@ -1185,7 +1204,7 @@ management.MapPost("/time/calibrate", async () => {
     });
 });
 
-management.MapPost("/semester", (SemesterInput f) => {
+management.MapPost(ApiRoutes.AdminSemester, (SemesterInput f) => {
     var warnings = new List<string>();
     int promoted = 0;
     long nextVer = 0;
@@ -1214,7 +1233,7 @@ management.MapPost("/semester", (SemesterInput f) => {
     return Results.Ok(new { version = nextVer, updatedAt = nextUpdatedAt, warnings, promotedWaitlists = promoted });
 });
 
-management.MapPost("/calendar", (CalendarEventInput f) => {
+management.MapPost(ApiRoutes.AdminCalendar, (CalendarEventInput f) => {
     var warnings = new List<string>();
     int promoted = 0;
     long nextVer = 0;
@@ -1245,7 +1264,7 @@ management.MapPost("/calendar", (CalendarEventInput f) => {
     return Results.Ok(new { version = nextVer, updatedAt = nextUpdatedAt, warnings, promotedWaitlists = promoted });
 });
 
-management.MapPost("/calendar/delete", (IdInput f) => {
+management.MapPost(ApiRoutes.AdminCalendarDelete, (IdInput f) => {
     var warnings = new List<string>();
     int promoted = 0;
     long nextVer = 0;
@@ -1268,7 +1287,7 @@ management.MapPost("/calendar/delete", (IdInput f) => {
     return Results.Ok(new { version = nextVer, updatedAt = nextUpdatedAt, warnings, promotedWaitlists = promoted });
 });
 
-management.MapPost("/user", (AdminCreateUserInput f, HttpContext c) => {
+management.MapPost(ApiRoutes.AdminUser, (AdminCreateUserInput f, HttpContext c) => {
     var userName = (f.Name ?? "").Trim();
     var pwd = f.Password ?? "";
     var role = (f.Role ?? "").Trim();
@@ -1301,7 +1320,7 @@ management.MapPost("/user", (AdminCreateUserInput f, HttpContext c) => {
 });
 
 // Admin Reset User Password (F-11): supports resetting teacher02-26 or any user, sets MustChangePassword=1 & revokes old sessions
-management.MapPost("/user/reset-password", (AdminResetPasswordInput f, HttpContext c) => {
+management.MapPost(ApiRoutes.AdminUserResetPassword, (AdminResetPasswordInput f, HttpContext c) => {
     var target = (f.Name ?? "").Trim();
     Store.Check(target.Length is >= 2 and <= 32, "目标账号名称无效");
     var tempPwd = string.IsNullOrWhiteSpace(f.NewPassword) ? Store.GenerateStrongPassword() : f.NewPassword!;
@@ -1342,7 +1361,7 @@ management.MapPost("/user/reset-password", (AdminResetPasswordInput f, HttpConte
 });
 
 // Batch Register Students & Teachers with high-entropy passwords, parallel PBKDF2, admin restriction, one-time CSV export (F-8, F-17)
-management.MapPost("/import-users", (BatchUsersInput f, HttpContext c) => {
+management.MapPost(ApiRoutes.AdminImportUsers, (BatchUsersInput f, HttpContext c) => {
     var rows = f.Users ?? [];
     Store.Check(rows.Length > 0, "上传列表为空，请提供至少一条用户记录");
     Store.Check(rows.Length <= 500, "单次批量注册最多支持 500 条记录");
@@ -1472,7 +1491,7 @@ management.MapPost("/import-users", (BatchUsersInput f, HttpContext c) => {
         : Results.Ok(payload);
 });
 
-management.MapGet("/import-users/export/{token}", (string token, HttpContext c) => {
+management.MapGet(ApiRoutes.AdminImportUsersExport, (string token, HttpContext c) => {
     var owner = c.User.Identity?.Name ?? "";
     var csv = OneTimeExportStore.Consume(token, owner);
     if (csv == null) {
@@ -1482,7 +1501,7 @@ management.MapGet("/import-users/export/{token}", (string token, HttpContext c) 
     return Results.Text(csv, "text/csv; charset=utf-8");
 });
 
-management.MapPost("/user/delete", (KeyInput f, HttpContext c) => db.Change(s => {
+management.MapPost(ApiRoutes.AdminUserDelete, (KeyInput f, HttpContext c) => db.Change(s => {
     var target = (f.Id ?? "").Trim();
     var idx = s.Users.FindIndex(u => string.Equals(u.Name, target, StringComparison.OrdinalIgnoreCase));
     Store.Check(idx >= 0, "要删除的用户不存在");
@@ -1514,7 +1533,7 @@ management.MapPost("/user/delete", (KeyInput f, HttpContext c) => db.Change(s =>
     s.Users.RemoveAt(idx);
 }));
 
-management.MapPost("/role", (RoleChange f, HttpContext c) => db.Change(s => {
+management.MapPost(ApiRoutes.AdminRole, (RoleChange f, HttpContext c) => db.Change(s => {
     var i = s.Users.FindIndex(u => string.Equals(u.Name, f.Name, StringComparison.OrdinalIgnoreCase));
     Store.Check(i >= 0 && State.ValidRoles.Contains(f.Role), "账号或目标角色无效");
     Store.Check(
@@ -1557,11 +1576,11 @@ management.MapPost("/role", (RoleChange f, HttpContext c) => db.Change(s => {
     }
 }));
 
-management.MapPost("/class", (ClassInput c) => db.Change(s => {
+management.MapPost(ApiRoutes.AdminClass, (ClassInput c) => db.Change(s => {
     s.UpsertClass(new SchoolClass(c.Id, c.Name, c.Grade, c.Department), isEditOnly: c.IsEdit == true, allowOverwrite: false);
 }));
 
-management.MapPost("/class/delete", (KeyInput f) => db.Change(s => {
+management.MapPost(ApiRoutes.AdminClassDelete, (KeyInput f) => db.Change(s => {
     var cid = (f.Id ?? "").Trim();
     var idx = s.Classes.FindIndex(c => string.Equals(c.Id, cid, StringComparison.OrdinalIgnoreCase));
     Store.Check(idx >= 0, "班级不存在");
@@ -1577,7 +1596,7 @@ management.MapPost("/class/delete", (KeyInput f) => db.Change(s => {
     s.Classes.RemoveAt(idx);
 }));
 
-app.MapPost("/api/admin/booking", (Decision d, HttpContext c) => {
+app.MapPost(ApiRoutes.AdminBooking, (Decision d, HttpContext c) => {
     if (!TryGetPermittedCaller(db, c, "booking:approve", out var caller)) return Results.Forbid();
     return db.Change(s => {
         var now = CampusClock.Now;
@@ -1597,7 +1616,7 @@ app.MapPost("/api/admin/booking", (Decision d, HttpContext c) => {
     });
 }).RequireAuthorization();
 
-app.MapPost("/api/admin/repair", (RepairDecision d, HttpContext c) => {
+app.MapPost(ApiRoutes.AdminRepair, (RepairDecision d, HttpContext c) => {
     if (!TryGetPermittedCaller(db, c, "repair:manage", out var caller)) return Results.Forbid();
     return db.Change(s => {
         var now = CampusClock.Now;
@@ -1628,7 +1647,7 @@ app.MapPost("/api/admin/repair", (RepairDecision d, HttpContext c) => {
     });
 }).RequireAuthorization();
 
-management.MapPost("/building", (BuildingInput b) => db.Change(s => {
+management.MapPost(ApiRoutes.AdminBuilding, (BuildingInput b) => db.Change(s => {
     var bid = (b.Id ?? "").Trim().ToLowerInvariant();
     Store.Check(bid.Length is >= 2 and <= 32 && bid.All(ch => ch is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or '-'),
         "建筑编号须为 2 至 32 位小写字母、数字、连字符或下划线");
@@ -1654,7 +1673,7 @@ management.MapPost("/building", (BuildingInput b) => db.Change(s => {
     }
 }));
 
-management.MapPost("/building/delete", (KeyInput f) => db.Change(s => {
+management.MapPost(ApiRoutes.AdminBuildingDelete, (KeyInput f) => db.Change(s => {
     var bid = (f.Id ?? "").Trim();
     var idx = s.Buildings.FindIndex(b => string.Equals(b.Id, bid, StringComparison.OrdinalIgnoreCase));
     Store.Check(idx >= 0, "建筑不存在");
@@ -1668,12 +1687,12 @@ management.MapPost("/building/delete", (KeyInput f) => db.Change(s => {
     s.Buildings.RemoveAt(idx);
 }));
 
-management.MapPost("/room", (Room r) => db.Change(s => s.UpsertRoom(r)));
+management.MapPost(ApiRoutes.AdminRoom, (Room r) => db.Change(s => s.UpsertRoom(r)));
 
-management.MapPost("/room/delete", (KeyInput f) => db.Change(s => {
-    var rid = (f.Id ?? "").Trim();
-    var idx = s.Rooms.FindIndex(r => r.Id == rid);
+management.MapPost(ApiRoutes.AdminRoomDelete, (KeyInput f) => db.Change(s => {
+    var idx = s.Rooms.FindIndex(r => string.Equals(r.Id, (f.Id ?? "").Trim(), StringComparison.OrdinalIgnoreCase));
     Store.Check(idx >= 0, "教室不存在");
+    var rid = s.Rooms[idx].Id;
     var crsCnt = s.Courses.Count(c => c.Room == rid);
     Store.Check(crsCnt == 0, $"无法删除教室：该教室排有 {crsCnt} 门课程，请先调课或删除关联课程");
     var bkCnt = s.Bookings.Count(b => b.Room == rid && s.IsBookingOccupying(b, CampusClock.Now));
@@ -1687,7 +1706,7 @@ management.MapPost("/room/delete", (KeyInput f) => db.Change(s => {
     s.Rooms.RemoveAt(idx);
 }));
 
-app.MapPost("/api/admin/course", (CourseInput f, HttpContext c) => {
+app.MapPost(ApiRoutes.AdminCourse, (CourseInput f, HttpContext c) => {
     if (!TryGetPermittedCaller(db, c, "course:write", out var caller)) return Results.Forbid();
     return db.Change(s => {
         var now = CampusClock.Now;
@@ -1699,7 +1718,7 @@ app.MapPost("/api/admin/course", (CourseInput f, HttpContext c) => {
     });
 }).RequireAuthorization();
 
-app.MapPost("/api/admin/course/delete", (KeyInput f, HttpContext c) => {
+app.MapPost(ApiRoutes.AdminCourseDelete, (KeyInput f, HttpContext c) => {
     if (!TryGetPermittedCaller(db, c, "course:write", out var caller)) return Results.Forbid();
     return db.Change(s => {
         var now = CampusClock.Now;
@@ -1717,7 +1736,7 @@ app.MapPost("/api/admin/course/delete", (KeyInput f, HttpContext c) => {
 }).RequireAuthorization();
 
 // Unified Batch Import (Classes -> Rooms -> Courses with explicit-ID upsert, pre-import auto snapshot, idempotency, version bump, and audit) (F-8, F-9, F-18, E4)
-management.MapPost("/import", (ImportInput f, HttpContext c) => {
+management.MapPost(ApiRoutes.AdminImport, (ImportInput f, HttpContext c) => {
     var results = new List<ImportItemResult>();
     int succeeded = 0, failed = 0, skippedDuplicate = 0, actualMutations = 0;
     bool anyCourseScheduleChanged = false;
@@ -1837,9 +1856,14 @@ management.MapPost("/import", (ImportInput f, HttpContext c) => {
 // Stage 4: Strictly Isolated Read-Only AI & Knowledge Base (D1/D4/D5/D6, T-AI1~5)
 // ============================================================================
 
-app.MapPost("/api/ai/query", async (AiQueryInput f, HttpContext c, CancellationToken ct) => {
+app.MapPost(ApiRoutes.AiQuery, async (AiQueryInput f, HttpContext c, CancellationToken ct) => {
     var ip = AuthHelper.ClientIp(c);
-    var callerName = c.User.Identity?.IsAuthenticated == true ? (c.User.Identity.Name ?? "guest") : $"guest:{ip}";
+    bool isGuest = c.User.Identity?.IsAuthenticated != true;
+    var callerName = isGuest ? $"guest:{ip}" : (c.User.Identity!.Name ?? "guest");
+    // Hard ceiling checked before touching the database so anonymous floods never reach Load/Save.
+    if (!RateGuard.Allow($"ai:ip:{ip}", State.MaxAiQueryRatePerMin, 60)) {
+        return Results.Json(new { error = "智能问答请求过于频繁，请稍候再试" }, statusCode: 429);
+    }
     var (snap, llmCfg, rateLimit, callerRole) = db.Read(s => {
         var now = CampusClock.Now;
         var u = c.User.Identity?.IsAuthenticated == true ? s.FindUser(c.User.Identity.Name) : null;
@@ -1855,34 +1879,39 @@ app.MapPost("/api/ai/query", async (AiQueryInput f, HttpContext c, CancellationT
     // T-AI2 / E2: Audit every AI query (actor, intent, blocked flag, mode) without storing sensitive payloads
     var qPreview = (f.Question ?? "").Trim();
     if (qPreview.Length > 120) qPreview = qPreview[..120] + "…";
-    db.Change(s => {
-        s.RecordAudit(
-            c.User.Identity?.IsAuthenticated == true ? (c.User.Identity.Name ?? "user") : "guest",
-            callerRole,
-            result.Blocked ? "ai.query.blocked" : "ai.query",
-            "ai",
-            result.Intent,
-            $"[{result.Mode}] 提问「{qPreview}」-> 命中 {result.Items.Length} 条（{result.ElapsedMs}ms）");
-    }, bumpVersion: false);
+    // Guests: at most a few audit rows per source per minute so anonymous traffic cannot flood the audit table.
+    bool writeAudit = !isGuest || RateGuard.Allow($"ai-audit:{callerName}", 3, 60);
+    if (writeAudit) {
+        db.Change(s => {
+            s.RecordAudit(
+                isGuest ? $"guest:{ip}" : (c.User.Identity!.Name ?? "user"),
+                callerRole,
+                result.Blocked ? "ai.query.blocked" : "ai.query",
+                "ai",
+                result.Intent,
+                $"[{result.Mode}] 提问「{qPreview}」-> 命中 {result.Items.Length} 条（{result.ElapsedMs}ms）");
+        }, bumpVersion: false);
+    }
 
     return Results.Ok(result);
 });
 
-app.MapPost("/api/ai/recommend-rooms", (RoomRecommendRequest req, HttpContext c) => {
+app.MapPost(ApiRoutes.AiRecommendRooms, (RoomRecommendRequest req, HttpContext c) => {
     var snap = db.Read(s => {
         var u = c.User.Identity?.IsAuthenticated == true ? s.FindUser(c.User.Identity.Name) : null;
         return s.ToReadOnlySnapshot(u, CampusClock.Now);
     });
-    var items = ReadOnlyKnowledgeService.RecommendRooms(snap, req);
+    var items = ReadOnlyKnowledgeService.RecommendRooms(snap, req, out var notice);
     return Results.Ok(new {
         count = items.Length,
         items,
+        notice,
         explainable = true,
         disclaimer = "推荐结果基于当前学期课表、生效预约与维修维护状态实时演算，并附带可解释打分依据。"
     });
 });
 
-app.MapPost("/api/ai/course-conflicts", (CourseConflictRequest req, HttpContext c) => {
+app.MapPost(ApiRoutes.AiCourseConflicts, (CourseConflictRequest req, HttpContext c) => {
     var caller = db.Read(s => s.FindUser(c.User.Identity?.Name));
     if (caller == null || caller.Role == "disabled" || !(caller.Role is "admin" or "teacher" or "dept_admin" || State.HasPermission(caller, "course:write"))) {
         return Results.Forbid();
@@ -1892,7 +1921,7 @@ app.MapPost("/api/ai/course-conflicts", (CourseConflictRequest req, HttpContext 
     return Results.Ok(analysis);
 }).RequireAuthorization();
 
-app.MapGet("/api/ai/insights", (HttpContext c) => {
+app.MapGet(ApiRoutes.AiInsights, (HttpContext c) => {
     var caller = db.Read(s => s.FindUser(c.User.Identity?.Name));
     if (caller == null || caller.Role == "disabled" || !(caller.Role is "admin" or "teacher" or "dept_admin" or "observer" or "maintainer" || State.HasPermission(caller, "analytics:read"))) {
         return Results.Forbid();
@@ -2000,12 +2029,12 @@ static object BuildAnalyticsPayload(State s, DateTimeOffset now) {
     };
 }
 
-app.MapGet("/api/admin/analytics", (HttpContext c) => {
+app.MapGet(ApiRoutes.AdminAnalytics, (HttpContext c) => {
     if (!TryGetPermittedCaller(db, c, "analytics:read", out _)) return Results.Forbid();
     return Results.Ok(db.Read(s => BuildAnalyticsPayload(s, CampusClock.Now)));
 }).RequireAuthorization();
 
-app.MapGet("/api/admin/analytics/export", (HttpContext c) => {
+app.MapGet(ApiRoutes.AdminAnalyticsExport, (HttpContext c) => {
     if (!TryGetPermittedCaller(db, c, "analytics:read", out _)) return Results.Forbid();
     var csv = db.Read(s => {
         var now = CampusClock.Now;
@@ -2043,7 +2072,7 @@ app.MapGet("/api/admin/analytics/export", (HttpContext c) => {
 }).RequireAuthorization();
 
 // E2: Audit Log Query
-app.MapGet("/api/admin/audit", (HttpContext c) => {
+app.MapGet(ApiRoutes.AdminAudit, (HttpContext c) => {
     if (!TryGetPermittedCaller(db, c, "audit:read", out _)) return Results.Forbid();
     var q = (c.Request.Query["q"].ToString() ?? "").Trim();
     var actionFilter = (c.Request.Query["action"].ToString() ?? "").Trim();
@@ -2070,7 +2099,7 @@ app.MapGet("/api/admin/audit", (HttpContext c) => {
 }).RequireAuthorization();
 
 // E3: Fine-Grained RBAC Role & Permissions Editor
-management.MapPost("/user/permissions", (UserPermissionsInput f, HttpContext c) => db.Change(s => {
+management.MapPost(ApiRoutes.AdminUserPermissions, (UserPermissionsInput f, HttpContext c) => db.Change(s => {
     var target = (f.Name ?? "").Trim();
     var idx = s.Users.FindIndex(u => string.Equals(u.Name, target, StringComparison.OrdinalIgnoreCase));
     Store.Check(idx >= 0, $"账号不存在：{target}");
@@ -2124,7 +2153,7 @@ management.MapPost("/user/permissions", (UserPermissionsInput f, HttpContext c) 
 }));
 
 // E4: SQLite WAL-safe Snapshot Backup, Download & Transactional Rollback
-management.MapGet("/backups", () => Results.Ok(new {
+management.MapGet(ApiRoutes.AdminBackups, () => Results.Ok(new {
     supportsSnapshot = db.SupportsFileSnapshot,
     items = db.ListSnapshots(),
     note = db.SupportsFileSnapshot
@@ -2132,7 +2161,7 @@ management.MapGet("/backups", () => Results.Ok(new {
         : "当前编译为 MySQL 模式，请使用数据库端 mysqldump / 定时快照备份。"
 }));
 
-management.MapPost("/backup", (BackupCreateInput f, HttpContext c) => {
+management.MapPost(ApiRoutes.AdminBackup, (BackupCreateInput f, HttpContext c) => {
     var created = db.CreateSnapshot(f.Label);
     db.Change(s => {
         s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "backup.create", "snapshot", created.Name,
@@ -2145,13 +2174,13 @@ management.MapPost("/backup", (BackupCreateInput f, HttpContext c) => {
     });
 });
 
-management.MapGet("/backup/download/{name}", (string name) => {
+management.MapGet(ApiRoutes.AdminBackupDownload, (string name) => {
     var path = db.ResolveSnapshotPath(name);
     var bytes = File.ReadAllBytes(path);
     return Results.File(bytes, "application/octet-stream", Path.GetFileName(path));
 });
 
-management.MapPost("/backup/restore", (BackupRestoreInput f, HttpContext c) => {
+management.MapPost(ApiRoutes.AdminBackupRestore, (BackupRestoreInput f, HttpContext c) => {
     var actor = c.User.Identity?.Name ?? "admin";
     var (safetySnap, ver) = db.RestoreSnapshot(f.Name, actor);
     return Results.Ok(new {
@@ -2164,12 +2193,12 @@ management.MapPost("/backup/restore", (BackupRestoreInput f, HttpContext c) => {
 });
 
 // E5: Semester Archiving & New Semester Rollover
-management.MapGet("/archives", () => Results.Ok(db.Read(s => new {
+management.MapGet(ApiRoutes.AdminArchives, () => Results.Ok(db.Read(s => new {
     currentSemester = s.SemesterName,
     items = s.SemesterArchives.OrderByDescending(a => a.Created).ToArray()
 })));
 
-management.MapPost("/semester/archive", (SemesterArchiveInput f, HttpContext c) => {
+management.MapPost(ApiRoutes.AdminSemesterArchive, (SemesterArchiveInput f, HttpContext c) => {
     Store.Check(f.Confirm, "学期归档与换期属于高危操作，请明确勾选二次确认（confirm = true）");
     var actor = c.User.Identity?.Name ?? "admin";
     var safetySnap = db.TryCreateAutoSnapshot("pre-archive");
@@ -2254,13 +2283,13 @@ management.MapPost("/semester/archive", (SemesterArchiveInput f, HttpContext c) 
 static string HashApiKey(string rawKey) =>
     Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawKey))).ToLowerInvariant();
 
-management.MapGet("/api-keys", () => Results.Ok(db.Read(s => new {
+management.MapGet(ApiRoutes.AdminApiKeys, () => Results.Ok(db.Read(s => new {
     items = s.ApiKeys.OrderByDescending(k => k.Created).Select(k => new {
         k.Id, k.Name, k.KeyPrefix, k.Scope, enabled = k.Enabled == 1, k.CreatedBy, k.Created, k.LastUsed
     }).ToArray()
 })));
 
-management.MapPost("/api-key", (ApiKeyCreateInput f, HttpContext c) => {
+management.MapPost(ApiRoutes.AdminApiKey, (ApiKeyCreateInput f, HttpContext c) => {
     Store.Text(f.Name, max: 64, label: "密钥名称");
     var scope = string.IsNullOrWhiteSpace(f.Scope) ? "read:all" : f.Scope.Trim();
     Store.Check(scope is "read:all" or "read:schedule" or "read:facilities", "权限范围仅支持 read:all、read:schedule 或 read:facilities");
@@ -2284,7 +2313,7 @@ management.MapPost("/api-key", (ApiKeyCreateInput f, HttpContext c) => {
     });
 });
 
-management.MapPost("/api-key/delete", (IdInput f, HttpContext c) => db.Change(s => {
+management.MapPost(ApiRoutes.AdminApiKeyDelete, (IdInput f, HttpContext c) => db.Change(s => {
     var idx = s.ApiKeys.FindIndex(k => k.Id == f.Id);
     Store.Check(idx >= 0, "API 密钥不存在");
     var removed = s.ApiKeys[idx];
@@ -2292,7 +2321,7 @@ management.MapPost("/api-key/delete", (IdInput f, HttpContext c) => db.Change(s 
     s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "apikey.revoke", "apikey", removed.Id.ToString(), $"吊销开放同步密钥「{removed.Name}」（{removed.KeyPrefix}）");
 }));
 
-app.MapGet("/api/open/sync/snapshot", (HttpContext c) => {
+app.MapGet(ApiRoutes.OpenSyncSnapshot, (HttpContext c) => {
     var rawKey = (c.Request.Headers["X-API-Key"].ToString() ?? "").Trim();
     if (string.IsNullOrEmpty(rawKey) || rawKey.Length < 16) {
         return Results.Json(new { error = "缺少有效请求头 X-API-Key" }, statusCode: 401);
@@ -2327,21 +2356,21 @@ app.MapGet("/api/open/sync/snapshot", (HttpContext c) => {
     return Results.Ok(payload);
 });
 
-app.MapGet("/api/sso/status", () => {
+app.MapGet(ApiRoutes.SsoStatus, () => {
     var issuer = (Environment.GetEnvironmentVariable("CAMPUS_SSO_ISSUER") ?? "").Trim();
     var provider = (Environment.GetEnvironmentVariable("CAMPUS_SSO_PROVIDER") ?? "OIDC / CAS").Trim();
     return Results.Ok(new {
         configured = issuer.Length > 0,
         provider,
         issuer,
-        callbackPath = "/api/sso/callback",
+        callbackPath = ApiRoutes.SsoCallback,
         note = issuer.Length > 0
             ? $"已配置统一身份认证提供方（{provider}），可对接校内单点登录网关。"
             : "统一身份认证（CAS / OIDC / SAML）标准接口已就绪，设置环境变量 CAMPUS_SSO_ISSUER 与 CAMPUS_SSO_CLIENT_ID 后即可启用。"
     });
 });
 
-app.MapPost("/api/sso/callback", (SsoCallbackInput f) => {
+app.MapPost(ApiRoutes.SsoCallback, (SsoCallbackInput f) => {
     var issuer = (Environment.GetEnvironmentVariable("CAMPUS_SSO_ISSUER") ?? "").Trim();
     if (string.IsNullOrEmpty(issuer)) {
         return Results.Json(new {
@@ -2356,9 +2385,9 @@ app.MapPost("/api/sso/callback", (SsoCallbackInput f) => {
 });
 
 // E7: Dynamic Operational Configuration Center (incl. Encrypted Read-Only LLM Config)
-management.MapGet("/config", () => Results.Ok(db.Read(s => {
+management.MapGet(ApiRoutes.AdminConfig, () => Results.Ok(db.Read(s => {
     var hasStoredKey = !string.IsNullOrWhiteSpace(s.GetMeta("ops.llmApiKeyEnc"));
-    var hasEnvKey = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CAMPUS_LLM_API_KEY"));
+    var hasEnvKey = s.HasEnvLlmKey;
     return new {
         bookingAdvanceDays = s.BookingAdvanceDays,
         maxPendingBookings = s.MaxPendingBookingQuota,
@@ -2373,7 +2402,7 @@ management.MapGet("/config", () => Results.Ok(db.Read(s => {
     };
 })));
 
-management.MapPost("/config", (OpsConfigInput f, HttpContext c) => db.Change(s => {
+management.MapPost(ApiRoutes.AdminConfig, (OpsConfigInput f, HttpContext c) => db.Change(s => {
     if (f.BookingAdvanceDays.HasValue) {
         Store.Check(f.BookingAdvanceDays.Value is >= 7 and <= 365, "预约提前天数上限须在 7 至 365 天之间");
         s.SetMeta("ops.bookingAdvanceDays", f.BookingAdvanceDays.Value.ToString(CultureInfo.InvariantCulture));
@@ -2391,7 +2420,7 @@ management.MapPost("/config", (OpsConfigInput f, HttpContext c) => db.Change(s =
         s.SetMeta("ops.announcementMaxChars", f.AnnouncementMaxChars.Value.ToString(CultureInfo.InvariantCulture));
     }
     if (f.AiRatePerMin.HasValue) {
-        Store.Check(f.AiRatePerMin.Value is >= 5 and <= 120, "智能问答频率上限须在 5 至 120 次/分钟之间");
+        Store.Check(f.AiRatePerMin.Value is >= 5 and <= State.MaxAiQueryRatePerMin, $"智能问答频率上限须在 5 至 {State.MaxAiQueryRatePerMin} 次/分钟之间");
         s.SetMeta("ops.aiRatePerMin", f.AiRatePerMin.Value.ToString(CultureInfo.InvariantCulture));
     }
     if (f.LlmEnabled.HasValue) {
@@ -2400,7 +2429,8 @@ management.MapPost("/config", (OpsConfigInput f, HttpContext c) => db.Change(s =
     if (f.LlmEndpoint != null) {
         var ep = f.LlmEndpoint.Trim();
         if (ep.Length > 0) {
-            Store.Check(Uri.TryCreate(ep, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http", "LLM 接口地址须为有效的 http/https URL");
+            var epError = State.ValidateLlmEndpoint(ep);
+            Store.Check(epError == null, epError ?? "");
         }
         s.SetMeta("ops.llmEndpoint", ep);
     }
@@ -2410,16 +2440,18 @@ management.MapPost("/config", (OpsConfigInput f, HttpContext c) => db.Change(s =
     }
     if (f.ClearLlmKey == true) {
         s.Meta.RemoveAll(m => m.Key == "ops.llmApiKeyEnc");
+        s.SetMeta("ops.llmApiKeyCleared", "1");
     } else if (!string.IsNullOrWhiteSpace(f.LlmApiKey)) {
         var raw = f.LlmApiKey.Trim();
         Store.Check(raw.Length <= 256, "LLM API Key 长度不能超过 256 字符");
         s.SetMeta("ops.llmApiKeyEnc", llmKeyProtector.Protect(raw));
+        s.Meta.RemoveAll(m => m.Key == "ops.llmApiKeyCleared");
     }
     s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "config.update", "ops_config", "global",
         $"更新运营规则配置（提前{s.BookingAdvanceDays}天、配额{s.MaxPendingBookingQuota}条、过期{s.PendingBookingExpireHours}h、AI限流{s.AiQueryRatePerMin}/m、LLM启用={s.IsLlmEnabled()}）");
 }));
 
-var web = Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, "../frontend/build/web"));
+var web = Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, NetworkConfig.FrontendBuildRelativePath));
 var indexHtmlPath = Path.Combine(web, "index.html");
 if (Directory.Exists(web) && File.Exists(indexHtmlPath)) {
     var provider = new PhysicalFileProvider(web);
@@ -2447,7 +2479,7 @@ if (Directory.Exists(web) && File.Exists(indexHtmlPath)) {
 
     app.MapFallback((HttpContext c) => {
         var p = c.Request.Path.Value ?? "";
-        if (p.StartsWith("/api", StringComparison.OrdinalIgnoreCase) || Path.HasExtension(p)) {
+        if (c.Request.Path.StartsWithSegments(ApiRoutes.Prefix) || Path.HasExtension(p)) {
             return Results.NotFound();
         }
         c.Response.Headers.CacheControl = "no-cache";
@@ -2457,7 +2489,7 @@ if (Directory.Exists(web) && File.Exists(indexHtmlPath)) {
     Console.WriteLine($"[警告] 未找到前端构建产物：{web}");
     Console.WriteLine("请先在项目根目录执行：cd frontend && flutter pub get && flutter build web --no-web-resources-cdn");
     app.MapGet("/", () => Results.Content(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>前端尚未构建</title><body style=\"font-family:sans-serif;max-width:640px;margin:48px auto;line-height:1.7\"><h2>前端构建产物不存在</h2><p>仓库不包含 <code>frontend/build/web</code> 构建产物，请先按 README 构建前端后再重启后端：</p><pre style=\"background:#f4f4f4;padding:12px;border-radius:8px\">cd frontend\nflutter pub get\nflutter build web --no-web-resources-cdn\ncd ..\ndotnet run --project backend/Campus.csproj --urls http://localhost:5180</pre></body></html>",
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>前端尚未构建</title><body style=\"font-family:sans-serif;max-width:640px;margin:48px auto;line-height:1.7\"><h2>前端构建产物不存在</h2><p>仓库不包含 <code>frontend/build/web</code> 构建产物，请先按 README 构建前端后再重启后端：</p><pre style=\"background:#f4f4f4;padding:12px;border-radius:8px\">cd frontend\nflutter pub get\nflutter build web --no-web-resources-cdn\ncd ..\ndotnet run --project backend/Campus.csproj </pre></body></html>",
         "text/html; charset=utf-8", statusCode: 503));
 }
 
@@ -2562,17 +2594,8 @@ readonly record struct NtpCalibrationResult(bool Success, bool Busy, string Sour
 static class CampusClock {
     const ulong NtpToUnixEpochSeconds = 2_208_988_800UL;
     const double MaxTrustedOffsetMinutes = 5.0;
-    static readonly string[] NtpServers = [
-        "ntp.ntsc.ac.cn",
-        "ntp.aliyun.com",
-        "ntp.tencent.com",
-        "time.apple.com",
-        "pool.ntp.org"
-    ];
-    static readonly string[] HttpDateFallbacks = [
-        "https://www.aliyun.com",
-        "https://www.baidu.com"
-    ];
+    static readonly string[] NtpServers = NetworkConfig.NtpServers;
+    static readonly string[] HttpDateFallbacks = NetworkConfig.HttpDateFallbacks;
 
     static long offsetTicks = 0;
     static volatile string source = "SystemUTC(Pending)";
@@ -2668,7 +2691,7 @@ static class CampusClock {
                 ?? addresses.FirstOrDefault();
             if (ip == null) return (null, false);
 
-            var targetEndPoint = new IPEndPoint(ip, 123);
+            var targetEndPoint = new IPEndPoint(ip, NetworkConfig.NtpPort);
             using var udp = new UdpClient(ip.AddressFamily);
             var req = new byte[48];
             req[0] = 0x23; // LI = 0, VN = 4 (NTPv4), Mode = 3 (Client)
@@ -2685,7 +2708,7 @@ static class CampusClock {
                 var t4 = DateTimeOffset.UtcNow;
 
                 // 1. Strict source endpoint verification (exact IP & UDP port 123)
-                if (!recv.RemoteEndPoint.Address.Equals(ip) || recv.RemoteEndPoint.Port != 123) {
+                if (!recv.RemoteEndPoint.Address.Equals(ip) || recv.RemoteEndPoint.Port != NetworkConfig.NtpPort) {
                     Console.Error.WriteLine($"[NTP授时安全拦截] 丢弃非预期来源 UDP 包：{recv.RemoteEndPoint}（期望 {targetEndPoint}）");
                     continue;
                 }
@@ -2838,9 +2861,9 @@ static class CampusWeatherService {
             if (cachedPayload != null && (now - cachedAt) < TimeSpan.FromMinutes(15)) {
                 return cachedPayload;
             }
-            var lat = Environment.GetEnvironmentVariable("CAMPUS_WEATHER_LAT") ?? "39.9042";
-            var lon = Environment.GetEnvironmentVariable("CAMPUS_WEATHER_LON") ?? "116.4074";
-            var url = $"https://api.open-meteo.com/v1/forecast?latitude={Uri.EscapeDataString(lat)}&longitude={Uri.EscapeDataString(lon)}&current=temperature_2m,weather_code,is_day&timezone=Asia%2FShanghai";
+            var lat = Environment.GetEnvironmentVariable("CAMPUS_WEATHER_LAT") ?? NetworkConfig.DefaultWeatherLat;
+            var lon = Environment.GetEnvironmentVariable("CAMPUS_WEATHER_LON") ?? NetworkConfig.DefaultWeatherLon;
+            var url = $"{NetworkConfig.WeatherApiBase}?latitude={Uri.EscapeDataString(lat)}&longitude={Uri.EscapeDataString(lon)}&current=temperature_2m,weather_code,is_day&timezone=Asia%2FShanghai";
             try {
                 using var resp = await http.GetAsync(url, ct);
                 if (resp.IsSuccessStatusCode) {
@@ -3022,9 +3045,10 @@ static class RateGuard {
 }
 
 class State {
+    // Backup (download contains every password hash) and global config stay admin-only and are not grantable.
     public static readonly string[] ValidPermissions = [
         "course:write", "booking:approve", "repair:manage", "announce:write",
-        "audit:read", "analytics:read", "backup:manage", "config:manage", "evac:run"
+        "audit:read", "analytics:read", "evac:run"
     ];
 
     public static readonly string[] ValidRoles = [
@@ -3064,24 +3088,40 @@ class State {
     public bool IsLlmEnabled() {
         var flag = GetMeta("ops.llmEnabled");
         if (!string.IsNullOrEmpty(flag)) return flag == "1" || string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase);
-        return !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CAMPUS_LLM_API_KEY"));
+        return HasEnvLlmKey;
     }
 
+    // An admin-saved value (even empty) always wins over the environment, so clearing in the UI really clears.
     public string LlmEndpoint =>
-        !string.IsNullOrWhiteSpace(GetMeta("ops.llmEndpoint"))
-            ? GetMeta("ops.llmEndpoint")!
-            : (Environment.GetEnvironmentVariable("CAMPUS_LLM_ENDPOINT") ?? "");
+        GetMeta("ops.llmEndpoint") ?? (Environment.GetEnvironmentVariable("CAMPUS_LLM_ENDPOINT") ?? "");
 
     public string LlmModel =>
-        !string.IsNullOrWhiteSpace(GetMeta("ops.llmModel"))
-            ? GetMeta("ops.llmModel")!
-            : (Environment.GetEnvironmentVariable("CAMPUS_LLM_MODEL") ?? "");
+        GetMeta("ops.llmModel") ?? (Environment.GetEnvironmentVariable("CAMPUS_LLM_MODEL") ?? "");
+
+    public bool LlmKeyCleared => GetMeta("ops.llmApiKeyCleared") == "1";
+
+    public bool HasEnvLlmKey =>
+        !LlmKeyCleared && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CAMPUS_LLM_API_KEY"));
 
     public bool IsLlmConfigured() =>
         IsLlmEnabled()
         && !string.IsNullOrWhiteSpace(LlmEndpoint)
-        && (!string.IsNullOrWhiteSpace(GetMeta("ops.llmApiKeyEnc"))
-            || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CAMPUS_LLM_API_KEY")));
+        && (!string.IsNullOrWhiteSpace(GetMeta("ops.llmApiKeyEnc")) || HasEnvLlmKey);
+
+    /// Outbound LLM calls must use HTTPS to a public host; loopback / private / link-local targets are refused (SSRF guard).
+    public static string? ValidateLlmEndpoint(string endpoint) {
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)) return "LLM 接口地址须为有效的 URL";
+        if (uri.Scheme != Uri.UriSchemeHttps) return "LLM 接口地址必须使用 https";
+        if (!string.IsNullOrEmpty(uri.UserInfo)) return "LLM 接口地址不能包含用户名或密码";
+        var host = uri.IdnHost.Trim('[', ']').ToLowerInvariant();
+        if (host is "localhost" || host.EndsWith(".localhost", StringComparison.Ordinal) || host.EndsWith(".local", StringComparison.Ordinal)) {
+            return "LLM 接口地址不能指向本机或内网主机";
+        }
+        if (IPAddress.TryParse(host, out var ip) && NetworkConfig.IsPrivateAddress(ip)) {
+            return "LLM 接口地址不能指向本机、内网或链路本地地址";
+        }
+        return null;
+    }
 
     // E3: Fine-grained RBAC helper (presets + custom per-user permissions)
     public static string[] EffectivePermissions(Account? u) {
@@ -3118,6 +3158,10 @@ class State {
         return EffectivePermissions(u).Contains(permission, StringComparer.OrdinalIgnoreCase);
     }
 
+    public const int MaxAuditLogs = 2000;
+    public const int MaxAiAuditLogs = 500;
+    public const int MaxAiQueryRatePerMin = 120;
+
     // E2: Structured audit trail (capped at newest 2,000 entries to bound DB growth)
     public void RecordAudit(string actor, string actorRole, string action, string targetType, string targetId, string summary, string beforeJson = "", string afterJson = "") {
         var sText = summary.Length > 500 ? summary[..500] : summary;
@@ -3134,8 +3178,16 @@ class State {
             bText,
             aText,
             CampusClock.Now));
-        if (AuditLogs.Count > 2000) {
-            AuditLogs = AuditLogs.OrderByDescending(x => x.Created).Take(2000).ToList();
+        if (AuditLogs.Count > MaxAuditLogs) {
+            // AI query rows are capped separately and evicted first, so query traffic never pushes out write-operation audits.
+            var aiRows = AuditLogs.Where(x => x.Action.StartsWith("ai.query", StringComparison.Ordinal)).OrderByDescending(x => x.Created).ToList();
+            if (aiRows.Count > MaxAiAuditLogs) {
+                var evict = aiRows.Skip(MaxAiAuditLogs).Select(x => x.Id).ToHashSet();
+                AuditLogs.RemoveAll(x => evict.Contains(x.Id));
+            }
+            if (AuditLogs.Count > MaxAuditLogs) {
+                AuditLogs = AuditLogs.OrderByDescending(x => x.Created).Take(MaxAuditLogs).ToList();
+            }
         }
     }
 
@@ -3143,8 +3195,9 @@ class State {
     // NEVER projects Salt, Hash, Phone, SessionVersion, ApiKeys, or PhotoData.
     public CampusReadOnlySnapshot ToReadOnlySnapshot(Account? caller, DateTimeOffset now) {
         bool signed = caller != null && caller.Role != "disabled";
-        bool canReadOps = signed && (caller!.Role is "admin" or "dept_admin" or "observer" or "maintainer" or "teacher"
-            || HasPermission(caller, "analytics:read"));
+        bool canReadAnalytics = signed && HasPermission(caller, "analytics:read");
+        bool canReadBookings = canReadAnalytics || (signed && HasPermission(caller, "booking:approve"));
+        bool canReadRepairs = canReadAnalytics || (signed && HasPermission(caller, "repair:manage"));
         string userGrade = signed && !string.IsNullOrEmpty(caller!.ClassId)
             ? (Classes.FirstOrDefault(cl => string.Equals(cl.Id, caller.ClassId, StringComparison.OrdinalIgnoreCase))?.Grade ?? "")
             : "";
@@ -3159,11 +3212,11 @@ class State {
         var roCourses = Courses.Select(c => new RoCourse(c.Id, c.Room, c.Day, c.Start, c.End, c.Name, c.ClassId, c.TeacherId, c.Teacher, c.StartWeek, c.EndWeek, c.WeekType)).ToList();
         var roBookings = signed
             ? Bookings
-                .Where(b => canReadOps || string.Equals(b.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase) || IsBookingOccupying(b, now))
+                .Where(b => canReadBookings || string.Equals(b.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase) || IsBookingOccupying(b, now))
                 .Select(b => new RoBooking(
                     b.Id, b.Room, b.Date, b.Start, b.End,
-                    (canReadOps || string.Equals(b.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase)) ? b.Purpose : "已预约时段",
-                    (canReadOps || string.Equals(b.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase)) ? b.Owner : "",
+                    (canReadBookings || string.Equals(b.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase)) ? b.Purpose : "已预约时段",
+                    (canReadBookings || string.Equals(b.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase)) ? b.Owner : "",
                     EffectiveBookingStatus(b, now), b.Created))
                 .ToList()
             : Bookings
@@ -3171,13 +3224,13 @@ class State {
                 .Select(b => new RoBooking(b.Id, b.Room, b.Date, b.Start, b.End, "已预约时段", "", EffectiveBookingStatus(b, now), b.Created))
                 .ToList();
         var roRepairs = Repairs
-            .Where(r => canReadOps
+            .Where(r => canReadRepairs
                 || (signed && string.Equals(r.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase))
                 || (r.Status == "处理中" && IsRepairCurrentlyOrFutureActive(r, now)))
             .Select(r => new RoRepair(
                 r.Id, r.Building, r.Room,
-                (canReadOps || (signed && string.Equals(r.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase))) ? r.Note : "设施维护中",
-                (canReadOps || (signed && string.Equals(r.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase))) ? r.Owner : "",
+                (canReadRepairs || (signed && string.Equals(r.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase))) ? r.Note : "设施维护中",
+                (canReadRepairs || (signed && string.Equals(r.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase))) ? r.Owner : "",
                 r.Created, r.Status, r.ExpectedEnd, r.Category, r.Urgency, r.Rating))
             .ToList();
         var roAnnouncements = Announcements
@@ -3192,7 +3245,8 @@ class State {
             signed ? caller!.Name : "guest",
             signed ? caller!.Role : "guest",
             signed ? caller!.ClassId : "",
-            canReadOps,
+            canReadBookings,
+            canReadRepairs,
             roBuildings, roRooms, roClasses, roTeachers, roCourses, roBookings, roRepairs, roAnnouncements, roCalendar);
     }
 
@@ -3351,7 +3405,7 @@ class State {
             warnings.Add($"有 {overWeekCourses.Count} 门课程的结束周次超过当前学期总周数（{maxWeeks} 周），例如《{overWeekCourses[0].Name}》({overWeekCourses[0].StartWeek}-{overWeekCourses[0].EndWeek}周)");
         }
 
-        var roomMap = Rooms.ToDictionary(r => r.Id, StringComparer.OrdinalIgnoreCase);
+        var roomMap = Rooms.DistinctBy(r => r.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(r => r.Id, StringComparer.OrdinalIgnoreCase);
         int courseBookingOverlaps = 0;
         int examBookingConflicts = 0;
         int holidayBookingConflicts = 0;
@@ -4171,8 +4225,14 @@ class Store : IDisposable {
             changed = true;
         }
 
-        // Backfill Announcement.AuthorId for legacy rows so announcement authorization strictly uses account ID
-        for (int i = 0; i < state.Announcements.Count; i++) {
+        // One-time backfill of Announcement.AuthorId for legacy rows. Running it on every start would let a
+        // later account with the same name inherit edit/delete rights over an orphaned announcement (F-55).
+        bool backfillAuthors = state.GetMeta("migration.announcementAuthorIdBackfilled") != "1";
+        if (backfillAuthors) {
+            state.SetMeta("migration.announcementAuthorIdBackfilled", "1");
+            changed = true;
+        }
+        for (int i = 0; backfillAuthors && i < state.Announcements.Count; i++) {
             var a = state.Announcements[i];
             if (!string.IsNullOrWhiteSpace(a.AuthorId)) continue;
             if (a.Author.EndsWith("（已注销）", StringComparison.Ordinal)) continue;
@@ -4200,8 +4260,16 @@ class Store : IDisposable {
             changed = true;
         }
 
+        // Canonical buildings are added at most once per database; afterwards admin deletions and
+        // coordinate edits are authoritative and must never be reverted on restart (F-67).
+        bool canonicalApplied = state.GetMeta("migration.canonicalBuildingsApplied") == "1";
+        if (!canonicalApplied) {
+            state.SetMeta("migration.canonicalBuildingsApplied", "1");
+            changed = true;
+        }
         foreach (var canon in CanonicalBuildings) {
             var idx = state.Buildings.FindIndex(b => b.Id == canon.Id);
+            if (idx < 0 && canonicalApplied) continue;
             if (idx < 0) {
                 state.Buildings.Add(canon);
                 if (canon.Floors > 1) {
@@ -4221,8 +4289,8 @@ class Store : IDisposable {
                 var nextName = (LegacyBuildingRenames.TryGetValue(cur.Id, out var stdName) && LegacyOldBuildingNames.Contains(cur.Name))
                     ? stdName
                     : cur.Name;
-                if (cur.Name != nextName || Math.Abs(cur.X - canon.X) > 0.5 || Math.Abs(cur.Z - canon.Z) > 0.5) {
-                    state.Buildings[idx] = cur with { Name = nextName, X = canon.X, Z = canon.Z };
+                if (cur.Name != nextName) {
+                    state.Buildings[idx] = cur with { Name = nextName };
                     changed = true;
                 }
             }
@@ -4250,10 +4318,20 @@ class Store : IDisposable {
 
         // Non-destructive course integrity & week-aware (WeeksOverlap) audit: NEVER silently reassign teacher or class!
         var activeTeachers = state.Users.Where(u => u.Role == "teacher").ToList();
-        var allUsersByName = state.Users.ToDictionary(u => u.Name, StringComparer.OrdinalIgnoreCase);
-        var classById = state.Classes.ToDictionary(cl => cl.Id, StringComparer.OrdinalIgnoreCase);
+        var allUsersByName = state.Users.DistinctBy(u => u.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(u => u.Name, StringComparer.OrdinalIgnoreCase);
+        var classById = state.Classes.DistinctBy(cl => cl.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(cl => cl.Id, StringComparer.OrdinalIgnoreCase);
         var roomIds = state.Rooms.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var diagnostics = new List<string>();
+        void ReportCaseDuplicates(string label, IEnumerable<string> keys) {
+            foreach (var g in keys.GroupBy(k => k, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1)) {
+                diagnostics.Add($"{label}主键仅大小写不同的重复记录：{string.Join(" / ", g)}（请人工合并）");
+            }
+        }
+        ReportCaseDuplicates("账号", state.Users.Select(u => u.Name));
+        ReportCaseDuplicates("班级", state.Classes.Select(c => c.Id));
+        ReportCaseDuplicates("教室", state.Rooms.Select(r => r.Id));
+        ReportCaseDuplicates("建筑", state.Buildings.Select(b => b.Id));
+        ReportCaseDuplicates("课程", state.Courses.Select(c => c.Id));
         var seenCourses = new List<Course>();
 
         for (int i = 0; i < state.Courses.Count; i++) {
@@ -4308,16 +4386,21 @@ class Store : IDisposable {
                 Console.Error.WriteLine($"[启动巡检告警] {line}");
             }
             var summary = $"启动课表完整性巡检发现 {diagnostics.Count} 项异常（系统未自动改派，请管理员人工核查）：" + string.Join("；", diagnostics.Take(5));
-            state.SetMeta("startup.courseDiagnostics", summary);
-            state.TryNotifyRole("admin", "system", $"启动课表巡检发现 {diagnostics.Count} 项异常", summary, "timetable");
-            changed = true;
+            if (summary.Length > 280) summary = summary[..280] + "…";
+            // Only notify when the findings change, so an unchanged problem does not spam admins on every restart.
+            if (state.GetMeta("startup.courseDiagnostics") != summary) {
+                state.SetMeta("startup.courseDiagnostics", summary);
+                state.TryNotifyRole("admin", "system", $"启动课表巡检发现 {diagnostics.Count} 项异常", summary, "timetable");
+                changed = true;
+            }
         } else if (state.Meta.Any(m => m.Key == "startup.courseDiagnostics")) {
             state.Meta.RemoveAll(m => m.Key == "startup.courseDiagnostics");
             changed = true;
         }
         _ = activeTeachers;
 
-        if (state.Notifications.Count == 0) {
+        if (state.Notifications.Count == 0 && state.GetMeta("seed.notificationsSent") != "1") {
+            state.SetMeta("seed.notificationsSent", "1");
             foreach (var acc in new[] { "admin", "teacher01", "student01" }) {
                 state.TryNotifyUser(acc, "announce", "站内通知中心已开启", "预约审核、调课通知、候补释放提醒、报修进度与重要公告已统一接入右上角磨砂通知弹窗。", "announcements");
             }
@@ -4507,6 +4590,7 @@ class Store : IDisposable {
                 restored.TouchVersion(Math.Max(current.Version, restored.Version) + 1);
                 Save(current, restored);
                 nextVer = restored.Version;
+                return true;
             });
 #endif
         }

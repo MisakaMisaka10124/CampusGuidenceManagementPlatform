@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'api_config.dart';
 import 'session_native.dart' show resolveCampusAppSupportDir;
 
 /// On iOS, activates Apple's official OS-level UIGlassEffect (Liquid Glass) platform view.
@@ -120,11 +121,19 @@ Future<String?> downloadTextFile(
 /// B7: On native builds without image_picker plugin, returns null so UI displays path/skip gracefully.
 Future<String?> pickLocalImageDataUrl() async => null;
 
-/// A8: Build absolute deep-link URL pointing to the configured backend web origin.
+/// A8: Build absolute deep-link URL pointing to the configured backend web origin
+/// (the backend hosts the Web build, so the link opens in any browser).
+/// Returns an empty string when only a loopback/emulator origin is known, because such a link
+/// cannot be opened by anyone scanning the code.
 String buildCampusShareUrl(Map<String, String> params, String fallbackOrigin) {
-  final base = Uri.parse(
-    fallbackOrigin.isNotEmpty ? fallbackOrigin : 'http://localhost:5180',
-  );
+  final base = Uri.tryParse(fallbackOrigin.trim());
+  if (base == null || base.host.isEmpty) return '';
+  final host = base.host.toLowerCase();
+  if (host == 'localhost' ||
+      host == ApiHost.devLoopbackHost ||
+      host == ApiHost.androidEmulatorHost) {
+    return '';
+  }
   return base.replace(queryParameters: params).toString();
 }
 
