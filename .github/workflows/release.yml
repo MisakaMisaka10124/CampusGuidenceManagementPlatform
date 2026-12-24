@@ -1,0 +1,415 @@
+# 发布流水线：后端与 Web 前端取 main 的发布提交；Android 取 androidbranch，iOS 取 iosbranch。
+# 触发方式：
+#   1. 在 main 上打 tag 并推送：git tag v1.2.3 && git push origin v1.2.3（固定按 prod 构建）
+#   2. Actions 页面手动运行 Release（只能选 main），填写版本号并选择 prod / staging
+# 所需配置见 README「发布流程」一节；缺少的签名或后端地址会让对应构建按既有闸门拒绝，不会静默产出不可用的包。
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（不带 v，如 0.10 或 1.2.3）'
+        required: true
+      environment:
+        description: '构建环境'
+        type: choice
+        options: [prod, staging]
+        default: prod
+      android_ref:
+        description: 'Android 构建所用分支 / 提交'
+        default: androidbranch
+      ios_ref:
+        description: 'iOS 构建所用分支 / 提交'
+        default: iosbranch
+      draft:
+        description: '先创建为草稿 Release'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: '3.50.1'
+  DOTNET_VERSION: '10.0.x'
+
+jobs:
+  meta:
+    name: 版本信息
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      environment: ${{ steps.meta.outputs.environment }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      android_ref: ${{ steps.meta.outputs.android_ref }}
+      ios_ref: ${{ steps.meta.outputs.ios_ref }}
+      draft: ${{ steps.meta.outputs.draft }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: meta
+        env:
+          IN_VERSION: ${{ inputs.version }}
+          IN_ENV: ${{ inputs.environment }}
+          IN_ANDROID_REF: ${{ inputs.android_ref }}
+          IN_IOS_REF: ${{ inputs.ios_ref }}
+          IN_DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            env_name=prod
+            android_ref=androidbranch
+            ios_ref=iosbranch
+            draft=false
+          else
+            if [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
+              echo "::error::手动发布只能在 main 上运行（当前 ${GITHUB_REF}）"; exit 1
+            fi
+            version="${IN_VERSION#v}"
+            env_name="${IN_ENV}"
+            android_ref="${IN_ANDROID_REF}"
+            ios_ref="${IN_IOS_REF}"
+            draft="${IN_DRAFT}"
+          fi
+          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::版本号「${version}」不是 X.Y 或 X.Y.Z 格式"; exit 1
+          fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+            echo "::error::发布提交 ${GITHUB_SHA} 不在 main 上，后端与 Web 只能从 main 发布"; exit 1
+          fi
+          {
+            echo "version=${version}"
+            echo "tag=v${version}"
+            echo "environment=${env_name}"
+            echo "build_number=${GITHUB_RUN_NUMBER}"
+            echo "android_ref=${android_ref}"
+            echo "ios_ref=${ios_ref}"
+            echo "draft=${draft}"
+          } >> "${GITHUB_OUTPUT}"
+
+  web:
+    name: Web 前端（main）
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: 分析与构建
+        working-directory: frontend
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter build web --release --no-web-resources-cdn \
+            --build-name=${{ needs.meta.outputs.version }} \
+            --build-number=${{ needs.meta.outputs.build_number }}
+      - name: 打包
+        run: |
+          mkdir -p dist
+          (cd frontend/build && zip -qr "../../dist/campus-web-${{ needs.meta.outputs.version }}.zip" web)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-build
+          path: frontend/build/web
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-web
+          path: dist/*
+
+  backend:
+    name: 后端 ${{ matrix.provider }}（main）
+    needs: [meta, web]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        provider: [Sqlite, MySql]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - name: 发布（警告视为错误）
+        run: |
+          dotnet publish backend/Campus.csproj -c Release \
+            -p:DatabaseProvider=${{ matrix.provider }} \
+            -p:TreatWarningsAsErrors=true \
+            -p:Version=${{ needs.meta.outputs.version }} \
+            -o out/campus-server/backend
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-build
+          path: out/campus-server/frontend/build/web
+      - name: 打包（后端 + Web 前端）
+        run: |
+          set -euo pipefail
+          cp .env.example out/campus-server/
+          cat > out/campus-server/运行说明.txt <<'EOF'
+          校园数字孪生管理系统 服务端（后端已内置对应的 Web 前端）
+          运行环境：.NET 10 运行时（ASP.NET Core）
+          启动：cd backend && dotnet Campus.dll
+          环境变量参考 .env.example；MySQL 版只从 CAMPUS_MYSQL_CONNECTION 读取连接串。
+          首次初始化需设置 CAMPUS_ADMIN_PASSWORD，数据目录由 CAMPUS_DATA 指定（默认 backend/data）。
+          EOF
+          provider="$(echo '${{ matrix.provider }}' | tr '[:upper:]' '[:lower:]')"
+          mkdir -p dist
+          (cd out && zip -qr "../dist/campus-server-${provider}-${{ needs.meta.outputs.version }}.zip" campus-server)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-server-${{ matrix.provider }}
+          path: dist/*
+
+  android:
+    name: Android（${{ needs.meta.outputs.android_ref }}）
+    needs: meta
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    env:
+      CAMPUS_API: ${{ needs.meta.outputs.environment == 'prod' && vars.CAMPUS_API_PROD || vars.CAMPUS_API_STAGING }}
+      CAMPUS_BUILD_NAME: ${{ needs.meta.outputs.version }}
+      CAMPUS_BUILD_NUMBER: ${{ needs.meta.outputs.build_number }}
+      ENV_NAME: ${{ needs.meta.outputs.environment }}
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.android_ref }}
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: 写入正式签名
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${KEYSTORE_BASE64}" ]]; then
+            if [[ "${ENV_NAME}" == "staging" ]]; then
+              echo "::warning::未配置 Android 签名 secrets，staging 包使用 debug 签名，只能测试安装"
+              echo "CAMPUS_ALLOW_DEBUG_SIGNING=1" >> "${GITHUB_ENV}"
+            fi
+            exit 0
+          fi
+          echo "${KEYSTORE_BASE64}" | base64 -d > android/release.jks
+          {
+            echo "storeFile=release.jks"
+            echo "storePassword=${STORE_PASSWORD}"
+            echo "keyAlias=${KEY_ALIAS}"
+            echo "keyPassword=${KEY_PASSWORD}"
+          } > android/key.properties
+      - name: 分析与构建
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter analyze
+          ./build_android.sh "${ENV_NAME}" release
+          ./build_android.sh "${ENV_NAME}" appbundle
+      - name: 收集产物
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for f in build/app/outputs/flutter-apk/*-release.apk; do
+            cp "$f" "dist/campus-android-${VERSION}-$(basename "$f" | sed -e 's/^app-//')"
+          done
+          for f in build/app/outputs/bundle/*/*.aab; do
+            cp "$f" "dist/campus-android-${VERSION}-$(basename "$f" | sed -e 's/^app-//')"
+          done
+          if [[ -d build/symbols/android ]]; then
+            (cd build/symbols && zip -qr "../../dist/campus-android-${VERSION}-symbols.zip" android)
+          fi
+          ls -l dist
+      - name: 清理签名文件
+        if: always()
+        run: rm -f android/release.jks android/key.properties
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/*
+
+  ios:
+    name: iOS（${{ needs.meta.outputs.ios_ref }}）
+    needs: meta
+    runs-on: ${{ vars.IOS_RUNNER || 'macos-26' }}
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+      signed: ${{ steps.signing.outputs.signed }}
+    env:
+      CAMPUS_API: ${{ needs.meta.outputs.environment == 'prod' && vars.CAMPUS_API_PROD || vars.CAMPUS_API_STAGING }}
+      CAMPUS_BUILD_NAME: ${{ needs.meta.outputs.version }}
+      CAMPUS_BUILD_NUMBER: ${{ needs.meta.outputs.build_number }}
+      ENV_NAME: ${{ needs.meta.outputs.environment }}
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.ios_ref }}
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
+      - name: Xcode 版本
+        run: xcodebuild -version
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: 导入签名证书与描述文件
+        id: signing
+        env:
+          P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_PROFILE_BASE64 }}
+          TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'app-store-connect' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${P12_BASE64}" || -z "${PROFILE_BASE64}" || -z "${TEAM_ID}" ]]; then
+            echo "::warning::未配置 iOS 签名 secrets，只产出未签名的 Runner.app（不能安装到真机或上架）"
+            echo "signed=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          KEYCHAIN="${RUNNER_TEMP}/campus-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "${P12_BASE64}" | base64 -d > "${RUNNER_TEMP}/cert.p12"
+          echo "${PROFILE_BASE64}" | base64 -d > "${RUNNER_TEMP}/profile.mobileprovision"
+          security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN}"
+          security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}"
+          security import "${RUNNER_TEMP}/cert.p12" -P "${P12_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN}"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}" >/dev/null
+          security list-keychains -d user -s "${KEYCHAIN}" $(security list-keychains -d user | tr -d '"')
+          rm -f "${RUNNER_TEMP}/cert.p12"
+
+          security cms -D -i "${RUNNER_TEMP}/profile.mobileprovision" > "${RUNNER_TEMP}/profile.plist"
+          PROFILE_UUID="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "${RUNNER_TEMP}/profile.plist")"
+          PROFILE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :Name' "${RUNNER_TEMP}/profile.plist")"
+          APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "${RUNNER_TEMP}/profile.plist")"
+          BUNDLE_ID="${APP_ID#*.}"
+          for dir in "${HOME}/Library/MobileDevice/Provisioning Profiles" "${HOME}/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "${dir}"
+            cp "${RUNNER_TEMP}/profile.mobileprovision" "${dir}/${PROFILE_UUID}.mobileprovision"
+          done
+
+          cat > ios/Flutter/LocalSigning.xcconfig <<EOF
+          DEVELOPMENT_TEAM = ${TEAM_ID}
+          CODE_SIGN_STYLE = Manual
+          CODE_SIGN_IDENTITY = Apple Distribution
+          CODE_SIGN_IDENTITY[sdk=iphoneos*] = Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER = ${PROFILE_NAME}
+          EOF
+          cat > "${RUNNER_TEMP}/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>${EXPORT_METHOD}</string>
+            <key>teamID</key><string>${TEAM_ID}</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict><key>${BUNDLE_ID}</key><string>${PROFILE_NAME}</string></dict>
+          </dict>
+          </plist>
+          EOF
+          echo "CAMPUS_IOS_EXPORT_OPTIONS=${RUNNER_TEMP}/ExportOptions.plist" >> "${GITHUB_ENV}"
+          echo "KEYCHAIN_PATH=${KEYCHAIN}" >> "${GITHUB_ENV}"
+          echo "signed=true" >> "${GITHUB_OUTPUT}"
+      - name: 分析与构建
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter analyze
+          mkdir -p dist
+          if [[ "${SIGNED}" == "true" ]]; then
+            ./build_ios.sh "${ENV_NAME}" ipa
+            for f in build/ios/ipa/*.ipa; do
+              cp "$f" "dist/campus-ios-${VERSION}-${ENV_NAME}.ipa"
+            done
+          else
+            ./build_ios.sh "${ENV_NAME}" release
+            ditto -c -k --keepParent build/ios/iphoneos/Runner.app "dist/campus-ios-${VERSION}-${ENV_NAME}-unsigned.zip"
+          fi
+          if [[ -d build/symbols/ios ]]; then
+            (cd build/symbols && zip -qr "../../dist/campus-ios-${VERSION}-symbols.zip" ios)
+          fi
+          ls -l dist
+      - name: 清理签名
+        if: always()
+        run: |
+          rm -f ios/Flutter/LocalSigning.xcconfig "${RUNNER_TEMP}/profile.mobileprovision" "${RUNNER_TEMP}/profile.plist"
+          if [[ -n "${KEYCHAIN_PATH:-}" ]]; then security delete-keychain "${KEYCHAIN_PATH}" || true; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: dist/*
+
+  release:
+    name: 发布 GitHub Release
+    needs: [meta, web, backend, android, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: 创建 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          ENV_NAME: ${{ needs.meta.outputs.environment }}
+          DRAFT: ${{ needs.meta.outputs.draft }}
+          ANDROID_SHA: ${{ needs.android.outputs.sha }}
+          IOS_SHA: ${{ needs.ios.outputs.sha }}
+          IOS_SIGNED: ${{ needs.ios.outputs.signed }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          ios_note="已签名 ipa"
+          [[ "${IOS_SIGNED}" == "true" ]] || ios_note="未签名 Runner.app（未配置签名，不能安装到真机）"
+          cat > ../notes.md <<EOF
+          环境：${ENV_NAME}
+
+          | 产物 | 来源提交 |
+          | --- | --- |
+          | 后端（SQLite / MySQL，内置 Web 前端）、Web 前端 | main \`${GITHUB_SHA}\` |
+          | Android | androidbranch \`${ANDROID_SHA}\` |
+          | iOS（${ios_note}） | iosbranch \`${IOS_SHA}\` |
+
+          校验值见 SHA256SUMS.txt。
+          EOF
+          args=(--title "v${VERSION}" --notes-file ../notes.md --target "${GITHUB_SHA}")
+          [[ "${DRAFT}" == "true" ]] && args+=(--draft)
+          [[ "${ENV_NAME}" == "staging" ]] && args+=(--prerelease)
+          gh release create "${TAG}" "${args[@]}" ./*

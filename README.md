@@ -78,3 +78,14 @@ dotnet run --project backend/Campus.csproj -p:DatabaseProvider=MySql --urls http
 - 界面以整幅三维校园为底图，侧栏、顶栏、内容面板与浮窗均为冷色调纯黑白灰磨砂半透明 Liquid Glass 材质，三维建筑保持原生材质无染色。资料参见 [Apple 材质指南](https://developer.apple.com/design/human-interface-guidelines/materials) 与 [排版指南](https://developer.apple.com/design/human-interface-guidelines/typography)。
 
 管理员可在管理工作台或账户菜单内维护用户、角色、班级与校历。系统强制保留至少一名有效管理员。
+
+## 发布流程
+
+发布由 `.github/workflows/release.yml` 自动完成：后端与 Web 前端取 main，Android 取 `androidbranch`，iOS 取 `iosbranch`，最后汇总到一个 GitHub Release。
+
+- **触发**：在 main 上打 tag 并推送（`git tag v0.10 && git push origin v0.10`，版本号为 `X.Y` 或 `X.Y.Z`，固定按 prod 构建），或在 Actions 页手动运行 Release（只能选 main，可选 prod / staging，可指定 Android、iOS 所用分支，默认先建草稿）。发布前先把三个分支都推送到远端，流水线读取的是远端分支。
+- **产物**：`campus-server-sqlite-*.zip` 与 `campus-server-mysql-*.zip`（后端，已内置 Web 前端，警告视为错误）、`campus-web-*.zip`、Android 的 apk 与 aab（含混淆符号表）、iOS 的 ipa（含符号表）、`SHA256SUMS.txt`。Release 说明记录三个产物各自来自哪个分支的哪个提交。
+- **版本号**：tag 或手动输入的版本作为各端版本名，构建号取流水线运行序号，保证递增。
+- **仓库变量（Settings → Variables）**：`CAMPUS_API_PROD`、`CAMPUS_API_STAGING`（移动端后端地址，必须是 https 真实域名；占位域名会被构建脚本拒绝）；可选 `IOS_EXPORT_METHOD`（默认 `app-store-connect`）、`IOS_RUNNER`（默认 `macos-26`）。
+- **仓库密钥（Settings → Secrets）**：Android 需要 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`；iOS 需要 `IOS_P12_BASE64`、`IOS_P12_PASSWORD`、`IOS_PROFILE_BASE64`、`IOS_TEAM_ID`。密钥与证书不要提交仓库。
+- **缺配置时的行为**：prod 缺 Android 签名或后端地址时构建脚本直接拒绝；staging 缺 Android 签名时用 debug 签名（仅供测试安装）；iOS 缺签名时只产出未签名的 `Runner.app`。
