@@ -11,7 +11,7 @@
 frontend/
 ├── pubspec.yaml                  # 依赖声明、字体（Campus Sans）及三维资产打包配置
 ├── lib/
-│   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含 RBAC hasPermission、O(1) 索引缓存与局部刷新）、HUD 浮层（含智能问答入口）、全局搜索、通知中心、建筑目录
+│   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含 RBAC hasPermission、O(1) 索引缓存与局部刷新）、首页疏散 HUD 浮层、全局搜索、通知中心、建筑目录
 │   ├── design.dart               # Apple HIG Liquid Glass 设计系统（HigTokens、CampusPalette、Glass、GlassCircleButton、GlassButton、GlassSelectField、GlassSegmentedControl、GlassDialog、GlassSkeletonView、GlassEmptyState）
 │   ├── glass_web.dart            # Web 端深色偏好/预约模板持久化、文本导出(.ics/.csv)、压缩图片上传与深链 URL 读写
 │   ├── glass_native.dart         # 原生端应用私有支持目录偏好/预约模板持久化、文本读取与深链辅助
@@ -21,7 +21,7 @@ frontend/
 │   ├── time_sync.dart            # 前端标准授时服务（CampusTimeSync：启动校准、每日 00:00 自动校准、教学周次与单双周推算）
 │   ├── time_sync_native.dart     # 原生端 RFC 5905 UDP 123 NTPv4 客户端（失败自动回退 /api/time RTT 校准）
 │   ├── time_sync_web.dart        # Web 端 Cristian RTT 半程延迟补偿授时器（受限于浏览器网络栈，对接后端 /api/time）
-│   ├── navigation.dart           # 4m 精度校园道路/桥梁网格 RLE 解码、A* 寻路、C4 校园人流通道与 C6 警戒避险疏散路径
+│   ├── navigation.dart           # 4m 精度校园道路/桥梁网格 RLE 解码、A* 寻路与 C6 警戒避险疏散路径
 │   ├── api_config.dart           # 唯一的主机位/路径配置：ApiHost（CAMPUS_API、开发端口 5180、模拟器回环、CAMPUS_DEV_HOST、场景回环、超时、NTP 服务器）与 ApiPaths（全部接口相对路径）；新增接口只改这里
 │   ├── api.dart                  # 统一 API 客户端（含 getJson / getText / send / weather 与 ApiException），地址与路径全部取自 api_config.dart
 │   ├── session_web.dart          # Web 端 BrowserClient（withCredentials）会话实现
@@ -29,12 +29,12 @@ frontend/
 │   ├── build_config.dart         # 编译期配置（应用名称、环境标识；后端地址统一见 api_config.dart）
 │   └── scene/
 │       ├── scene.dart            # 条件导出三维场景组件
-│       ├── browser.dart          # Web 端 HtmlElementView iframe 桥接（postMessage 同源校验双向通信，v=15）
-│       └── native.dart           # iOS/Android 本地 127.0.0.1 回环 HTTP 资产服务 + 原生 WebView 桥接（v=15）；桌面端提供二维交互式校园平面沙盘
+│       ├── browser.dart          # Web 端 HtmlElementView iframe 桥接（postMessage 同源校验双向通信，v=16）
+│       └── native.dart           # iOS/Android 本地 127.0.0.1 回环 HTTP 资产服务 + 原生 WebView 桥接（v=16）；桌面端提供二维交互式校园平面沙盘
 └── web/
     ├── index.html                # Web 入口（仅清理自身旧版本缓存）
-    ├── scene.html                # WebGL 2 三维校园承载页、#fx 粒子层与磨砂标注/疏散覆盖层样式（scene.js?v=15）
-    ├── scene.js                  # WebGL 2 渲染器、95 个 OBB 遮挡消隐、首次 FPV 运镜、C4 道路人流粒子、C5 昼夜光照与雨雪雾氛围（无楼体染色、无夜间窗灯）、C6 应急疏散覆盖层
+    ├── scene.html                # WebGL 2 三维校园承载页、#fx 粒子层与磨砂标注/疏散覆盖层样式（scene.js?v=16）
+    ├── scene.js                  # WebGL 2 渲染器、95 个 OBB 遮挡消隐、首次 FPV 运镜、C5 昼夜光照与雨雪雾氛围（无楼体染色、无夜间窗灯）、C6 应急疏散覆盖层
     └── scene-assets/             # scene.json / campus.bin.gz / materials.jpg / skybox.jpg / campus.webp
 ```
 
@@ -46,7 +46,7 @@ frontend/
 - **色板策略（`CampusPalette`）**：主体采用克制的单色体系（浅色 `#F5F5F7` / `#141416` / `#86868B`，深色 `#111114` / `#F5F5F7` / `#8E8E93`），仅在教室/业务状态胶囊中使用语义色（空闲绿 `#059669` / `#34D399`、上课或占用红 `#DC2626` / `#F87171`、维护或告警琥珀 `#D97706` / `#FBBF24`）。
 - **核心组件**：
   - `Glass`：三段微光渐变 + 高斯模糊 + 高光细描边 + 柔影。
-  - `GlassCircleButton`：46×46 圆形磨砂浮钮（用于竖屏左上角搜索与全端右上角带未读角标的通知铃铛）。
+  - `GlassCircleButton`：46×46 圆形磨砂浮钮（用于竖屏左上角搜索与首页右上角带未读角标的通知铃铛）。
   - `GlassSelectField`：自绘磨砂弹出菜单，替代原生 `DropdownButton`（彻底避免 Web iframe 吞点击与色板违和）。
   - `GlassSegmentedControl<T>`：Apple 胶囊分段切换器。
   - `showGlassModal` + `GlassDialog`：统一缩放+淡入回弹磨砂弹窗（全局通知中心、表单、详情、确认框统一使用）。
@@ -59,12 +59,12 @@ frontend/
 | 维度 | 横屏模式（`width >= 820`） | 竖屏模式（窄屏 / 移动端） |
 | :--- | :--- | :--- |
 | **全局搜索** | 置顶于左侧展开导航栏最上方（收起时为顶部搜索图标），支持 `⌘K` / `Ctrl+K` 快捷键 | 左上角 46×46 磨砂圆钮，点按以弹簧动画横向弹开为长条磨砂搜索框 |
-| **通知中心** | 固定右上角磨砂铃铛（带未读红点角标），点按打开 `showGlassModal` | 同横屏，固定右上角磨砂铃铛，点击同特效弹窗打开 |
-| **主导航** | 左侧磨砂玻璃列表（支持折叠为 68px 紧凑图标栏）；管理员置顶「管理工作台」 | 底部 4 入口磨砂胶囊（`课表 / 导航 / 预约 / 更多`）；其余模块、账户与深浅色主题收纳进「更多」二级磨砂菜单 |
+| **通知中心** | 仅首页右上角磨砂铃铛（带未读红点角标），点按打开 `showGlassModal`；二级页面不显示 | 同横屏，仅首页右上角显示 |
+| **主导航** | 左侧磨砂玻璃列表（支持折叠为 68px 紧凑图标栏）；管理员置顶「管理工作台」；页面入口后依次为校园导航、天气、智能问答；明暗切换在侧栏顶部 | 底部 4 入口磨砂胶囊（`课表 / 导航 / 问答 / 更多`）；预约管理、天气、其余模块、账户与深浅色主题收纳进「更多」二级磨砂菜单 |
 | **系统返回** | `Esc` 关闭搜索 | `PopScope` 按「收起搜索 → 关二级菜单/浮窗 → 返回 3D 场景 → 退出」顺序响应 |
 | **3D 互操作** | 所有浮层与弹窗均包裹 `PointerInterceptor` 防止穿透至 WebGL iframe；动画/悬停期间自动暂停场景重绘省电 | 底部悬浮窗叠加 `SafeArea` 与 `maxHeight` 滚动约束 |
 
-> **竖屏布局冻结**：竖屏现有布局（左上搜索钮、右上铃铛、底部 4 入口胶囊）不得改动；新增功能按钮一律放进 `main.dart` 中竖屏「更多功能与设置」二级菜单。
+> **竖屏布局冻结**：竖屏现有布局（左上搜索钮、首页右上铃铛、底部 4 入口胶囊 `课表 / 导航 / 问答 / 更多`，Stage 7 按用户要求调整）不得改动；新增功能按钮一律放进 `main.dart` 中竖屏「更多功能与设置」二级菜单。
 >
 > **弹窗异步约定**：`showGlassModal` 内的首次加载放在 `WidgetsBinding.instance.addPostFrameCallback` 中触发，不要在 `build` 里直接请求；异步回调更新弹窗状态时使用 `workbench.dart` 的 `guardSetter(context, setModalState)`，避免弹窗关闭后继续 `setState`。
 
@@ -87,9 +87,9 @@ frontend/
   1. 初始镜头定位于上南下北高空俯视图（`TOP_YAW = Math.PI, TOP_PITCH = 1.495, TOP_DIST = 760`）；
   2. 沿三维三次贝塞尔曲线（含轻微无人机侧倾 `fpvRoll`）俯冲拉平至正对北大门与 `A座教学楼` 的主视角（`HERO_YAW = 2.7624, HERO_PITCH = 0.29, HERO_DIST = 215`）；
   3. 任意鼠标/触摸打断立即启动 260ms 平滑落位插值接管镜头，避免突兀跳变；侧边栏不提供重复触发按钮。
-- **纯净建筑渲染、氛围增强与标注（`v=15`）**：
+- **纯净建筑渲染、氛围增强与标注（`v=16`）**：
   - 建筑本体保持原生材质与光影（严禁对楼体做红黄绿染色）；`C5` 仅调整天空/太阳/环境光照、雾效（不做夜间窗格亮灯），并在 `#fx` 叠加雨/雪/雾气象粒子。
-  - `C4` 在教学楼与食堂/公寓真实道路网上叠加可开关的黑白银辉流动粒子；`C6` 在 `#overlay` 投射警戒封控圈、避险疏散通道与集结点标识。
+  - `C6` 在 `#overlay` 投射警戒封控圈、避险疏散通道与集结点标识。
   - 地图标注与点击拾取统一仅针对建筑物（`A座教学楼`、`B座教学楼`、`C座教学楼`、`一公寓`～`五公寓`、`艺体中心`、`学生食堂`、`小食堂`），不标注或误选桥梁与露天运动场地；采用 DOM 复用池、95 个 OBB 射线遮挡消隐、近到远深度排序防重叠与 `postMessage` 同源校验。
 
 ---
@@ -121,5 +121,5 @@ flutter build web --no-web-resources-cdn
 ```
 
 > 约定：
-> 1. 修改 `frontend/web/scene.js` 后，需同步递增 `frontend/web/scene.html`、`frontend/web/scene.js`、`frontend/lib/scene/browser.dart` 与 `frontend/lib/scene/native.dart` 中的 `v=15` 版本号并重新执行 `flutter build web`，避免缓存旧脚本。
+> 1. 修改 `frontend/web/scene.js` 后，需同步递增 `frontend/web/scene.html`、`frontend/web/scene.js`、`frontend/lib/scene/browser.dart` 与 `frontend/lib/scene/native.dart` 中的 `v=16` 版本号并重新执行 `flutter build web`，避免缓存旧脚本。
 > 2. 同步代码至 `android` / `ios` 独立构建分支时，**严禁 `git merge`**，请使用仓库根目录的 `./scripts/sync_branches.sh all`（默认 dry-run）预检，再 `./scripts/sync_branches.sh --apply all` 写入 worktree，分别 analyze / 构建后各自提交。

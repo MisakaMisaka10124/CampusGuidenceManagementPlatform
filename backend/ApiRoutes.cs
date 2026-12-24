@@ -42,20 +42,29 @@ static class NetworkConfig {
     /// 后端同源托管的 Flutter Web 构建产物（相对 ContentRoot）。
     public const string FrontendBuildRelativePath = "../frontend/build/web";
 
-    /// 出站调用外部服务（LLM）时禁止访问的地址：回环、内网、链路本地、CGNAT。
+    /// 出站调用外部服务（LLM）时禁止访问的地址：回环、内网、链路本地、CGNAT、组播、保留段与 NAT64。
     public static bool IsPrivateAddress(IPAddress ip) {
         if (IPAddress.IsLoopback(ip)) return true;
         if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
         if (ip.AddressFamily == AddressFamily.InterNetworkV6) {
-            return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6UniqueLocal || ip.Equals(IPAddress.IPv6Any);
+            var v6 = ip.GetAddressBytes();
+            // 64:ff9b::/96 与 64:ff9b:1::/48 会被 NAT64 网关转成内嵌的 IPv4 地址
+            bool nat64 = v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xff && v6[3] == 0x9b;
+            return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6UniqueLocal || ip.IsIPv6Multicast
+                || ip.Equals(IPAddress.IPv6Any) || nat64;
         }
         var b = ip.GetAddressBytes();
         return b[0] == 10
             || b[0] == 127
             || b[0] == 0
+            || b[0] >= 224
             || (b[0] == 169 && b[1] == 254)
             || (b[0] == 172 && b[1] is >= 16 and <= 31)
             || (b[0] == 192 && b[1] == 168)
+            || (b[0] == 192 && b[1] == 0 && b[2] is 0 or 2)
+            || (b[0] == 198 && b[1] is 18 or 19)
+            || (b[0] == 198 && b[1] == 51 && b[2] == 100)
+            || (b[0] == 203 && b[1] == 0 && b[2] == 113)
             || (b[0] == 100 && b[1] is >= 64 and <= 127);
     }
 
@@ -169,6 +178,6 @@ static class ApiRoutes {
     public const string AdminApiKeyDelete = Admin + "/api-key/delete";
     public const string AdminConfig = Admin + "/config";
 
-    /// 强制改密期间仍允许调用的写接口（与前端 ApiPaths.passwordGateExempt 一致）。
-    public static readonly string[] PasswordGateExempt = [Password, Logout, Login, Register];
+    /// 强制改密期间仍允许调用的接口（与前端 ApiPaths.passwordGateExempt 一致），其余任何方法一律拦截。
+    public static readonly string[] PasswordGateExempt = [Password, Logout, Login, Register, Session, State, Time, Captcha, Weather, SsoStatus];
 }

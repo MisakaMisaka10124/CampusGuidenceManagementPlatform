@@ -10,7 +10,8 @@
 # - 只在 main 上、且 main 工作区干净时运行；目标分支在独立 worktree（../<仓库名>-sync/<分支>）中改动，
 #   不切换当前工作区，不会把 main 的未提交改动带过去。
 # - 完全共享的目录（lib、web、fonts）做镜像同步；原生壳按 main 上 git 跟踪的 frontend/android|ios
-#   文件逐个覆盖，绝不整目录删除，分支独有的 config/、build_*.sh、README、.gitignore 不会被触碰。
+#   文件逐个覆盖，绝不整目录删除，分支独有的 config/、build_*.sh、README、.gitignore 不会被触碰；
+#   受管文件所在目录中 main 已删除的文件会作为孤立文件一并删除。
 # - 任何清单文件缺失、目标 worktree 不在预期分支上，都会以非 0 退出。
 # - 写入后请在 worktree 中执行 flutter analyze / 构建，确认无误再由人工 commit 与 push。
 set -euo pipefail
@@ -22,7 +23,7 @@ for arg in "$@"; do
     --apply) APPLY=true ;;
     --dry-run|-n) APPLY=false ;;
     android|ios|all) TARGET="$arg" ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "未知参数：$arg" >&2; exit 2 ;;
   esac
 done
@@ -56,6 +57,31 @@ fi
 
 RSYNC_EXCLUDES=(--exclude .DS_Store --exclude '._*')
 FAILED=0
+TMP_DIRS=()
+cleanup_tmp() {
+  local d
+  for d in ${TMP_DIRS[@]+"${TMP_DIRS[@]}"}; do rm -rf "$d"; done
+}
+trap cleanup_tmp EXIT
+
+# 删除分支中与受管原生文件同目录、但 main 已不再跟踪的文件；只看受管文件所在的目录本层，
+# 原生根目录（android/、ios/）本层与其他分支独有目录不动。
+clean_orphans() {
+  local branch="$1" wt="$2"; shift 2
+  local managed dirs d f
+  managed="$(printf '%s\n' "$@" | sort -u)"
+  dirs="$(printf '%s\n' "$@" | sed -n 's#/[^/]*$##p' | sort -u | grep -vxE 'android|ios' || true)"
+  [[ -n "$dirs" ]] || return 0
+  local tracked=""
+  while IFS= read -r d; do
+    tracked+="$(git ls-tree -r --name-only "$branch" -- "$d" | awk -v d="$d" '{ x=$0; sub(/\/[^\/]*$/, "", x); if (x == d) print }')"$'\n'
+  done <<< "$dirs"
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    echo "  [孤立删除] $f"
+    if [[ "$APPLY" == "true" ]]; then rm -f "$wt/$f"; fi
+  done < <(comm -23 <(printf '%s' "$tracked" | sed '/^$/d' | sort -u) <(printf '%s\n' "$managed"))
+}
 
 sync_branch() {
   local branch="$1"; shift
@@ -82,6 +108,7 @@ sync_branch() {
       git worktree add "$wt" "$branch" >/dev/null
     else
       wt="$(mktemp -d)"
+      TMP_DIRS+=("$wt")
       git archive "$branch" | tar -x -C "$wt"
     fi
   elif [[ "$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$branch" ]]; then
@@ -113,6 +140,8 @@ sync_branch() {
       cp "$src/$f" "$wt/$f"
     fi
   done
+
+  clean_orphans "$branch" "$wt" "${files[@]}"
 
   if [[ "$APPLY" == "true" ]]; then
     echo "  已写入 ${wt}，请在其中运行 flutter analyze 与构建，确认后再 commit / push。"

@@ -220,9 +220,8 @@ static class ReadOnlyKnowledgeService {
             if (rep.Status != "处理中") continue;
             bool match = string.IsNullOrEmpty(rep.Room) ? rep.Building == r.Building : rep.Room == r.Id;
             if (!match) continue;
-            if (!string.IsNullOrWhiteSpace(rep.ExpectedEnd) &&
-                DateTimeOffset.TryParse(rep.ExpectedEnd, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var exp) &&
-                slotStart >= exp) {
+            if (CampusClock.TryParseExpectedEnd(rep.ExpectedEnd, out var exp) &&
+                (exp <= snap.CampusNow || slotStart >= exp)) {
                 continue;
             }
             return true;
@@ -326,9 +325,14 @@ static class ReadOnlyKnowledgeService {
                 "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var isoParsed)) {
             targetDate = isoParsed;
         } else if (mdDate.Success && int.TryParse(mdDate.Groups[1].Value, out int mo) && int.TryParse(mdDate.Groups[2].Value, out int dd)
-                   && mo is >= 1 and <= 12 && dd >= 1 && dd <= DateTime.DaysInMonth(today.Year, mo)) {
-            targetDate = new DateOnly(today.Year, mo, dd);
-            if (targetDate < today.AddDays(-30)) targetDate = targetDate.AddYears(1);
+                   && mo is >= 1 and <= 12 && dd >= 1
+                   && (dd <= DateTime.DaysInMonth(today.Year, mo) || dd <= DateTime.DaysInMonth(today.Year + 1, mo))) {
+            // 先按今年解析；今年不存在该日（如平年的 2 月 29 日）或已过去 30 天以上时取明年
+            bool validThisYear = dd <= DateTime.DaysInMonth(today.Year, mo);
+            targetDate = validThisYear ? new DateOnly(today.Year, mo, dd) : new DateOnly(today.Year + 1, mo, dd);
+            if (validThisYear && targetDate < today.AddDays(-30) && dd <= DateTime.DaysInMonth(today.Year + 1, mo)) {
+                targetDate = new DateOnly(today.Year + 1, mo, dd);
+            }
         } else if (q.Contains("后天")) targetDate = today.AddDays(2);
         else if (q.Contains("明天")) targetDate = today.AddDays(1);
         else if (q.Contains("昨天")) targetDate = today.AddDays(-1);
@@ -346,9 +350,10 @@ static class ReadOnlyKnowledgeService {
                 if (q.Contains(tok)) {
                     explicitWeekday = d;
                     int todayDow = today.DayOfWeek == DayOfWeek.Sunday ? 7 : (int)today.DayOfWeek;
-                    int delta = (d - todayDow + 7) % 7;
-                    if (q.Contains("下周")) delta += 7;
-                    targetDate = today.AddDays(delta);
+                    // 「下周X」= 本周一 + 7 + (X - 1)；未带「下周」时取今天起最近的星期X
+                    targetDate = q.Contains("下周")
+                        ? today.AddDays(1 - todayDow + 7 + (d - 1))
+                        : today.AddDays((d - todayDow + 7) % 7);
                     break;
                 }
             }
@@ -415,7 +420,10 @@ static class ReadOnlyKnowledgeService {
 
         // 4. Intent A: Teacher schedule query (e.g. "王老师周四在哪上课", "张老师这周几节课")
         // Prefer exact account ID, then the longest full real name; a bare surname must be unique.
-        var teacherCandidates = snap.Teachers.Where(t => q.Contains(t.Id, StringComparison.OrdinalIgnoreCase)).ToList();
+        bool guest = snap.CallerRole == "guest";
+        var teacherCandidates = guest
+            ? new List<RoTeacher>()
+            : snap.Teachers.Where(t => q.Contains(t.Id, StringComparison.OrdinalIgnoreCase)).ToList();
         if (teacherCandidates.Count == 0) {
             var byName = snap.Teachers
                 .Where(t => !string.IsNullOrWhiteSpace(t.RealName) && t.RealName.Length >= 2 && q.Contains(t.RealName, StringComparison.OrdinalIgnoreCase))
@@ -435,7 +443,8 @@ static class ReadOnlyKnowledgeService {
         bool teacherIntent = q.Contains("课") || q.Contains("教") || q.Contains("在哪") || q.Contains("老师");
         if (teacherCandidates.Count > 1 && teacherIntent) {
             var items = teacherCandidates.Take(8).Select(t => new AiStructuredItem(
-                "teacher", t.Id, t.RealName, $"账号 {t.Id}", "", "", 0.5, ["请使用全名或账号重新提问"])).ToArray();
+                "teacher", guest ? "" : t.Id, t.RealName, guest ? "" : $"账号 {t.Id}", "", "", 0.5,
+                [guest ? "请使用全名重新提问" : "请使用全名或账号重新提问"])).ToArray();
             return ("teacher-ambiguous",
                 $"匹配到 {teacherCandidates.Count} 位教师（{string.Join("、", teacherCandidates.Take(8).Select(t => t.RealName))}），无法确定您指的是哪一位，请补充全名或教师账号后再问。",
                 items, ["数据来源：教师名录只读投影"]);
@@ -751,6 +760,13 @@ static class ReadOnlyKnowledgeService {
         int ew = Math.Clamp(req.EndWeek ?? snap.TotalWeeks, sw, snap.TotalWeeks);
         int wt = Math.Clamp(req.WeekType ?? 0, 0, 2);
         var targetRoom = snap.Rooms.FirstOrDefault(r => r.Id == req.Room);
+        var reqEquip = (req.RequiredEquipment ?? "").Trim();
+        if (string.IsNullOrEmpty(reqEquip)) {
+            // Infer implicit equipment requirements from course name
+            if (req.Name.Contains("实验") || req.Name.Contains("实训")) reqEquip = "实验";
+            else if (req.Name.Contains("上机") || req.Name.Contains("程序设计") || req.Name.Contains("编程")) reqEquip = "投影";
+        }
+        var equipTokens = reqEquip.Split([',', '，', '/', ' '], StringSplitOptions.RemoveEmptyEntries);
 
         // 1. Equipment & capacity conflict (4th conflict category!)
         if (targetRoom == null) {
@@ -762,15 +778,8 @@ static class ReadOnlyKnowledgeService {
             if (req.MinCapacity.HasValue && req.MinCapacity.Value > 0 && targetRoom.Capacity < req.MinCapacity.Value) {
                 conflicts.Add(new("设备/容量", "high", $"{RoomLabel(snap, targetRoom)} 容量 {targetRoom.Capacity} 座，小于课程需求 {req.MinCapacity.Value} 座", targetRoom.Id));
             }
-            var reqEquip = (req.RequiredEquipment ?? "").Trim();
-            if (string.IsNullOrEmpty(reqEquip)) {
-                // Infer implicit equipment requirements from course name
-                if (req.Name.Contains("实验") || req.Name.Contains("实训")) reqEquip = "实验";
-                else if (req.Name.Contains("上机") || req.Name.Contains("程序设计") || req.Name.Contains("编程")) reqEquip = "投影";
-            }
-            if (!string.IsNullOrEmpty(reqEquip)) {
-                var tokens = reqEquip.Split([',', '，', '/', ' '], StringSplitOptions.RemoveEmptyEntries);
-                var missing = tokens.Where(tok => !targetRoom.Equipment.Contains(tok, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (equipTokens.Length > 0) {
+                var missing = equipTokens.Where(tok => !targetRoom.Equipment.Contains(tok, StringComparison.OrdinalIgnoreCase)).ToArray();
                 if (missing.Length > 0) {
                     conflicts.Add(new("设备", "medium", $"{RoomLabel(snap, targetRoom)} 缺少课程所需设备：{string.Join("、", missing)}（当前配置：{targetRoom.Equipment}）", targetRoom.Id));
                 }
@@ -809,10 +818,7 @@ static class ReadOnlyKnowledgeService {
         bool IsCandidateFree(RoRoom candRoom, int candDay, int candStart, int candEnd) {
             if (!IsTeachingRoom(candRoom)) return false;
             if (req.MinCapacity.HasValue && candRoom.Capacity < req.MinCapacity.Value) return false;
-            if (!string.IsNullOrWhiteSpace(req.RequiredEquipment)) {
-                var toks = req.RequiredEquipment.Split([',', '，', '/', ' '], StringSplitOptions.RemoveEmptyEntries);
-                if (toks.Any(tok => !candRoom.Equipment.Contains(tok, StringComparison.OrdinalIgnoreCase))) return false;
-            }
+            if (equipTokens.Any(tok => !candRoom.Equipment.Contains(tok, StringComparison.OrdinalIgnoreCase))) return false;
             if (RecurringBookingClash(snap, candRoom.Id, candDay, candStart, candEnd, sw, ew, wt) != null) return false;
             if (RecurringMaintenanceClash(snap, candRoom, candDay, candStart, sw, ew, wt)) return false;
             foreach (var c in snap.Courses) {
@@ -852,8 +858,8 @@ static class ReadOnlyKnowledgeService {
             ? targetRoom
             : snap.Rooms.FirstOrDefault(r => IsTeachingRoom(r) && (!req.MinCapacity.HasValue || r.Capacity >= req.MinCapacity.Value));
         if (roomForSlot != null) {
-            for (int dOffset = 0; dOffset < 5 && proposals.Count < 3; dOffset++) {
-                int candDay = ((req.Day - 1 + dOffset) % 5) + 1;
+            for (int dOffset = 0; dOffset < 7 && proposals.Count < 3; dOffset++) {
+                int candDay = ((req.Day - 1 + dOffset) % 7) + 1;
                 foreach (var (ps, pe, plabel) in StandardPeriods) {
                     if (proposals.Count >= 3) break;
                     if (candDay == req.Day && Overlaps(ps, pe, req.Start, req.End)) continue;
@@ -1078,13 +1084,18 @@ static class ReadOnlyKnowledgeService {
             var root = doc.RootElement;
 
             // Parse OpenAI format
-            if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array && choices.GetArrayLength() > 0) {
-                var msg = choices[0].GetProperty("message").GetProperty("content").GetString() ?? "";
+            if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array && choices.GetArrayLength() > 0
+                && choices[0].TryGetProperty("message", out var message)
+                && message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String) {
+                var msg = content.GetString() ?? "";
                 if (!string.IsNullOrWhiteSpace(msg)) return (true, msg, "");
             }
             // Parse Gemini format
-            if (root.TryGetProperty("candidates", out var cands) && cands.ValueKind == JsonValueKind.Array && cands.GetArrayLength() > 0) {
-                var text = cands[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString() ?? "";
+            if (root.TryGetProperty("candidates", out var cands) && cands.ValueKind == JsonValueKind.Array && cands.GetArrayLength() > 0
+                && cands[0].TryGetProperty("content", out var gContent)
+                && gContent.TryGetProperty("parts", out var parts) && parts.ValueKind == JsonValueKind.Array && parts.GetArrayLength() > 0
+                && parts[0].TryGetProperty("text", out var textEl) && textEl.ValueKind == JsonValueKind.String) {
+                var text = textEl.GetString() ?? "";
                 if (!string.IsNullOrWhiteSpace(text)) return (true, text, "");
             }
             return (false, "", "外部大模型返回格式无法解析，已降级为本地规则引擎");

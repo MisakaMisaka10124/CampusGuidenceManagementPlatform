@@ -562,7 +562,7 @@ class GlassEmptyState extends StatelessWidget {
     super.key,
     required this.icon,
     required this.title,
-    required this.subtitle,
+    this.subtitle = '',
     this.actionText,
     this.actionIcon,
     this.onAction,
@@ -603,16 +603,18 @@ class GlassEmptyState extends StatelessWidget {
             weight: FontWeight.w700,
             align: TextAlign.center,
           ),
-          const SizedBox(height: 6),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 320),
-            child: label(
-              subtitle,
-              size: HigTokens.subhead,
-              color: p.muted,
-              align: TextAlign.center,
+          if (subtitle.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 320),
+              child: label(
+                subtitle,
+                size: HigTokens.subhead,
+                color: p.muted,
+                align: TextAlign.center,
+              ),
             ),
-          ),
+          ],
           if (actionText != null && onAction != null) ...[
             const SizedBox(height: 16),
             GlassButton(

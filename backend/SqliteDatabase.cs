@@ -17,7 +17,10 @@ sealed class SqliteDatabase : ICampusDatabase {
 
     public SqliteDatabase(string path) {
         int result = Native.sqlite3_open_v2(path, out connection, 2 | 4 | 0x10000, IntPtr.Zero);
-        if (result != 0) throw new IOException("无法打开校园数据库");
+        if (result != 0) {
+            if (connection != IntPtr.Zero) Native.sqlite3_close_v2(connection);
+            throw new IOException("无法打开校园数据库");
+        }
         Check(Native.sqlite3_busy_timeout(connection, 10000));
     }
 

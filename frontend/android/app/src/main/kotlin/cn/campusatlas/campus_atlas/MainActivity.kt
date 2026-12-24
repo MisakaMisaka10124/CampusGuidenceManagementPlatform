@@ -6,11 +6,14 @@ import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.BinaryMessenger
@@ -46,17 +49,24 @@ class AndroidSceneWebViewFactory(
 
 @SuppressLint("SetJavaScriptEnabled")
 class AndroidSceneWebView(
-    context: Context,
+    private val context: Context,
     viewId: Int,
     args: Any?,
     messenger: BinaryMessenger
 ) : PlatformView {
-    private val webView: WebView = WebView(context)
+    // The renderer process can be killed by the system; a dead WebView cannot be reused, so it lives
+    // inside a container and is swapped for a fresh instance.
+    private val container = FrameLayout(context)
+    private var webView: WebView = createWebView()
     private val channel = MethodChannel(messenger, "cn.campusatlas/scene_webview_$viewId")
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    @Volatile
+    private var disposed = false
+
     // The loopback asset server picks a random port once; every later page must stay on it.
     private var pinnedPort: Int = -1
+    private var lastSceneUrl: String? = null
 
     private fun loopbackPort(rawUrl: String?): Int = try {
         java.net.URI(rawUrl).port
@@ -93,21 +103,29 @@ class AndroidSceneWebView(
 
     private fun loadPinned(url: String) {
         if (pinnedPort == -1) pinnedPort = loopbackPort(url)
+        lastSceneUrl = url
         webView.loadUrl(url)
     }
 
-    init {
-        webView.setBackgroundColor(Color.TRANSPARENT)
-        webView.isVerticalScrollBarEnabled = false
-        webView.isHorizontalScrollBarEnabled = false
-        webView.overScrollMode = View.OVER_SCROLL_NEVER
-        webView.webViewClient = object : WebViewClient() {
+    private fun createWebView(): WebView {
+        val view = WebView(context)
+        view.setBackgroundColor(Color.TRANSPARENT)
+        view.isVerticalScrollBarEnabled = false
+        view.isHorizontalScrollBarEnabled = false
+        view.overScrollMode = View.OVER_SCROLL_NEVER
+        view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 if (request?.isForMainFrame != true) return true
                 return !isScenePage(request.url?.toString())
             }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                if (disposed || view !== webView) return true
+                recreateWebView()
+                return true
+            }
         }
-        webView.settings.apply {
+        view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             allowFileAccess = false
@@ -115,18 +133,39 @@ class AndroidSceneWebView(
             cacheMode = WebSettings.LOAD_NO_CACHE
             mediaPlaybackRequiresUserGesture = false
         }
-        webView.addJavascriptInterface(object {
+        view.addJavascriptInterface(object {
             @JavascriptInterface
             fun postMessage(msg: String) {
                 mainHandler.post {
-                    if (isScenePage(webView.url)) {
+                    if (!disposed && view === webView && isScenePage(view.url)) {
                         channel.invokeMethod("onEvent", msg)
                     }
                 }
             }
         }, "CampusBridge")
+        container.addView(
+            view,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        return view
+    }
 
+    private fun recreateWebView() {
+        val dead = webView
+        container.removeView(dead)
+        dead.removeJavascriptInterface("CampusBridge")
+        dead.destroy()
+        webView = createWebView()
+        // The reloaded page posts 'ready' again, which makes Dart resend the full config.
+        lastSceneUrl?.let { loadPinned(it) }
+    }
+
+    init {
         channel.setMethodCallHandler { call, result ->
+            if (disposed) {
+                result.error("disposed", "scene view already disposed", null)
+                return@setMethodCallHandler
+            }
             when (call.method) {
                 "loadUrl" -> {
                     val url = call.arguments as? String
@@ -161,12 +200,15 @@ class AndroidSceneWebView(
         }
     }
 
-    override fun getView(): View = webView
+    override fun getView(): View = container
 
     override fun dispose() {
+        disposed = true
+        mainHandler.removeCallbacksAndMessages(null)
         channel.setMethodCallHandler(null)
         webView.stopLoading()
         webView.removeJavascriptInterface("CampusBridge")
+        container.removeView(webView)
         webView.destroy()
     }
 }

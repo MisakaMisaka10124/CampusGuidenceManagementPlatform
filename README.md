@@ -59,10 +59,10 @@ dotnet run --project backend/Campus.csproj -p:DatabaseProvider=MySql --urls http
 - 查询按指定日期、时间、楼层、容量及设备筛选。待审核预约保留时段，相邻时段可分别预约。审核通过前再次检查冲突；支持满员候补 FIFO 自动递补与连续 2–12 周周期预约。
 - 管理员在建筑目录支持新增、编辑与带引用保护的建筑删除，在教室详情维护设备、容量与每周课程；课表支持一键导出标准 `.ics` 日历文件（自动跳过法定节假日），建筑/教室/步行路线均支持生成只读深链与二维码分享。
 - 报修工单支持故障分类、紧急程度、压缩现场照片上传、同位置重复提交提醒与完工 1–5 星满意度评价；公告支持全校/年级/班级定向投放与定时上下架；后台巡检线程每 5 分钟自动清理过期候补与到期维护状态。
-- 校园步行导航基于 4m 精度道路与桥梁网格执行 A* 寻路与视线平滑，并支持下课/上课道路人流粒子模拟、昼夜光影与实时天气氛围（Open-Meteo 代理 + 离线降级）及管理员/教师应急疏散沙盘推演与预案管理。
+- 校园步行导航基于 4m 精度道路与桥梁网格执行 A* 寻路与视线平滑，并支持昼夜光影与实时天气氛围（Open-Meteo 代理 + 离线降级）及管理员/教师应急疏散沙盘推演与预案管理。
 - 内置物理隔离的纯只读知识库服务（`ReadOnlyKnowledgeService`），支持自然语言查询与 3D 定位、可解释空教室推荐、排课四类冲突检测与三套零冲突调课建议、异常预警与学期利用率优化分析；可选通过环境变量（`CAMPUS_LLM_ENDPOINT`/`CAMPUS_LLM_MODEL`/`CAMPUS_LLM_API_KEY`）或管理员动态配置中心接入外部大模型润色（密钥经 `IDataProtector` 加密存储，未配置或超时自动降级本地规则引擎，绝对无写库权限）。
 - 管理工作台内置企业级运维中心：多维统计报表与 UTF-8 CSV 导出（`E1`）、全链路写操作与问答审计日志（`E2`）、细粒度 RBAC 角色与权限矩阵（`E3`）、SQLite `VACUUM INTO` 在线热快照备份与事务回滚（`E4`）、学期只读归档与新学期初始化（`E5`）、`X-API-Key` 开放同步快照接口（`E6`；统一身份认证尚未实现，`/api/sso/status` 如实返回 `implemented=false`，回调固定返回 501）及动态运营规则配置中心（`E7`）。
-- SQLite 与 MySQL 均启用外键强约束、参数化查询与事务同步（16 张表结构 100% 一致）；静态场景资源通过 `v=15` 版本查询参数配合浏览器缓存；前端按需刷新并在后台定时同步状态。
+- SQLite 与 MySQL 均启用外键强约束、参数化查询与事务同步（16 张表结构 100% 一致）；静态场景资源通过 `v=16` 版本查询参数配合浏览器缓存；前端按需刷新并在后台定时同步状态。
 
 ## 场景、多端与分支协作
 
@@ -71,7 +71,7 @@ dotnet run --project backend/Campus.csproj -p:DatabaseProvider=MySql --urls http
 `scripts/build_scene.py` 需要 Python 3 与 Pillow，可重建几何、纹理和实例文件。平面预览图随仓库提供。
 
 - `frontend/lib/api.dart` 与 `session_web.dart` / `session_native.dart` 封装跨端会话客户端：Web 使用同源 Cookie，iOS/Android/macOS 将会话持久化在应用私有支持目录（不写入 `/tmp`）。
-- `frontend/lib/scene/` 通过条件导出隔离渲染桥接：Web 端使用同源 `HtmlElementView` iframe；iOS（`WKWebView`）与 Android（`android.webkit.WebView`）通过 `127.0.0.1` 本地回环服务加载打包的三维 WebGL 2 资产（`v=15`）；桌面端（仓库尚未初始化 `frontend/macos/` 平台工程）当前提供升级版二维交互式校园平面沙盘，支持建筑点击、步行路线与应急疏散预览（如需 macOS 原生 `WKWebView`，需在本地执行 `flutter create --platforms=macos .` 后接入）。
+- `frontend/lib/scene/` 通过条件导出隔离渲染桥接：Web 端使用同源 `HtmlElementView` iframe；iOS（`WKWebView`）与 Android（`android.webkit.WebView`）通过 `127.0.0.1` 本地回环服务加载打包的三维 WebGL 2 资产（`v=16`）；桌面端（仓库尚未初始化 `frontend/macos/` 平台工程）当前提供升级版二维交互式校园平面沙盘，支持建筑点击、步行路线与应急疏散预览（如需 macOS 原生 `WKWebView`，需在本地执行 `flutter create --platforms=macos .` 后接入）。
 - **iOS 本地签名说明**：`frontend/ios/Runner.xcodeproj/project.pbxproj` 使用 `objectVersion = 54`，构建需 **Xcode 26+**（iOS 26 SDK 的 `UIGlassEffect`），仓库不提交个人 `DEVELOPMENT_TEAM`。本地真机构建请复制 `frontend/ios/Flutter/LocalSigning.xcconfig.example` 为 `LocalSigning.xcconfig`（已加入 `.gitignore`）并填写个人 Team ID。原生构建请使用 `--dart-define=CAMPUS_API=https://你的服务域名` 指向 HTTPS 后端。
 - **三分支同步规范（严禁 `git merge`）**：`main` 分支（前端位于 `frontend/`）与 `android` / `ios` 独立构建分支目录层级不同，**严禁在三分支之间执行 `git merge`**。请始终在 `main` 上提交代码后，先执行 `./scripts/sync_branches.sh all`（默认 dry-run，只列出差异），确认后执行 `./scripts/sync_branches.sh --apply all` 按文件白名单写入 `androidbranch` / `iosbranch` 的 worktree（已有 worktree 会直接复用），再在 worktree 中 `flutter analyze`、构建并各自 commit / push；脚本本身从不提交。
 - **原生分支构建**：`androidbranch` 根目录 `./build_android.sh <dev|staging|prod> <debug|profile|release|appbundle>`（正式签名读取 gitignore 的 `android/key.properties`，prod release 缺签名拒绝构建，staging 本地验证需 `CAMPUS_ALLOW_DEBUG_SIGNING=1`；真机联调可 `adb reverse tcp:5180 tcp:5180` 后用 `CAMPUS_DEV_HOST=127.0.0.1`）；`iosbranch` 根目录 `./build_ios.sh <dev|staging|prod> <simulator|debug|release|ipa|config-only>`（真机联调用 `CAMPUS_DEV_HOST=开发机局域网IP`）。iOS 已附带 `PrivacyInfo.xcprivacy` 隐私清单。

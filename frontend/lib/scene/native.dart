@@ -8,7 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api_config.dart';
 
-const String kSceneAssetVersion = 'v=15';
+const String kSceneAssetVersion = 'v=16';
 
 /// Serves bundled 3D WebGL2 campus assets (`web/scene.html`, `web/scene.js`, `web/scene-assets/*`)
 /// over a local loopback HTTP server (`127.0.0.1:<ephemeral>`) into a hardware-accelerated
@@ -21,7 +21,6 @@ class _LocalSceneAssetServer {
   static const Set<String> _allowedPaths = {
     'scene.html',
     'scene.js',
-    'favicon.svg',
     'scene-assets/scene.json',
     'scene-assets/campus.bin.gz',
     'scene-assets/materials.jpg',
@@ -154,6 +153,7 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
           if (decoded is! Map<String, dynamic>) return;
           if (decoded['kind'] == 'ready') {
             _sceneReady = true;
+            _sendFailures = 0;
             _lastSentPayload = '';
             _send();
           } else {
@@ -169,12 +169,19 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
     final payload = jsonEncode(widget.config);
     if (payload == _lastSentPayload) return;
     _lastSentPayload = payload;
-    _channel!.invokeMethod('sendConfig', payload).catchError((Object _) {
-      // The native shell refused the page (not the loopback scene); resend after the next ready.
+    _channel!.invokeMethod('sendConfig', payload).then((_) {
+      _sendFailures = 0;
+    }).catchError((Object _) {
+      // A transient refusal keeps the scene ready; only a page reload (next 'ready') resets it.
       _lastSentPayload = '';
-      _sceneReady = false;
+      if (!mounted || ++_sendFailures > 3) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _send();
+      });
     });
   }
+
+  int _sendFailures = 0;
 
   @override
   void didUpdateWidget(covariant CampusScene oldWidget) {
@@ -298,7 +305,7 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
                       border: Border.all(color: fg.withValues(alpha: 0.14)),
                     ),
                     child: Text(
-                      '桌面二维平面沙盘模式（完整 WebGL 2 三维校园支持 Web / iOS / Android；macOS 原生 WebView 需本地执行 flutter create --platforms=macos .）',
+                      '桌面二维平面沙盘模式',
                       style: TextStyle(
                         fontSize: 12,
                         color: fg.withValues(alpha: 0.72),
@@ -509,8 +516,9 @@ class _DesktopCampusMapPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _DesktopCampusMapPainter oldDelegate) =>
       oldDelegate.selectedId != selectedId ||
-      oldDelegate.buildings.length != buildings.length ||
-      oldDelegate.route.length != route.length ||
-      oldDelegate.evac != evac ||
-      oldDelegate.fg != fg;
+      oldDelegate.fg != fg ||
+      oldDelegate.bg != bg ||
+      oldDelegate._contentSignature != _contentSignature;
+
+  String get _contentSignature => jsonEncode([buildings, route, evac]);
 }

@@ -5,6 +5,7 @@ using MySqlConnector;
 // Uses MySqlDataSource connection pooling per transaction so idle connections never drop with 500.
 sealed class MySqlDatabase : ICampusDatabase {
     readonly MySqlDataSource dataSource;
+    // 实例级的当前连接/事务：所有调用都经 Store.gate 串行进入，不能在锁外并发使用本类
     MySqlConnection? activeConn;
     MySqlTransaction? activeTx;
 
@@ -54,6 +55,20 @@ sealed class MySqlDatabase : ICampusDatabase {
         return Convert.ToInt32(cmd.ExecuteScalar()) > 0;
     }
 
+    bool HasIndex(string table, string index) {
+        using var cmd = RequireConnection().CreateCommand();
+        cmd.Transaction = activeTx;
+        cmd.CommandText = "SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = @t AND INDEX_NAME = @i";
+        cmd.Parameters.AddWithValue("@t", table);
+        cmd.Parameters.AddWithValue("@i", index);
+        return Convert.ToInt32(cmd.ExecuteScalar()) > 0;
+    }
+
+    static readonly string[] OrderedTables = [
+        "Users", "Buildings", "Rooms", "Classes", "Courses", "Bookings", "Repairs", "Announcements",
+        "EvacuationPlans", "CalendarEvents", "Waitlists", "Notifications", "AuditLogs", "SemesterArchives", "ApiKeys", "Meta"
+    ];
+
     MySqlConnection RequireConnection() =>
         activeConn ?? throw new InvalidOperationException("数据库操作必须在事务内执行");
 
@@ -72,9 +87,16 @@ sealed class MySqlDatabase : ICampusDatabase {
                     SessionVersion INT NOT NULL DEFAULT 1,
                     MustChangePassword INT NOT NULL DEFAULT 0,
                     Permissions VARCHAR(500) NOT NULL DEFAULT '',
-                    UNIQUE KEY UQ_Users_Code (Code)
+                    CodeKey VARCHAR(64) GENERATED ALWAYS AS (NULLIF(Code, '')) VIRTUAL,
+                    UNIQUE KEY UQ_Users_CodeKey (CodeKey)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
+            // 与 SQLite 的部分唯一索引一致：空学号/工号不参与唯一约束
+            if (!HasColumn("Users", "CodeKey")) {
+                Execute("ALTER TABLE Users ADD COLUMN CodeKey VARCHAR(64) GENERATED ALWAYS AS (NULLIF(Code, '')) VIRTUAL");
+            }
+            if (HasIndex("Users", "UQ_Users_Code")) Execute("ALTER TABLE Users DROP INDEX UQ_Users_Code");
+            if (!HasIndex("Users", "UQ_Users_CodeKey")) Execute("ALTER TABLE Users ADD UNIQUE KEY UQ_Users_CodeKey (CodeKey)");
             if (!HasColumn("Users", "Phone")) Execute("ALTER TABLE Users ADD COLUMN Phone VARCHAR(32) NOT NULL DEFAULT ''");
             if (!HasColumn("Users", "SessionVersion")) Execute("ALTER TABLE Users ADD COLUMN SessionVersion INT NOT NULL DEFAULT 1");
             if (!HasColumn("Users", "MustChangePassword")) Execute("ALTER TABLE Users ADD COLUMN MustChangePassword INT NOT NULL DEFAULT 0");
@@ -303,6 +325,13 @@ sealed class MySqlDatabase : ICampusDatabase {
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             try { Execute("ALTER TABLE Meta MODIFY COLUMN `Value` TEXT NOT NULL"); } catch { }
+
+            // 自增序号只用于按插入顺序读取，与 SQLite 的 rowid 顺序保持一致
+            foreach (var table in OrderedTables) {
+                if (!HasColumn(table, "RowSeq")) {
+                    Execute($"ALTER TABLE `{table}` ADD COLUMN RowSeq BIGINT NOT NULL AUTO_INCREMENT UNIQUE");
+                }
+            }
             return true;
         });
     }
@@ -310,7 +339,7 @@ sealed class MySqlDatabase : ICampusDatabase {
     public T Transaction<T>(bool write, Func<T> operation) {
         if (activeConn != null) return operation();
         using var conn = dataSource.OpenConnection();
-        using var tx = conn.BeginTransaction(write ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead);
+        using var tx = conn.BeginTransaction(IsolationLevel.RepeatableRead);
         activeConn = conn;
         activeTx = tx;
         try {
@@ -357,10 +386,9 @@ sealed class MySqlDatabase : ICampusDatabase {
         var rows = new List<T>();
         var fields = RecordMapping<T>.Fields;
         var cols = string.Join(",", fields.Select(f => $"`{f.Name}`"));
-        var primaryKey = fields[0].Name;
         using var cmd = RequireConnection().CreateCommand();
         cmd.Transaction = activeTx;
-        cmd.CommandText = $"SELECT {cols} FROM `{table}` ORDER BY `{primaryKey}`";
+        cmd.CommandText = $"SELECT {cols} FROM `{table}` ORDER BY RowSeq";
         using var reader = cmd.ExecuteReader();
         while (reader.Read()) {
             var values = new object[fields.Length];
@@ -387,15 +415,15 @@ sealed class MySqlDatabase : ICampusDatabase {
         }
         var cols = string.Join(",", fields.Select(f => $"`{f.Name}`"));
         var placeholders = string.Join(",", fields.Select((_, i) => $"@p{i}"));
-        var updates = string.Join(",", fields.Skip(1).Select(f => $"`{f.Name}`=VALUES(`{f.Name}`)"));
-        var sql = $"INSERT INTO `{table}` ({cols}) VALUES ({placeholders}) ON DUPLICATE KEY UPDATE {updates}";
+        var updates = string.Join(",", fields.Skip(1).Select(f => $"`{f.Name}`=new_row.`{f.Name}`"));
+        var sql = $"INSERT INTO `{table}` ({cols}) VALUES ({placeholders}) AS new_row ON DUPLICATE KEY UPDATE {updates}";
         foreach (var record in after) {
             var rawId = fields[0].GetValue(record)!;
             bool unchanged = false;
             if (previous.Remove(NormalizeKey(rawId), out var olds)) {
-                // A pure letter-case rename must rewrite the key; the upsert alone would keep the old spelling.
+                // A pure letter-case rename must rewrite the key; update in place so row order and references survive.
                 bool caseRenamed = olds.Any(o => !Equals(o.RawKey, rawId));
-                if (caseRenamed) Execute($"DELETE FROM `{table}` WHERE `{key}`=@p0", rawId);
+                if (caseRenamed) Execute($"UPDATE `{table}` SET `{key}`=@p0 WHERE `{key}`=@p1", rawId, olds[0].RawKey);
                 unchanged = !caseRenamed && olds.Any(o => EqualityComparer<T>.Default.Equals(o.Record, record));
             }
             if (unchanged) continue;

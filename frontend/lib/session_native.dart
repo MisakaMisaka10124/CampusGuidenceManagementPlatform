@@ -98,12 +98,40 @@ Future<void> clearStoredSession() async {
   await _deleteStoredSessionQuietly();
 }
 
-/// Native sessions are cleared from secure storage directly, so no server replay is needed.
-void markPendingServerLogout() {}
+const String _pendingLogoutKey = 'campus_atlas_pending_logout_v1';
 
-bool hasPendingServerLogout() => false;
+/// An offline logout keeps the old cookie aside so the server session can still be revoked
+/// once the network is back; otherwise a copied cookie would stay valid until it expires.
+void markPendingServerLogout() {
+  final active = _activeMobileSession;
+  final cookie = active?._session;
+  final origin = active?._sessionOrigin;
+  if (active == null || cookie == null || !cookie.contains('campus.session=')) return;
+  active._pendingLogoutCookie = cookie;
+  active._pendingLogoutOrigin = origin;
+  final stored = jsonEncode({'origin': origin ?? '', 'cookie': cookie});
+  active._writeChain = active._writeChain.then((_) async {
+    try {
+      await _secureStorage.write(key: _pendingLogoutKey, value: stored);
+    } catch (_) {}
+  });
+}
 
-void clearPendingServerLogout() {}
+bool hasPendingServerLogout() =>
+    _activeMobileSession?._pendingLogoutCookie != null;
+
+void clearPendingServerLogout() {
+  final active = _activeMobileSession;
+  if (active == null) return;
+  if (active._pendingLogoutCookie == null) return;
+  active._pendingLogoutCookie = null;
+  active._pendingLogoutOrigin = null;
+  active._writeChain = active._writeChain.then((_) async {
+    try {
+      await _secureStorage.delete(key: _pendingLogoutKey);
+    } catch (_) {}
+  });
+}
 
 /// True when the last attempt to write the session into secure storage failed, meaning the
 /// login only lives in memory and will be lost when the app restarts.
@@ -119,6 +147,8 @@ class MobileSession extends http.BaseClient {
   Future<void> _writeChain = Future<void>.value();
   int _generation = 0;
   bool _persistFailed = false;
+  String? _pendingLogoutCookie;
+  String? _pendingLogoutOrigin;
 
   MobileSession({this.isTrustedOrigin}) {
     _activeMobileSession = this;
@@ -141,7 +171,8 @@ class MobileSession extends http.BaseClient {
     return _writeChain;
   }
 
-  static String _originOf(Uri u) => '${u.scheme}://${u.host}:${u.port}';
+  static String _originOf(Uri u) =>
+      '${u.scheme.toLowerCase()}://${u.host.toLowerCase()}:${u.port}';
 
   Future<void> ensureLoaded() {
     return _loadFuture ??= _loadFromSecureStorage();
@@ -171,6 +202,22 @@ class MobileSession extends http.BaseClient {
       _session = null;
       _sessionOrigin = null;
       await _deleteStoredSessionQuietly();
+    }
+    try {
+      final pending = await _secureStorage.read(key: _pendingLogoutKey);
+      if (pending != null && pending.startsWith('{')) {
+        final map = jsonDecode(pending) as Map<String, dynamic>;
+        final cookie = '${map['cookie'] ?? ''}';
+        final origin = '${map['origin'] ?? ''}';
+        if (cookie.isNotEmpty) {
+          _pendingLogoutCookie = cookie;
+          _pendingLogoutOrigin = origin.isEmpty ? null : origin;
+        }
+      }
+    } catch (_) {
+      try {
+        await _secureStorage.delete(key: _pendingLogoutKey);
+      } catch (_) {}
     }
     // Remove any legacy plaintext cookie file once secure storage is active
     await _purgeLegacyPlaintextCookies();
@@ -209,9 +256,29 @@ class MobileSession extends http.BaseClient {
 
   static bool _isExpiredSetCookie(String headerSegment, String value) {
     if (value.isEmpty) return true;
-    final lower = headerSegment.toLowerCase();
-    if (lower.contains('1970')) return true;
-    if (RegExp(r'max-age\s*=\s*0(?:\s*;|$)').hasMatch(lower)) return true;
+    final attrs = headerSegment.split(';').skip(1);
+    for (final attr in attrs) {
+      final eq = attr.indexOf('=');
+      if (eq <= 0) continue;
+      final name = attr.substring(0, eq).trim().toLowerCase();
+      final v = attr.substring(eq + 1).trim();
+      if (name == 'max-age') {
+        final age = int.tryParse(v);
+        if (age != null) return age <= 0;
+      }
+    }
+    for (final attr in attrs) {
+      final eq = attr.indexOf('=');
+      if (eq <= 0) continue;
+      if (attr.substring(0, eq).trim().toLowerCase() != 'expires') continue;
+      try {
+        return HttpDate.parse(attr.substring(eq + 1).trim()).isBefore(
+          DateTime.now().toUtc(),
+        );
+      } catch (_) {
+        return false;
+      }
+    }
     return false;
   }
 
@@ -224,6 +291,11 @@ class MobileSession extends http.BaseClient {
     final sameIssuer = _sessionOrigin == null || _sessionOrigin == origin;
     if (trusted && sameIssuer && _session != null && _session!.isNotEmpty) {
       request.headers['Cookie'] = _session!;
+    } else if (trusted &&
+        _pendingLogoutCookie != null &&
+        (_pendingLogoutOrigin == null || _pendingLogoutOrigin == origin) &&
+        request.url.path.endsWith('/${ApiPaths.prefix}/${ApiPaths.logout}')) {
+      request.headers['Cookie'] = _pendingLogoutCookie!;
     }
     final response = await inner.send(request);
     final rawSetCookie = response.headers['set-cookie'];
