@@ -879,6 +879,7 @@ app.MapPost(ApiRoutes.BookCancel, (CancelBookingInput f, HttpContext c) => {
         bool isAdmin = c.User.IsInRole("admin");
         Store.Check(isAdmin || string.Equals(b.Owner, caller, StringComparison.OrdinalIgnoreCase), "无权取消他人预约");
         Store.Check(b.Status is "待审核" or "已通过", "仅待审核或已通过的预约可取消");
+        Store.Check(!State.BookingEnded(b, now), "预约时段已结束，不能再取消");
 
         var freedSlots = new HashSet<(string Room, DateOnly Date)>();
         if (f.CancelSeries == true && !string.IsNullOrEmpty(b.SeriesId)) {
@@ -887,7 +888,8 @@ app.MapPost(ApiRoutes.BookCancel, (CancelBookingInput f, HttpContext c) => {
                 if (item.SeriesId == b.SeriesId
                     && string.Equals(item.Owner, b.Owner, StringComparison.OrdinalIgnoreCase)
                     && (isAdmin || string.Equals(item.Owner, caller, StringComparison.OrdinalIgnoreCase))
-                    && item.Status is "待审核" or "已通过") {
+                    && item.Status is "待审核" or "已通过"
+                    && !State.BookingEnded(item, now)) {
                     s.Bookings[k] = item with { Status = "已取消" };
                     freedSlots.Add((item.Room, item.Date));
                     cancelledCount++;
@@ -1719,25 +1721,34 @@ app.MapPost(ApiRoutes.AdminBooking, (Decision d, HttpContext c) => {
     return db.Change(s => {
         var now = CampusClock.Now;
         s.SweepExpiredBookings(now);
-        var i = s.Bookings.FindIndex(b => b.Id == d.Id);
-        Store.Check(i >= 0 && s.Bookings[i].Status == "待审核" && d.Status is "已通过" or "已拒绝", "申请状态已变化或已过期");
-        var b = s.Bookings[i];
-        if (d.Status == "已通过") {
-            Store.Check(!s.Conflict(b.Room, b.Date, b.Start, b.End, now, b.Id), "时段存在冲突，无法通过");
-            var ownerAcc = s.FindUser(b.Owner);
-            Store.Check(ownerAcc != null && ownerAcc.Role != "disabled", "申请人账号已停用或不存在，无法通过");
-            var roomObj = s.Rooms.FirstOrDefault(r => r.Id == b.Room);
-            var examEv = s.ExamOn(b.Date);
-            Store.Check(ownerAcc!.Role == "admin" || examEv == null || roomObj == null || !s.IsTeachingRoom(roomObj),
-                $"该日处于考试周（{examEv?.Title}），教学教室统一用于考场安排，无法通过");
-        }
-        s.Bookings[i] = b with { Status = d.Status };
-        s.TryNotifyUser(b.Owner, "booking", $"预约审核结果：{d.Status}", $"您预约的 {s.RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {State.FormatClock(b.Start)}-{State.FormatClock(b.End)}）已由管理员审核为「{d.Status}」。", "bookings", b.Id.ToString());
-        s.RecordAudit(caller!.Name, caller.Role, "booking.review", "booking", b.Id.ToString(), $"审核预约 {s.RoomLabel(b.Room)} ({b.Date:yyyy-MM-dd})：{d.Status}", "{\"status\":\"待审核\"}", $"{{\"status\":\"{d.Status}\"}}");
-        if (d.Status == "已拒绝") {
-            s.PromoteWaitlistForRoomDate(b.Room, b.Date, now);
-        }
+        s.ReviewPendingBooking(d.Id, d.Status, caller!, now);
     });
+}).RequireAuthorization();
+
+app.MapPost(ApiRoutes.AdminBookingBatch, (BatchDecision d, HttpContext c) => {
+    if (!TryGetPermittedCaller(db, c, "booking:approve", out var caller)) return Results.Forbid();
+    var ids = (d.Ids ?? []).Distinct().ToList();
+    Store.Check(ids.Count is >= 1 and <= 200, "请选择 1 至 200 条申请");
+    Store.Check(d.Status is "已通过" or "已拒绝", "审核结果只能是通过或拒绝");
+    var results = new List<object>();
+    long nextVer = 0;
+    string nextUpdatedAt = "";
+    db.Change(s => {
+        var now = CampusClock.Now;
+        s.SweepExpiredBookings(now);
+        foreach (var id in ids) {
+            try {
+                s.ReviewPendingBooking(id, d.Status, caller!, now);
+                results.Add(new { id, ok = true, error = "" });
+            } catch (InvalidDataException ex) {
+                results.Add(new { id, ok = false, error = ex.Message });
+            }
+        }
+        s.TouchVersion();
+        nextVer = s.Version;
+        nextUpdatedAt = s.UpdatedAt;
+    }, bumpVersion: false);
+    return Results.Ok(new { version = nextVer, updatedAt = nextUpdatedAt, results });
 }).RequireAuthorization();
 
 app.MapPost(ApiRoutes.AdminRepair, (RepairDecision d, HttpContext c) => {
@@ -2696,6 +2707,7 @@ record RepairInput(string Building, string? Room, string Note, string? Category 
 record Repair(Guid Id, string Building, string Room, string Note, string Owner, DateTimeOffset Created, string Status, string ExpectedEnd, string Category = "其他", string Urgency = "一般", string PhotoData = "", int Rating = 0, string Feedback = "");
 record RepairRateInput(Guid Id, int Rating, string? Feedback = "");
 record Decision(Guid Id, string Status);
+record BatchDecision(List<Guid>? Ids, string Status);
 record RepairDecision(Guid Id, string Status, string? ExpectedEnd = null);
 record RegisterInput(string Name, string Password, string? Role, string RealName, string Code, string? ClassId, string? Phone, string? CaptchaId = null, string? CaptchaCode = null);
 record ProfileInput(string? RealName, string? Phone);
@@ -3809,6 +3821,34 @@ class State {
 
     public bool IsBookingOccupying(Booking b, DateTimeOffset now) =>
         EffectiveBookingStatus(b, now) is "待审核" or "已通过";
+
+    public static bool BookingEnded(Booking b, DateTimeOffset now) {
+        var local = now.ToOffset(CampusClock.ZoneOffset);
+        var today = DateOnly.FromDateTime(local.DateTime);
+        return b.Date < today || (b.Date == today && b.End <= local.Hour * 60 + local.Minute);
+    }
+
+    /// 单条与批量审批共用：状态校验全部通过后才落改动，失败时抛 InvalidDataException 且不留半截修改。
+    public void ReviewPendingBooking(Guid id, string status, Account caller, DateTimeOffset now) {
+        var i = Bookings.FindIndex(b => b.Id == id);
+        Store.Check(i >= 0 && Bookings[i].Status == "待审核" && status is "已通过" or "已拒绝", "申请状态已变化或已过期");
+        var b = Bookings[i];
+        if (status == "已通过") {
+            Store.Check(!Conflict(b.Room, b.Date, b.Start, b.End, now, b.Id), "时段存在冲突，无法通过");
+            var ownerAcc = FindUser(b.Owner);
+            Store.Check(ownerAcc != null && ownerAcc.Role != "disabled", "申请人账号已停用或不存在，无法通过");
+            var roomObj = Rooms.FirstOrDefault(r => r.Id == b.Room);
+            var examEv = ExamOn(b.Date);
+            Store.Check(ownerAcc!.Role == "admin" || examEv == null || roomObj == null || !IsTeachingRoom(roomObj),
+                $"该日处于考试周（{examEv?.Title}），教学教室统一用于考场安排，无法通过");
+        }
+        Bookings[i] = b with { Status = status };
+        TryNotifyUser(b.Owner, "booking", $"预约审核结果：{status}", $"您预约的 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）已由管理员审核为「{status}」。", "bookings", b.Id.ToString());
+        RecordAudit(caller.Name, caller.Role, "booking.review", "booking", b.Id.ToString(), $"审核预约 {RoomLabel(b.Room)} ({b.Date:yyyy-MM-dd})：{status}", "{\"status\":\"待审核\"}", $"{{\"status\":\"{status}\"}}");
+        if (status == "已拒绝") {
+            PromoteWaitlistForRoomDate(b.Room, b.Date, now);
+        }
+    }
 
     public int SweepExpiredBookings(DateTimeOffset now) {
         var today = DateOnly.FromDateTime(now.ToOffset(CampusClock.ZoneOffset).DateTime);

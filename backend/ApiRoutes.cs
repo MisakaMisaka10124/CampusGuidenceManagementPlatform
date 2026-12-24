@@ -157,6 +157,7 @@ static class ApiRoutes {
     public const string AdminClass = Admin + "/class";
     public const string AdminClassDelete = Admin + "/class/delete";
     public const string AdminBooking = Admin + "/booking";
+    public const string AdminBookingBatch = Admin + "/booking/batch";
     public const string AdminRepair = Admin + "/repair";
     public const string AdminBuilding = Admin + "/building";
     public const string AdminBuildingDelete = Admin + "/building/delete";

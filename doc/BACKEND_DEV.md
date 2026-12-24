@@ -142,7 +142,7 @@ backend/
 | `POST` / `GET` | `/api/admin/import-users` / `/import-users/export/{token}` | `admin` | 批量注册师生（导入前自动创建快照、用后即焚初始密码 CSV 导出） |
 | `POST` | `/api/admin/class` / `/building` / `/room` 及对应 `/delete` | `admin` | 班级、建筑与教室全权增改删（均含引用保护） |
 | `POST` | `/api/admin/course` / `/course/delete` / `/import` | `admin` / `course:write`（导入仅 `admin`） | 排课增改删与批量导入分发（批量导入前自动生成快照） |
-| `POST` | `/api/admin/booking` / `/api/admin/repair` | `admin` / `booking:approve` 或 `repair:handle` | 预约审核（拒绝自动递补候补）与报修处置 |
+| `POST` | `/api/admin/booking` / `/api/admin/booking/batch` / `/api/admin/repair` | `admin` / `booking:approve` 或 `repair:handle` | 预约审核（拒绝自动递补候补）与报修处置 |
 | `GET` | `/api/admin/analytics` / `/analytics/export` | `admin` / `analytics:read` | E1 多维统计报表 JSON 与 UTF-8 CSV 导出 |
 | `GET` | `/api/admin/audit` | `admin` / `audit:read` | E2 全链路操作与智能问答审计日志检索 |
 | `GET` / `POST` | `/api/admin/backups` / `/backup` / `/backup/download/{name}` / `/backup/restore` | `admin` | E4 SQLite 在线 WAL 安全热快照列表、创建、下载与事务级回滚（回滚前自动生成 `pre-restore` 保护快照；快照先复制为临时文件再迁移加载，原快照文件不被改动） |

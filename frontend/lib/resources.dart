@@ -2578,10 +2578,63 @@ extension Resources on _Campus {
     );
   }
 
+  bool bookingEnded(RowData b) {
+    final d = DateTime.tryParse(safeStr(b['date']));
+    if (d == null) return false;
+    final now = campusNow;
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(d.year, d.month, d.day);
+    return day.isBefore(today) ||
+        (day.isAtSameMomentAs(today) &&
+            safeInt(b['end']) <= now.hour * 60 + now.minute);
+  }
+
+  Future<void> reviewSelectedBookings(String status) async {
+    final ids = _bookingSelection.toList();
+    if (ids.isEmpty) return;
+    final pass = status == '已通过';
+    if (!await confirmAction(
+      title: pass ? '批量通过' : '批量拒绝',
+      body: '确定将选中的 ${ids.length} 条申请审核为「$status」吗？',
+      confirmText: pass ? '通过' : '拒绝',
+    )) {
+      return;
+    }
+    try {
+      final res = await api.send(ApiPaths.adminBookingBatch, {
+        'ids': ids,
+        'status': status,
+      });
+      final results = res['results'] is List ? res['results'] as List : const [];
+      final failed = results
+          .whereType<Map>()
+          .where((r) => r['ok'] != true)
+          .toList();
+      updateView(() => _bookingSelection.clear());
+      await refresh();
+      message(
+        failed.isEmpty
+            ? '已处理 ${ids.length} 条申请'
+            : '已处理 ${ids.length - failed.length} 条，${failed.length} 条未处理：${safeStr(failed.first['error'])}',
+      );
+    } catch (e) {
+      message(e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
   Widget bookingsPage() {
     final waitlists = rows('waitlists');
     final bookings = rows('bookings');
     final myAccount = safeStr(data?['user']).toLowerCase();
+    final pendingIds = admin
+        ? bookings
+              .where((b) => safeStr(b['status']) == '待审核')
+              .map((b) => safeStr(b['id']))
+              .toSet()
+        : <String>{};
+    _bookingSelection.retainWhere(pendingIds.contains);
+    final allSelected =
+        pendingIds.isNotEmpty && _bookingSelection.length == pendingIds.length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2756,6 +2809,65 @@ extension Resources on _Campus {
                     go(3);
                   },
                 ),
+              if (pendingIds.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => updateView(() {
+                          if (allSelected) {
+                            _bookingSelection.clear();
+                          } else {
+                            _bookingSelection.addAll(pendingIds);
+                          }
+                        }),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Checkbox(
+                              value: allSelected
+                                  ? true
+                                  : (_bookingSelection.isEmpty ? false : null),
+                              tristate: true,
+                              onChanged: (_) => updateView(() {
+                                if (allSelected) {
+                                  _bookingSelection.clear();
+                                } else {
+                                  _bookingSelection.addAll(pendingIds);
+                                }
+                              }),
+                            ),
+                            label(
+                              '全选待审核（已选 ${_bookingSelection.length}）',
+                              size: 13.5,
+                              tabularFigures: true,
+                            ),
+                          ],
+                        ),
+                      ),
+                      GlassButton(
+                        compact: true,
+                        primary: true,
+                        text: '批量通过',
+                        onPressed: _bookingSelection.isEmpty
+                            ? null
+                            : () => reviewSelectedBookings('已通过'),
+                      ),
+                      GlassButton(
+                        compact: true,
+                        text: '批量拒绝',
+                        onPressed: _bookingSelection.isEmpty
+                            ? null
+                            : () => reviewSelectedBookings('已拒绝'),
+                      ),
+                    ],
+                  ),
+                ),
               for (final b in bookings.reversed)
                 Builder(
                   builder: (_) {
@@ -2764,7 +2876,11 @@ extension Resources on _Campus {
                     final isMine =
                         safeStr(b['owner']).toLowerCase() == myAccount;
                     final canCancel =
-                        (st == '待审核' || st == '已通过') && (isMine || admin);
+                        (st == '待审核' || st == '已通过') &&
+                        (isMine || admin) &&
+                        !bookingEnded(b);
+                    final selectable = admin && st == '待审核';
+                    final bid = safeStr(b['id']);
                     return Container(
                       padding: const EdgeInsets.symmetric(vertical: 8),
                       decoration: BoxDecoration(
@@ -2775,21 +2891,37 @@ extension Resources on _Campus {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Container(
-                            width: 38,
-                            height: 38,
-                            margin: const EdgeInsets.only(top: 2),
-                            decoration: BoxDecoration(
-                              color: pal.accentSoft,
-                              borderRadius: BorderRadius.circular(11),
+                          if (selectable)
+                            SizedBox(
+                              width: 38,
+                              height: 38,
+                              child: Checkbox(
+                                value: _bookingSelection.contains(bid),
+                                onChanged: (v) => updateView(() {
+                                  if (v == true) {
+                                    _bookingSelection.add(bid);
+                                  } else {
+                                    _bookingSelection.remove(bid);
+                                  }
+                                }),
+                              ),
+                            )
+                          else
+                            Container(
+                              width: 38,
+                              height: 38,
+                              margin: const EdgeInsets.only(top: 2),
+                              decoration: BoxDecoration(
+                                color: pal.accentSoft,
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                              alignment: Alignment.center,
+                              child: Icon(
+                                Icons.event_available_rounded,
+                                size: 19,
+                                color: pal.accent,
+                              ),
                             ),
-                            alignment: Alignment.center,
-                            child: Icon(
-                              Icons.event_available_rounded,
-                              size: 19,
-                              color: pal.accent,
-                            ),
-                          ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(
