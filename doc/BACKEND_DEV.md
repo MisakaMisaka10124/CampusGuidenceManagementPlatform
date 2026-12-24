@@ -87,7 +87,7 @@ backend/
   - `CAMPUS_LLM_ENDPOINT` / `CAMPUS_LLM_MODEL` / `CAMPUS_LLM_API_KEY`：可选外部大模型只读润色配置（亦可在管理员运营配置中心动态配置，经 `IDataProtector` 加密存储，接口绝不向前端回传明文密钥；未配置或超时自动降级本地规则引擎）。
   - `CAMPUS_SSO_ISSUER` / `CAMPUS_SSO_PROVIDER`：仅作为元数据回显；统一身份认证尚未实现。
   - `CAMPUS_URLS`：未传 `--urls` / `ASPNETCORE_URLS` 时的监听地址（默认 `http://localhost:5180`）。
-  - `CAMPUS_WEATHER_LAT` / `CAMPUS_WEATHER_LON`：天气代理坐标覆盖。
+  - `CAMPUS_WEATHER_LAT` / `CAMPUS_WEATHER_LON` / `CAMPUS_WEATHER_CITY`：天气坐标与城市名；管理员在「运营规则」里设置的值优先，都没有时默认哈尔滨。
 - **鉴权与物理隔离**：
   - `ReadOnlyKnowledgeService` 不持有 `Store` 或 `ICampusDatabase` 引用，仅接收脱敏后的 `CampusReadOnlySnapshot`（剥离密码盐/哈希、手机号、`SessionVersion`、`ApiKeys`、`PhotoData`），并对危险 SQL/写库指令实施前置拦截与全量审计。
   - 首次初始化与旧库迁移自动轮换历史弱口令，标记 `MustChangePassword = 1`；自助注册仅允许 `student` 角色；`SessionVersion` 实现会话级即时吊销；图形验证码绑定 IP/Cookie/用途并全量限流；登录先按 IP 限流、再校验验证码，同一账号 60 秒内失败 6 次返回 429；`MustChangePassword` 账号在改密前只能访问会话、状态、授时、验证码、天气等白名单接口（覆盖所有 HTTP 方法）。
