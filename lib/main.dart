@@ -2781,16 +2781,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                       padding: const EdgeInsets.fromLTRB(16, 12, 8, 2),
                       child: Row(
                         children: [
-                          Icon(
-                            Icons.layers_rounded,
-                            color: pal.accent,
-                            size: 22,
-                          ),
-                          const SizedBox(width: 8),
                           Expanded(
                             child: label(
-                              '校园图景',
-                              size: 17,
+                              '校园数字孪生管理系统',
+                              size: 16,
                               weight: FontWeight.w700,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,

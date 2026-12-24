@@ -1,5 +1,5 @@
 // Development environment: own Bundle ID so it can sit next to Beta/Prod on one device (F-46)
 CAMPUS_BUNDLE_ID = cn.campusatlas.campusAtlas.dev
-APP_DISPLAY_NAME = 校园图景 Dev
+APP_DISPLAY_NAME = 校园数字孪生管理系统 Dev
 IPHONEOS_DEPLOYMENT_TARGET = 15.0
 CAMPUS_ENV = dev

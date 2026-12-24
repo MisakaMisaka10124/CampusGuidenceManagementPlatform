@@ -1,5 +1,5 @@
 // Staging environment (F-46)
 CAMPUS_BUNDLE_ID = cn.campusatlas.campusAtlas.staging
-APP_DISPLAY_NAME = 校园图景 Beta
+APP_DISPLAY_NAME = 校园数字孪生管理系统 Beta
 IPHONEOS_DEPLOYMENT_TARGET = 15.0
 CAMPUS_ENV = staging
