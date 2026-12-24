@@ -74,4 +74,20 @@ public class BookingReviewTests {
         Assert.True(State.NotificationExpired(N("bob", past.Id), bookings, waitlists, Now));
         Assert.True(State.NotificationExpired(N("bob", Guid.NewGuid()), bookings, waitlists, Now));
     }
+
+    [Fact]
+    public void OnlyTeachingBuildingClassroomsAreBookable() {
+        var s = new State();
+        s.Buildings.AddRange([
+            new Building("main", "A座教学楼", "教学", 10, 0, 0),
+            new Building("home", "一公寓", "生活", 6, 0, 0),
+            new Building("arts", "艺体中心", "文体", 3, 0, 0)
+        ]);
+        Assert.True(s.IsBookableRoom(new Room("main101", "main", 1, "101-103", 72, "教室", "投影仪、白板")));
+        Assert.True(s.IsBookableRoom(new Room("main201", "main", 2, "201", 12, "研讨室", "白板")));
+        Assert.False(s.IsBookableRoom(new Room("main1001", "main", 10, "1001", 40, "实验室", "")));
+        Assert.False(s.IsBookableRoom(new Room("home101", "home", 1, "101", 20, "房间", "无")));
+        Assert.False(s.IsBookableRoom(new Room("arts101", "arts", 1, "101", 48, "多媒体教室", "白板")));
+        Assert.True(s.IsTeachingRoom(new Room("arts101", "arts", 1, "101", 48, "多媒体教室", "白板")));
+    }
 }

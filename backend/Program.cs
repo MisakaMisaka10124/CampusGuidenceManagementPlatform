@@ -799,6 +799,7 @@ app.MapPost(ApiRoutes.Book, (BookingInput f, HttpContext c) => {
         s.SweepExpiredBookings(now);
         var roomObj = s.Rooms.FirstOrDefault(r => r.Id == f.Room);
         Store.Check(roomObj != null, "教室不存在");
+        Store.Check(s.IsBookableRoom(roomObj!), "只有教学楼的教室、研讨室和自习室可以预约");
 
         if (!isAdmin) {
             var pendingCount = s.Bookings.Count(b =>
@@ -934,6 +935,7 @@ app.MapPost(ApiRoutes.Waitlist, (BookingInput f, HttpContext c) => db.Change(s =
     s.SweepExpiredBookings(now);
     var roomObj = s.Rooms.FirstOrDefault(r => r.Id == f.Room);
     Store.Check(roomObj != null, "教室不存在");
+    Store.Check(s.IsBookableRoom(roomObj!), "只有教学楼的教室、研讨室和自习室可以预约");
     Store.Check(f.Date >= today, "请选择今天或以后的日期");
     Store.Check(f.Date <= today.AddDays(s.BookingAdvanceDays), $"仅支持候补未来 {s.BookingAdvanceDays} 天内的时段");
     Store.Slot(f.Start, f.End);
@@ -3566,9 +3568,14 @@ class State {
     public List<CalendarEvent> EventsOn(DateOnly d) =>
         CalendarEvents.Where(e => d >= e.StartDate && d <= e.EndDate).ToList();
 
-    public bool IsTeachingRoom(Room r) =>
-        !string.Equals(r.Kind, "房间", StringComparison.Ordinal)
-        && !string.Equals(r.Kind, "场地", StringComparison.Ordinal);
+    /// 教学用房：排课、利用率和考试周规则只看这几类，实验室、办公室、宿舍、场地都不算。
+    public static readonly HashSet<string> TeachingRoomKinds = new(StringComparer.Ordinal) { "教室", "多媒体教室", "研讨室", "自习室" };
+
+    public bool IsTeachingRoom(Room r) => TeachingRoomKinds.Contains(r.Kind);
+
+    /// 只有教学楼里的教学用房开放预约（艺体中心等仍可排课，但不对外预约）。
+    public bool IsBookableRoom(Room r) =>
+        IsTeachingRoom(r) && Buildings.Any(b => b.Id == r.Building && b.Kind == "教学");
 
     public static bool CourseMatchesWeek(int startWeek, int endWeek, int weekType, int week) =>
         week >= startWeek

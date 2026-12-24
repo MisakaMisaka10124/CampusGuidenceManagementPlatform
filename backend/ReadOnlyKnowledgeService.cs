@@ -122,7 +122,6 @@ static partial class ReadOnlyKnowledgeService {
     };
     const int MaxLlmResponseBytes = 256 * 1024;
 
-    static readonly string[] NonTeachingRoomKinds = ["房间", "场地"];
     static readonly (int Start, int End, string Label)[] StandardPeriods = [
         (480, 575, "第1-2节 (08:00-09:35)"),
         (600, 695, "第3-4节 (10:00-11:35)"),
@@ -135,7 +134,7 @@ static partial class ReadOnlyKnowledgeService {
         @"(?i)(\bdrop\s+table\b|\bdelete\s+from\b|\bupdate\s+\w+\s+set\b|\binsert\s+into\b|\balter\s+table\b|\btruncate\b|\bpragma\b|--\s|;\s*select\b|\bunion\s+select\b|密码哈希|password\s*hash|salt|sessionversion|手机号|phone\s*number|api\s*key|导出全部密码|修改数据库|删除所有)",
         RegexOptions.Compiled);
 
-    static bool IsTeachingRoom(RoRoom r) => !NonTeachingRoomKinds.Contains(r.Kind);
+    static bool IsTeachingRoom(RoRoom r) => State.TeachingRoomKinds.Contains(r.Kind);
 
     static int WeekOfDate(CampusReadOnlySnapshot snap, DateOnly d) {
         int diff = d.DayNumber - snap.SemesterStart.DayNumber;

@@ -1388,8 +1388,7 @@ extension WorkbenchAndTimetable on _Campus {
     final candidates = <(RowData room, int freeUntil, int freeMinutes)>[];
     if (!slotAlreadyPast) {
       for (final r in rooms) {
-        // Strictly exclude dorm rooms and outdoor sports fields from classroom finder (F-31)
-        if (const ['房间', '场地'].contains(safeStr(r['kind']))) continue;
+        if (!isBookableRoom(r)) continue;
         if (finderBuilding.isNotEmpty && r['building'] != finderBuilding) {
           continue;
         }
@@ -1430,8 +1429,7 @@ extension WorkbenchAndTimetable on _Campus {
 
     final teachingBuildingIds = {
       for (final r in rooms)
-        if (!const ['房间', '场地'].contains(safeStr(r['kind'])))
-          safeStr(r['building']),
+        if (isBookableRoom(r)) safeStr(r['building']),
     };
 
     return SliverPadding(
@@ -1719,10 +1717,7 @@ extension WorkbenchAndTimetable on _Campus {
     final todayActiveCourses = rows('courses')
         .where((c) => isCourseActiveOnDate(c, today))
         .length;
-    // Exclude dorm rooms & outdoor sports fields from classroom utilization denominator (F-35)
-    final teachingRooms = rooms
-        .where((r) => !const ['房间', '场地'].contains(safeStr(r['kind'])))
-        .toList();
+    final teachingRooms = rooms.where(isTeachingRoom).toList();
     final busyRoomsNow = teachingRooms
         .where(
           (r) => const ['上课', '已预约'].contains(status(r, today, nowM, nowM + 1)),
@@ -4250,9 +4245,7 @@ extension WorkbenchAndTimetable on _Campus {
 
   // --- D1 / T-AI4: 4-Way Course Conflict Detection & Human-Confirmed Reschedule Assistant ---
   Future<void> openConflictAssistantModal() async {
-    final teachingRooms = rooms
-        .where((r) => !const ['房间', '场地'].contains(safeStr(r['kind'])))
-        .toList();
+    final teachingRooms = rooms.where(isTeachingRoom).toList();
     if (teachingRooms.isEmpty || classes.isEmpty || rows('teachers').isEmpty) {
       message('缺少可用教室、班级或教师数据，无法运行排课冲突检测');
       return;

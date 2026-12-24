@@ -790,9 +790,7 @@ extension Resources on _Campus {
         for (final t in rows('teachers'))
           safeStr(t['id']): '${safeStr(t['name'])}（${safeStr(t['code'])}）',
       };
-      final teachingRooms = rooms
-          .where((r) => !const ['房间', '场地'].contains(safeStr(r['kind'])))
-          .toList();
+      final teachingRooms = rooms.where(isTeachingRoom).toList();
       final roomMap = {
         for (final r in (teachingRooms.isNotEmpty ? teachingRooms : rooms))
           safeStr(r['id']): roomName(safeStr(r['id'])),
@@ -1761,6 +1759,10 @@ extension Resources on _Campus {
   }
 
   Future<void> reserve(RowData r, {String initialPurpose = ''}) async {
+    if (!isBookableRoom(r)) {
+      message('只有教学楼的教室、研讨室和自习室可以预约');
+      return;
+    }
     if (!await signedIn()) return;
     if (mustChangePassword) {
       message('当前账号需先修改初始密码，完成修改后方可预约');
@@ -1879,6 +1881,10 @@ extension Resources on _Campus {
   }
 
   Future<void> joinWaitlist(RowData r) async {
+    if (!isBookableRoom(r)) {
+      message('只有教学楼的教室、研讨室和自习室可以预约');
+      return;
+    }
     if (!await signedIn()) return;
     final snapRoomId = safeStr(r['id']);
     final snapDate = DateTime(date.year, date.month, date.day);
@@ -1961,9 +1967,11 @@ extension Resources on _Campus {
               (i) => DateTime(date.year, date.month, date.day + i),
             );
             final curSt = status(liveR, date, start, end);
-            final canBookNow = curSt == '空闲' && !isSelectedSlotInPast;
+            final canBookNow =
+                curSt == '空闲' && !isSelectedSlotInPast && isBookableRoom(r);
             // Only allow waitlist when room is occupied by a cancellable booking (NOT class or maintenance, F-32)
-            final canWaitlistNow = curSt == '已预约' && !isSelectedSlotInPast;
+            final canWaitlistNow =
+                curSt == '已预约' && !isSelectedSlotInPast && isBookableRoom(r);
             return GlassDialog(
               maxWidth: 530,
               title: roomName(rid),
@@ -2184,7 +2192,11 @@ extension Resources on _Campus {
 
   Widget resourceScrollView(bool narrow) {
     final matches = rooms.where((r) {
-      return (roomBuilding == '' || r['building'] == roomBuilding) &&
+      return (admin ||
+              isTeachingRoom(r) ||
+              safeStr(_buildingById[safeStr(r['building'])]?['kind']) ==
+                  '教学') &&
+          (roomBuilding == '' || r['building'] == roomBuilding) &&
           (floor == 0 || safeInt(r['floor']) == floor) &&
           safeInt(r['capacity']) >= capacity &&
           safeStr(r['name']).contains(roomQuery) &&
@@ -2541,18 +2553,14 @@ extension Resources on _Campus {
                   // 只统计教学教室：宿舍（房间）与场地不进分母，与后端 IsTeachingRoom 口径一致
                   for (final b in buildings.where(
                     (b) => rooms.any(
-                      (r) =>
-                          r['building'] == b['id'] &&
-                          !const ['房间', '场地'].contains(safeStr(r['kind'])),
+                      (r) => r['building'] == b['id'] && isTeachingRoom(r),
                     ),
                   ))
                     Builder(
                       builder: (_) {
                         final bRooms = rooms
                             .where(
-                              (r) =>
-                                  r['building'] == b['id'] &&
-                                  !const ['房间', '场地'].contains(safeStr(r['kind'])),
+                              (r) => r['building'] == b['id'] && isTeachingRoom(r),
                             )
                             .toList();
                         final used = bRooms

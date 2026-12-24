@@ -339,6 +339,16 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   Map<String, List<RowData>> _rowsCache = const {};
   Map<String, RowData> _buildingById = const {};
   Map<String, RowData> _roomById = const {};
+
+  /// 教学用房：课表、利用率和考试周规则只看这几类。
+  static const teachingRoomKinds = {'教室', '多媒体教室', '研讨室', '自习室'};
+  bool isTeachingRoom(RowData r) =>
+      teachingRoomKinds.contains(safeStr(r['kind']));
+
+  /// 只有教学楼里的教室、研讨室、自习室开放预约，与后端 IsBookableRoom 一致。
+  bool isBookableRoom(RowData r) =>
+      isTeachingRoom(r) &&
+      safeStr(_buildingById[safeStr(r['building'])]?['kind']) == '教学';
   Map<String, RowData> _classById = const {};
   Map<String, List<RowData>> _coursesByRoom = const {};
   Map<String, List<RowData>> _busyByRoom = const {};
@@ -540,9 +550,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   void _syncBookingTemplatesWithRooms() {
     if (bookingTemplates.isNotEmpty || !_templatesSeedAllowed) return;
-    final teaching = rooms
-        .where((r) => !const ['房间', '场地'].contains(safeStr(r['kind'])))
-        .toList();
+    final teaching = rooms.where(isBookableRoom).toList();
     if (teaching.isEmpty) return;
     final first = teaching.first;
     final second = teaching.length > 1 ? teaching[1] : teaching.first;
@@ -4600,7 +4608,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               mainAxisSize: MainAxisSize.min,
               children: [
                 label('用途：${safeStr(liveB['kind'])} · 共 ${safeInt(liveB['floors'])} 层'),
-                if (st.isNotEmpty) ...[
+                if (st.isNotEmpty && safeStr(liveB['kind']) == '教学') ...[
                   const SizedBox(height: 6),
                   label(
                     '当前房间占用：$st · 使用中 ${occ['busyRooms']} 间 · 空闲 ${occ['freeRooms']} 间'
@@ -4679,15 +4687,16 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   },
                 ),
               ],
-              GlassButton(
-                primary: true,
-                text: '查看教室',
-                onPressed: () {
-                  Navigator.pop(c);
-                  resetRoomFilters(building: bid, query: '', finder: false);
-                  go(3);
-                },
-              ),
+              if (admin || safeStr(liveB['kind']) == '教学')
+                GlassButton(
+                  primary: true,
+                  text: '查看教室',
+                  onPressed: () {
+                    Navigator.pop(c);
+                    resetRoomFilters(building: bid, query: '', finder: false);
+                    go(3);
+                  },
+                ),
             ],
           );
         },
