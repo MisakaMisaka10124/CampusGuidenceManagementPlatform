@@ -1514,10 +1514,35 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
   }
 
-  void go(int p, {Offset? from, bool fromPortraitSettings = false}) {
+  /// 二级页之间跳转的历史，返回时逐层回退；回到场景时清空。
+  final List<int> _pageHistory = [];
+
+  /// 返回上一层：先回到之前的二级页，没有历史时回到场景（从「更多」进来的会重新打开「更多」）。
+  void goBack() {
+    while (_pageHistory.isNotEmpty) {
+      final prev = _pageHistory.removeLast();
+      if (prev != page && prev != 0) {
+        go(prev, pushHistory: false);
+        return;
+      }
+    }
+    go(0);
+  }
+
+  void go(
+    int p, {
+    Offset? from,
+    bool fromPortraitSettings = false,
+    bool pushHistory = true,
+  }) {
     if (from != null) revealCenter = from;
     if (p != 0) {
-      _returnToPortraitSettings = fromPortraitSettings;
+      if (page == 0 || _targetPage == 0) {
+        _pageHistory.clear();
+        _returnToPortraitSettings = fromPortraitSettings;
+      } else if (pushHistory && p != _targetPage) {
+        _pageHistory.add(_targetPage);
+      }
       collapseGlobalSearch(clearText: false);
       closeNavPopover();
       closeProfilePopover();
@@ -1527,6 +1552,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     if (p == _targetPage && (p != 0 || !reveal.isAnimating)) return;
     _targetPage = p;
     if (p == 0) {
+      _pageHistory.clear();
       final shouldRestoreSettings = _returnToPortraitSettings;
       _returnToPortraitSettings = false;
       reveal.reverse().whenComplete(() {
@@ -1852,7 +1878,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     } else if (miniKind.isNotEmpty) {
       closeMiniWindow();
     } else if (page != 0) {
-      go(0);
+      goBack();
     }
   }
 
@@ -2100,9 +2126,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     final topSafe = MediaQuery.paddingOf(context).top;
     final bottomSafe = MediaQuery.paddingOf(context).bottom;
     final portraitPopupBottom = 94.0 + bottomSafe;
+    // 「更多」、个人资料或小窗打开时，左上角搜索和右上角通知铃让位，不压在面板上
+    final overlayPanelOpen = settingsOpen || profileOpen || miniKind.isNotEmpty;
     final maxPopoverHeight = math.max(
       220.0,
-      screenSize.height - (narrow ? portraitPopupBottom + 78 : 56),
+      screenSize.height -
+          (narrow ? portraitPopupBottom + topSafe + 16 : 56),
     );
 
     final showSearchResults =
@@ -2290,8 +2319,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
         // 4 + 5. 右上角：导航中的胶囊 + 通知铃（仅场景首页）。两者放进同一个玻璃组：
         //    iOS 上共用一个原生容器，相邻时由系统融合，铃铛为原生玻璃按钮
-        if ((navigating && !navOpen && !(narrow && searchExpanded)) ||
-            page == 0)
+        if (!overlayPanelOpen &&
+            ((navigating && !navOpen && !(narrow && searchExpanded)) ||
+                page == 0))
           Positioned(
             key: const ValueKey('overlay-top-right-cluster'),
             top: topSafe + 12,
@@ -2361,7 +2391,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           ),
 
         // 6. PORTRAIT TOP-LEFT MORPHING GLOBAL SEARCH (Circular Frosted Button -> Expands horizontally into Frosted Search Bar!)
-        if (narrow)
+        if (narrow && !overlayPanelOpen)
           Positioned(
             key: const ValueKey('overlay-portrait-top-left-search'),
             top: topSafe + 12,
@@ -3486,6 +3516,14 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               ),
               const SizedBox(height: 10),
 
+              featureTile(
+                icon: Icons.calendar_month_rounded,
+                title: pageTitle(1),
+                active: page == 2,
+                onTapDown: (d) => revealCenter = d.globalPosition,
+                onTap: () => go(2, fromPortraitSettings: true),
+              ),
+              const SizedBox(height: 9),
               if (admin) ...[
                 featureTile(
                   icon: Icons.space_dashboard_rounded,
@@ -3894,9 +3932,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   }
 
   Widget contentPage(bool narrow, double pageAlpha) {
-    final backText = _returnToPortraitSettings ? '返回更多' : '返回场景';
+    final backText = _pageHistory.isNotEmpty
+        ? '返回上一页'
+        : (_returnToPortraitSettings ? '返回更多' : '返回场景');
     return EdgeSwipeBack(
-      onBack: () => go(0),
+      onBack: goBack,
       child: ColoredBox(
       color: pal.solidPageBg.withValues(alpha: pageAlpha),
       child: SafeArea(
@@ -3917,7 +3957,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     excludeSemantics: true,
                     child: InkWell(
                       borderRadius: BorderRadius.circular(HigTokens.rBadge),
-                      onTap: () => go(0),
+                      onTap: goBack,
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(minHeight: 44),
                         child: Padding(
@@ -3984,8 +4024,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                 24,
                               ),
                               children: [
-                                if (page == 2 || page == 7 || syncStale)
-                                  dataVersionBar(),
+                                if (page == 7 || syncStale) dataVersionBar(),
                                 switch (page) {
                                   1 => buildingPanel(),
                                   2 => timetablePage(),
@@ -3994,6 +4033,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                   7 => adminWorkbenchPage(),
                                   _ => announcementsPage(),
                                 },
+                                // 课表页：表格在最上面，同步状态放到页面底部
+                                if (page == 2 && !syncStale) ...[
+                                  const SizedBox(height: 12),
+                                  dataVersionBar(),
+                                ],
                               ],
                             ),
                     ),
@@ -4011,17 +4055,28 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: label(
-                title,
-                size: HigTokens.title2,
-                weight: FontWeight.w700,
-              ),
-            ),
-            ?action,
-          ],
+        LayoutBuilder(
+          builder: (context, box) {
+            final heading = label(
+              title,
+              size: HigTokens.title2,
+              weight: FontWeight.w700,
+            );
+            if (action == null) return heading;
+            // 窄屏时按钮组换到标题下方，避免标题被挤成竖排
+            if (box.maxWidth < 560) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [heading, const SizedBox(height: 10), action],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: heading),
+                Flexible(child: action),
+              ],
+            );
+          },
         ),
         const SizedBox(height: 14),
         child,

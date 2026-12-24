@@ -311,34 +311,88 @@ extension Resources on _Campus {
 
   Future<void> manageRoles() async {
     final users = rows('accounts');
+    var keyword = '';
+    var roleFilter = '';
     final chosen = await showGlassModal<RowData>(
       builder: (c) => GlassDialog(
         title: '用户与权限管理',
         maxWidth: 520,
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final user in users)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.person_outline_rounded, color: pal.accent),
-                title: label(
-                  '${safeStr(user['realName']).isNotEmpty ? safeStr(user['realName']) : safeStr(user['name'])}'
-                  '（${safeStr(user['name'])}）',
-                  weight: FontWeight.w600,
+        content: StatefulBuilder(
+          builder: (ctx, setList) {
+            final kw = keyword.trim().toLowerCase();
+            final shown = users.where((user) {
+              final role = safeStr(user['role']);
+              if (roleFilter.isNotEmpty && role != roleFilter) return false;
+              if (kw.isEmpty) return true;
+              return [
+                safeStr(user['name']),
+                safeStr(user['realName']),
+                safeStr(user['code']),
+                safeStr(user['phone']),
+                className(safeStr(user['classId'])),
+              ].any((v) => v.toLowerCase().contains(kw));
+            }).toList();
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  decoration: const InputDecoration(
+                    hintText: '搜索姓名、账号、学号工号或班级',
+                    prefixIcon: Icon(Icons.search_rounded),
+                  ),
+                  onChanged: (v) => setList(() => keyword = v),
                 ),
-                subtitle: label(
-                  '${roleLabel(safeStr(user['role']))}'
-                  '${safeStr(user['classId']).isNotEmpty ? ' · ${className(safeStr(user['classId']))}' : ''}'
-                  '${safeStr(user['code']).isNotEmpty ? ' · ${safeStr(user['code'])}' : ''}'
-                  '${safeStr(user['permissions']).isNotEmpty ? ' · 权限:${safeStr(user['permissions'])}' : ''}',
-                  size: 13.5,
-                  color: pal.muted,
+                const SizedBox(height: 10),
+                GlassSegmentedControl<String>(
+                  value: roleFilter,
+                  segments: const [
+                    ('', '全部', null),
+                    ('teacher', '教师', null),
+                    ('student', '学生', null),
+                    ('admin', '管理员', null),
+                  ],
+                  onChanged: (v) => setList(() => roleFilter = v),
                 ),
-                trailing: Icon(Icons.chevron_right_rounded, color: pal.muted),
-                onTap: () => Navigator.pop(c, user),
-              ),
-          ],
+                const SizedBox(height: 6),
+                if (shown.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: label(
+                      '没有符合条件的用户',
+                      color: pal.muted,
+                      align: TextAlign.center,
+                    ),
+                  ),
+                for (final user in shown)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      Icons.person_outline_rounded,
+                      color: pal.accent,
+                    ),
+                    title: label(
+                      '${safeStr(user['realName']).isNotEmpty ? safeStr(user['realName']) : safeStr(user['name'])}'
+                      '（${safeStr(user['name'])}）',
+                      weight: FontWeight.w600,
+                    ),
+                    subtitle: label(
+                      '${roleLabel(safeStr(user['role']))}'
+                      '${safeStr(user['classId']).isNotEmpty ? ' · ${className(safeStr(user['classId']))}' : ''}'
+                      '${safeStr(user['code']).isNotEmpty ? ' · ${safeStr(user['code'])}' : ''}'
+                      '${safeStr(user['permissions']).isNotEmpty ? ' · 权限:${safeStr(user['permissions'])}' : ''}',
+                      size: 13.5,
+                      color: pal.muted,
+                    ),
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      color: pal.muted,
+                    ),
+                    onTap: () => Navigator.pop(c, user),
+                  ),
+              ],
+            );
+          },
         ),
         actions: [
           GlassButton(
@@ -403,7 +457,8 @@ extension Resources on _Campus {
         optional: true,
       ),
     ]);
-    if (f == null) return;
+    // 取消编辑时回到用户列表，而不是直接关掉整个用户管理
+    if (f == null) return manageRoles();
     if (f['action'] == 'permissions') {
       await _editUserPermissionsModal(chosen);
       return;
@@ -770,7 +825,6 @@ extension Resources on _Campus {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ntpStandardClockBanner(showAdminActions: true),
           buildWeeklyTimetableSection(
             title: '全校周次课表总览',
             allMatchedCourses: filtered,
@@ -837,48 +891,51 @@ extension Resources on _Campus {
                   ),
               ],
             ),
-            action: Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                GlassButton(
-                  compact: true,
-                  icon: Icons.event_available_rounded,
-                  text: '导出 .ics 日历',
-                  onPressed: () => exportTimetableIcs(
-                    query: {
-                      if (mode == 'class' && effClassId.isNotEmpty)
-                        'classId': effClassId,
-                      if (mode == 'teacher' && effTeacherId.isNotEmpty)
-                        'teacherId': effTeacherId,
-                      if (mode == 'room' && effRoomId.isNotEmpty)
-                        'roomId': effRoomId,
-                    },
-                    fileName: 'campus-timetable-$mode.ics',
-                  ),
-                ),
-                GlassButton(
-                  compact: true,
-                  icon: Icons.fact_check_outlined,
-                  text: '冲突检测与调课',
-                  onPressed: openConflictAssistantModal,
-                ),
-                GlassButton(
-                  compact: true,
-                  primary: true,
-                  icon: Icons.upload_file_rounded,
-                  text: '批量导课表并分发',
-                  onPressed: openBatchCourseImportModal,
-                ),
-                GlassButton(
-                  compact: true,
-                  icon: Icons.space_dashboard_rounded,
-                  text: '工作台',
-                  onPressed: () => go(7),
-                ),
-              ],
-            ),
           ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              GlassButton(
+                compact: true,
+                icon: Icons.event_available_rounded,
+                text: '导出 .ics 日历',
+                onPressed: () => exportTimetableIcs(
+                  query: {
+                    if (mode == 'class' && effClassId.isNotEmpty)
+                      'classId': effClassId,
+                    if (mode == 'teacher' && effTeacherId.isNotEmpty)
+                      'teacherId': effTeacherId,
+                    if (mode == 'room' && effRoomId.isNotEmpty)
+                      'roomId': effRoomId,
+                  },
+                  fileName: 'campus-timetable-$mode.ics',
+                ),
+              ),
+              GlassButton(
+                compact: true,
+                icon: Icons.fact_check_outlined,
+                text: '冲突检测与调课',
+                onPressed: openConflictAssistantModal,
+              ),
+              GlassButton(
+                compact: true,
+                primary: true,
+                icon: Icons.upload_file_rounded,
+                text: '批量导课表并分发',
+                onPressed: openBatchCourseImportModal,
+              ),
+              GlassButton(
+                compact: true,
+                icon: Icons.space_dashboard_rounded,
+                text: '工作台',
+                onPressed: () => go(7),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          ntpStandardClockBanner(showAdminActions: true),
         ],
       );
     }
@@ -904,13 +961,16 @@ extension Resources on _Campus {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ntpStandardClockBanner(),
         buildWeeklyTimetableSection(
           title: title,
           allMatchedCourses: mine,
           showClass: isTeacher,
           showTeacher: !isTeacher,
-          action: GlassButton(
+        ),
+        const SizedBox(height: 14),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: GlassButton(
             compact: true,
             icon: Icons.event_available_rounded,
             text: '导出 .ics 日历',
@@ -919,6 +979,8 @@ extension Resources on _Campus {
             ),
           ),
         ),
+        const SizedBox(height: 14),
+        ntpStandardClockBanner(),
       ],
     );
   }
@@ -2239,23 +2301,24 @@ extension Resources on _Campus {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 10,
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            Expanded(
-                              child: label(
-                                '教室目录',
-                                size: HigTokens.title2,
-                                weight: FontWeight.w700,
-                              ),
+                            label(
+                              '教室目录',
+                              size: HigTokens.title2,
+                              weight: FontWeight.w700,
                             ),
-                            if (admin) ...[
+                            if (admin) Wrap(spacing: 8, children: [
                               GlassButton(
                                 compact: true,
                                 icon: Icons.upload_file_rounded,
                                 text: '批量导入',
                                 onPressed: openBatchClassRoomImportModal,
                               ),
-                              const SizedBox(width: 8),
                               GlassButton(
                                 primary: true,
                                 compact: true,
@@ -2263,7 +2326,7 @@ extension Resources on _Campus {
                                 text: '添加教室',
                                 onPressed: () => editRoom(),
                               ),
-                            ],
+                            ]),
                           ],
                         ),
                         const SizedBox(height: 14),

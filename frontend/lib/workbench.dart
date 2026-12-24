@@ -1617,24 +1617,28 @@ extension WorkbenchAndTimetable on _Campus {
                                   borderRadius: BorderRadius.circular(12),
                                 ),
                                 alignment: Alignment.center,
-                                child: Text(
-                                  safeStr(r['name']),
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                    color: pal.freeColor,
+                                padding: const EdgeInsets.all(3),
+                                child: FittedBox(
+                                  child: Text(
+                                    safeStr(r['name']),
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: pal.freeColor,
+                                    ),
                                   ),
                                 ),
                               ),
-                              title: Row(
+                              title: label(
+                                '${safeStr(r['name'])} · ${safeStr(r['kind'])}',
+                                weight: FontWeight.w700,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Flexible(
-                                    child: label(
-                                      '${safeStr(r['name'])} · ${safeStr(r['kind'])}',
-                                      weight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
+                                  const SizedBox(height: 4),
                                   Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 8,
@@ -1655,12 +1659,13 @@ extension WorkbenchAndTimetable on _Campus {
                                       ),
                                     ),
                                   ),
+                                  const SizedBox(height: 4),
+                                  label(
+                                    '${safeInt(r['floor'])} 层 · ${safeInt(r['capacity'])} 座 · 设备：${safeStr(r['equipment'])}',
+                                    size: 13.5,
+                                    color: pal.muted,
+                                  ),
                                 ],
-                              ),
-                              subtitle: label(
-                                '${safeInt(r['floor'])} 层 · ${safeInt(r['capacity'])} 座 · 设备：${safeStr(r['equipment'])}',
-                                size: 13.5,
-                                color: pal.muted,
                               ),
                               trailing: GlassButton(
                                 compact: true,
@@ -1808,6 +1813,16 @@ extension WorkbenchAndTimetable on _Campus {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: GlassButton(
+            primary: true,
+            icon: Icons.calendar_month_rounded,
+            text: '全校课表',
+            onPressed: () => go(2),
+          ),
+        ),
+        const SizedBox(height: 14),
         ntpStandardClockBanner(showAdminActions: true),
         section(
           '全校运行态势工作台',
