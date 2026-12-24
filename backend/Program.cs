@@ -2038,7 +2038,9 @@ app.MapPost(ApiRoutes.AiQuery, async (AiQueryInput f, HttpContext c, Cancellatio
                 result.Blocked ? "ai.query.blocked" : "ai.query",
                 "ai",
                 result.Intent,
-                $"[{result.Mode}] 提问「{qPreview}」-> 命中 {result.Items.Length} 条（{result.ElapsedMs}ms）");
+                $"[{result.Mode}] 提问「{qPreview}」-> 命中 {result.Items.Length} 条"
+                + (result.Mode == "llm-cli" ? $"，执行 {result.Citations.Count(x => x.StartsWith("$ ", StringComparison.Ordinal))} 条只读命令" : "")
+                + $"（{result.ElapsedMs}ms）");
         }, bumpVersion: false);
     }
 

@@ -115,7 +115,7 @@ sealed record CourseConflictAnalysis(
     RescheduleProposal[] Proposals
 );
 
-static class ReadOnlyKnowledgeService {
+static partial class ReadOnlyKnowledgeService {
     static readonly HttpClient LlmHttp = new(new SocketsHttpHandler { AllowAutoRedirect = false, ConnectCallback = NetworkConfig.ConnectPublicOnlyAsync }) {
         Timeout = TimeSpan.FromMilliseconds(4500),
         MaxResponseContentBufferSize = MaxLlmResponseBytes
@@ -294,14 +294,22 @@ static class ReadOnlyKnowledgeService {
         string finalAnswer = ruleAnswer;
 
         if (llm.Enabled && !string.IsNullOrWhiteSpace(llm.Endpoint) && !string.IsNullOrWhiteSpace(llm.ApiKey)) {
-            var (ok, llmText, err) = await TryPolishWithExternalLlmAsync(q, ruleAnswer, items, llm, ct);
-            if (ok && !string.IsNullOrWhiteSpace(llmText)) {
-                finalAnswer = llmText.Trim();
-                mode = "llm";
+            // 先让模型用只读命令自己查；失败（超时/轮次超限/格式不对）再退回「规则结论 + 润色」
+            var agent = await TryAnswerWithCampusCliAsync(snap, q, ruleAnswer, llm, ct);
+            if (agent.Ok) {
+                finalAnswer = agent.Answer;
+                mode = "llm-cli";
+                citations = [.. citations, .. agent.Commands.Select(c => $"$ {c}")];
             } else {
-                degraded = true;
-                degradeReason = string.IsNullOrWhiteSpace(err) ? "外部大模型超时或不可用，已自动降级为本地规则引擎" : err;
-                mode = "rule-engine";
+                var (ok, llmText, err) = await TryPolishWithExternalLlmAsync(q, ruleAnswer, items, llm, ct);
+                if (ok && !string.IsNullOrWhiteSpace(llmText)) {
+                    finalAnswer = llmText.Trim();
+                    mode = "llm";
+                } else {
+                    degraded = true;
+                    degradeReason = string.IsNullOrWhiteSpace(err) ? "外部大模型超时或不可用，已自动降级为本地规则引擎" : err;
+                    mode = "rule-engine";
+                }
             }
         }
 
@@ -1075,28 +1083,37 @@ static class ReadOnlyKnowledgeService {
 
             var sysPrompt = "你是校园数字孪生平台的只读智能查询助手。严格仅基于下方已验证的结构化只读事实作答，禁止编造不存在的教室/课程/时间，禁止输出任何 SQL 或修改数据库的建议，回答简洁清晰（不超过 220 字）。";
             var userPrompt = $"用户提问：{question}\n\n已验证只读事实：\n{factsBuilder}";
+            IReadOnlyList<LlmMessage> msgs = [new("system", sysPrompt), new("user", userPrompt)];
+            return LlmCallOverride != null ? await LlmCallOverride(msgs, cfg, ct) : await SendChatAsync(msgs, cfg, 320, ct);
+        } catch (OperationCanceledException) {
+            return (false, "", "外部大模型响应超时（>4.5s），已降级为本地规则引擎");
+        }
+    }
 
+    /// 发一次对话请求；兼容 OpenAI（/v1/chat/completions）与 Gemini（:generateContent）。
+    /// 调用方的 ct 被取消时抛出 OperationCanceledException，其余失败返回 (false, "", 原因)。
+    static async Task<(bool Ok, string Text, string Error)> SendChatAsync(
+        IReadOnlyList<LlmMessage> messages, LlmRuntimeConfig cfg, int maxTokens, CancellationToken ct) {
+        try {
             var endpoint = cfg.Endpoint.Trim();
             using var req = new HttpRequestMessage(HttpMethod.Post, endpoint);
-            // Support both OpenAI-compatible (/v1/chat/completions) and Gemini REST (:generateContent)
             if (endpoint.Contains("generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase)) {
                 req.Headers.Add("x-goog-api-key", cfg.ApiKey);
-                var body = new {
-                    contents = new[] {
-                        new { role = "user", parts = new[] { new { text = $"{sysPrompt}\n\n{userPrompt}" } } }
-                    }
-                };
-                req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+                // Gemini 没有 system 角色：并入第一条 user；assistant 对应 model
+                var sys = string.Join("\n\n", messages.Where(m => m.Role == "system").Select(m => m.Content));
+                var turns = messages.Where(m => m.Role != "system").ToList();
+                var contents = turns.Select((m, i) => new {
+                    role = m.Role == "assistant" ? "model" : "user",
+                    parts = new[] { new { text = i == 0 && sys.Length > 0 ? $"{sys}\n\n{m.Content}" : m.Content } }
+                }).ToArray();
+                req.Content = new StringContent(JsonSerializer.Serialize(new { contents }), Encoding.UTF8, "application/json");
             } else {
                 req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.ApiKey);
                 var body = new {
                     model = string.IsNullOrWhiteSpace(cfg.Model) ? "gpt-4o-mini" : cfg.Model,
                     temperature = 0.2,
-                    max_tokens = 320,
-                    messages = new[] {
-                        new { role = "system", content = sysPrompt },
-                        new { role = "user", content = userPrompt }
-                    }
+                    max_tokens = maxTokens,
+                    messages = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray()
                 };
                 req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
             }
@@ -1125,6 +1142,8 @@ static class ReadOnlyKnowledgeService {
                 if (!string.IsNullOrWhiteSpace(text)) return (true, text, "");
             }
             return (false, "", "外部大模型返回格式无法解析，已降级为本地规则引擎");
+        } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+            throw;
         } catch (TaskCanceledException) {
             return (false, "", "外部大模型响应超时（>4.5s），已降级为本地规则引擎");
         } catch (HttpRequestException ex) when (ex.Message.Contains("buffer", StringComparison.OrdinalIgnoreCase)) {

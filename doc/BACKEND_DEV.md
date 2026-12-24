@@ -17,6 +17,7 @@ backend/
 ├── SqliteDatabase.cs            # SQLite 驱动（WAL 模式、外键强约束、VACUUM INTO 在线热快照、自动建表与增量迁移）
 ├── MySqlDatabase.cs             # MySQL 驱动（库不存在时自动 CREATE DATABASE utf8mb4、INFORMATION_SCHEMA 增量迁移、Meta.Value TEXT、显式 ORDER BY 排序、连接池恢复）
 ├── ReadOnlyKnowledgeService.cs  # 物理隔离纯只读 AI 知识库与教务智能分析引擎（零写库依赖、敏感字段脱敏、可选 LLM 润色自动降级）
+├── CampusCli.cs                 # 给大模型用的只读「校园命令行」：白名单解析 + 在只读快照上执行 + 多轮协议（非 shell、无进程、无 SQL）
 └── Program.cs                   # 全部 HTTP API 路由、安全中间件、CampusClock（NTPv4）、后台巡检、State 领域逻辑与 Store 事务同步
 ```
 
@@ -114,7 +115,7 @@ backend/
 ### 智能问答与纯只读教务分析接口（`ReadOnlyKnowledgeService`）
 | 方法 | 路径 | 权限 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/ai/query` | 公开（按动态配置限流 + 审计） | 自然语言只读检索（空教室、教师授课、建筑设施、公告统计），支持可选外部 LLM 摘要并自动降级 |
+| `POST` | `/api/ai/query` | 公开（按动态配置限流 + 审计） | 自然语言只读检索（空教室、教师授课、建筑设施、公告统计），配置外部 LLM 时由模型经只读白名单命令（`CampusCli.cs`）自行查询快照后作答（`mode = llm-cli`，执行的命令写入 `citations` 与审计），失败依次降级为润色、规则引擎 |
 | `POST` | `/api/ai/recommend-rooms` | 公开 | 可解释多因子空教室智能推荐（容量匹配、设备齐全、连续空闲时长与楼层打分依据） |
 | `POST` | `/api/ai/course-conflicts` | `admin` / `teacher` / `dept_admin` / `course:write` | 排课四类冲突（教室/教师/班级/设备）检测，自动生成最多 3 套零冲突调课方案 |
 | `GET` | `/api/ai/insights` | `admin` / `teacher` / `dept_admin` / `maintainer` / `observer` / `analytics:read` | 异常预警（连续零使用教室、高峰告急、超期工单）与学期利用率优化建议（含非传感器估算声明） |
