@@ -581,6 +581,8 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
             inExamPeriod = todayExam != null,
             activeExamTitle = todayExam?.Title ?? ""
         },
+        // 建筑入口与应急集结点：存于 Meta「map.navigation」，未配置或格式不对时用内置默认值
+        navigation = CampusNavigationData.For(s),
         // 限流阈值、LLM 是否配置、数据库类型只给管理员；其余人只拿预约与公告规则
         opsConfig = isAdmin
             ? (object)new {
@@ -1177,6 +1179,7 @@ app.MapPost(ApiRoutes.EvacuationPlan, (EvacuationPlanInput f, HttpContext c) => 
     Store.Check(s.Buildings.Any(b => b.Id == bId), "事发建筑不存在");
     var assembly = (f.AssemblyPoint ?? "").Trim();
     Store.Text(assembly, max: 64, label: "应急集结点");
+    Store.Check(CampusNavigationData.For(s).AssemblyPoints.Any(p => p.Id == assembly), "应急集结点不存在");
     var radius = Math.Clamp(f.BlockRadius <= 0 ? 60.0 : f.BlockRadius, 15.0, 220.0);
     var note = (f.Note ?? "").Trim();
     Store.Check(note.Length <= 400, "预案备注不能超过 400 字");
@@ -3803,18 +3806,14 @@ class State {
     /// 周均教学分钟数：只算教学教室里周一至周五的课，单/双周课按半周计；宿舍、场地与周末课不进来。
     public double WeeklyTeachingMinutes(IEnumerable<Course> courses) {
         var teachingIds = Rooms.Where(IsTeachingRoom).Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return courses
-            .Where(c => c.Day is >= 1 and <= 5 && teachingIds.Contains(c.Room))
-            .Sum(c => Math.Max(0, c.End - c.Start) * (c.WeekType == 0 ? 1.0 : 0.5));
+        return TeachingUtilization.WeeklyMinutes(courses
+            .Where(c => teachingIds.Contains(c.Room))
+            .Select(c => (c.Day, c.Start, c.End, c.WeekType)));
     }
 
     /// 教学周利用率：分子与分母都只含教学教室（5 天 × 480 分钟/间），上限 100%。
-    public double TeachingUtilizationPct(IEnumerable<Room> rooms, IEnumerable<Course> courses) {
-        int teaching = rooms.Count(IsTeachingRoom);
-        if (teaching == 0) return 0.0;
-        double capacity = teaching * 5 * 480.0;
-        return Math.Round(Math.Min(100.0, WeeklyTeachingMinutes(courses) / capacity * 100.0), 1);
-    }
+    public double TeachingUtilizationPct(IEnumerable<Room> rooms, IEnumerable<Course> courses) =>
+        TeachingUtilization.Pct(rooms.Count(IsTeachingRoom), WeeklyTeachingMinutes(courses));
 
     /// 账号被禁用后释放其占用：取消未来的预约与候补，空出的时段交给排队中的候补递补。
     public void ReleaseDisabledUser(string name, DateTimeOffset now) {
@@ -5177,4 +5176,65 @@ static class CaptchaBank {
         }
         return Convert.ToBase64String(buf);
     }
+}
+
+/// 教学周利用率的唯一公式：分析报表、CSV 与 AI 洞察共用，避免同一栋楼出现两个数字。
+static class TeachingUtilization {
+    /// 周一至周五的课程分钟数，单/双周课按半周计；调用方负责只传教学教室里的课。
+    public static double WeeklyMinutes(IEnumerable<(int Day, int Start, int End, int WeekType)> courses) =>
+        courses
+            .Where(c => c.Day is >= 1 and <= 5)
+            .Sum(c => Math.Max(0, c.End - c.Start) * (c.WeekType == 0 ? 1.0 : 0.5));
+
+    public static double Pct(int teachingRooms, double weeklyMinutes) {
+        if (teachingRooms == 0) return 0.0;
+        double capacity = teachingRooms * 5 * 480.0;
+        return Math.Round(Math.Min(100.0, weeklyMinutes / capacity * 100.0), 1);
+    }
+}
+
+sealed record NavPoint(string Id, string Name, double X, double Z);
+sealed record NavigationData(Dictionary<string, double[]> Entrances, NavPoint[] AssemblyPoints);
+
+/// 导航与疏散用的地图数据（F-78）：建筑入口坐标与应急集结点。
+/// 存在 Meta「map.navigation」（JSON，同 NavigationData 结构），可随备份/恢复迁移；缺失或不合法时回退到内置默认值，
+/// 前后端都以这里为准，前端不再写死。坐标必须落在步行网格范围内，否则整份数据视为不合法。
+static class CampusNavigationData {
+    public const string MetaKey = "map.navigation";
+    const double MinX = -396, MaxX = -396 + 176 * 4, MinZ = -336, MaxZ = -336 + 216 * 4;
+
+    public static readonly NavigationData Default = new(
+        new Dictionary<string, double[]> {
+            ["main"] = [-20, -180], ["east"] = [88, -184], ["west"] = [-92, -244],
+            ["arts"] = [108, 224], ["dining"] = [164, 276], ["home"] = [-68, 152],
+            ["dorm2"] = [28, 176], ["home3"] = [-48, 352], ["dorm4"] = [20, 364],
+            ["home5"] = [28, 416], ["cafe"] = [-144, 312], ["track"] = [-256, -308],
+            ["courts"] = [184, 480],
+        },
+        [
+            new("track", "西侧田径场集结点", -256, -308),
+            new("courts", "南侧篮球场集结点", 184, 480),
+            new("north_plaza", "北大门广场集结点", 4, -290),
+        ]);
+
+    static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
+
+    public static NavigationData For(State s) => Parse(s.GetMeta(MetaKey)) ?? Default;
+
+    public static NavigationData? Parse(string? raw) {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        try {
+            var d = JsonSerializer.Deserialize<NavigationData>(raw, Json);
+            if (d?.Entrances == null || d.AssemblyPoints == null || d.AssemblyPoints.Length == 0) return null;
+            if (d.Entrances.Any(e => e.Key.Length is 0 or > 64 || e.Value is not { Length: 2 } || !InGrid(e.Value[0], e.Value[1]))) return null;
+            if (d.AssemblyPoints.Any(p => p.Id is not { Length: > 0 and <= 64 } || p.Name is not { Length: > 0 and <= 40 } || !InGrid(p.X, p.Z))) return null;
+            if (d.AssemblyPoints.Select(p => p.Id).Distinct().Count() != d.AssemblyPoints.Length) return null;
+            return d;
+        } catch (JsonException) {
+            return null;
+        }
+    }
+
+    static bool InGrid(double x, double z) =>
+        double.IsFinite(x) && double.IsFinite(z) && x >= MinX && x <= MaxX && z >= MinZ && z <= MaxZ;
 }

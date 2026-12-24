@@ -232,6 +232,12 @@ class CampusApi {
     return data;
   }
 
+  static const _emptyOkPaths = {
+    ApiPaths.logout,
+    ApiPaths.register,
+    ApiPaths.password,
+  };
+
   Future<RowData> send(String path, RowData body) async {
     final normalized = path.trim().replaceAll('/', '');
     final isLogout = normalized == ApiPaths.logout;
@@ -253,7 +259,14 @@ class CampusApi {
           normalized == ApiPaths.register) {
         clearPendingServerLogout();
       }
-      if (r.bodyBytes.isEmpty) return <String, dynamic>{};
+      if (r.bodyBytes.isEmpty) {
+        // 只有这几个接口按约定返回空 200；其余写接口都返回 JSON（至少含 version），空体说明被代理截断或吞掉
+        if (_emptyOkPaths.contains(normalized)) return <String, dynamic>{};
+        throw ApiException(
+          '服务器返回了空响应，操作结果未知，请刷新后确认',
+          statusCode: r.statusCode,
+        );
+      }
       final decoded = _tryDecodeMap(r);
       if (decoded == null || _isHtmlResponse(r)) {
         throw ApiException(

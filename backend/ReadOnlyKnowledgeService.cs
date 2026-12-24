@@ -997,7 +997,6 @@ static class ReadOnlyKnowledgeService {
         }
 
         // 5. D6 & T-AI5: Building utilization breakdown + Course-estimated traffic forecast (clearly labeled!)
-        const double weeklyAvailableSlots = 25.0; // 5 days * 5 standard periods
         var buildingUtil = snap.Buildings
             .Where(b => teachingRooms.Any(r => r.Building == b.Id))
             .Select(b => {
@@ -1005,9 +1004,9 @@ static class ReadOnlyKnowledgeService {
                 var rIds = new HashSet<string>(bRooms.Select(r => r.Id));
                 int courseSlots = snap.Courses.Count(c => rIds.Contains(c.Room));
                 int approvedBookings = snap.Bookings.Count(bk => rIds.Contains(bk.Room) && bk.Status == "已通过");
-                double utilPct = bRooms.Count > 0
-                    ? Math.Min(100.0, Math.Round((courseSlots + approvedBookings * 0.25) / (bRooms.Count * weeklyAvailableSlots) * 100.0, 1))
-                    : 0.0;
+                // 与分析报表同一公式（TeachingUtilization）：只按教学教室的周课时计，预约不计入
+                double utilPct = TeachingUtilization.Pct(bRooms.Count, TeachingUtilization.WeeklyMinutes(
+                    snap.Courses.Where(c => rIds.Contains(c.Room)).Select(c => (c.Day, c.Start, c.End, c.WeekType))));
                 int todayCourses = snap.Courses.Count(c => rIds.Contains(c.Room) && CourseActiveOn(snap, c, today));
                 int estimatedPeakStudents = todayCourses * 42; // 42 students/class average estimate
                 return new {

@@ -390,11 +390,17 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   /// 建筑坐标/名称变了：清掉通道缓存，并让正在进行的推演按新数据重新算通道，而不是继续画旧线。
   void _refreshEvacRoutesIfBuildingsChanged() {
+    final navChanged = CampusNavigator.applyNavigationData(data?['navigation']);
+    if (!CampusNavigator.safeAssemblyPoints.any(
+      (p) => p['id'] == evacAssemblyId,
+    )) {
+      evacAssemblyId = '${CampusNavigator.safeAssemblyPoints.first['id']}';
+    }
     final sig = jsonEncode(rows('buildings'));
-    if (sig == _buildingsSignature) return;
+    final buildingsChanged = sig != _buildingsSignature;
     final first = _buildingsSignature.isEmpty;
     _buildingsSignature = sig;
-    if (first) return;
+    if (!navChanged && (!buildingsChanged || first)) return;
     CampusNavigator.clearCache();
     if (!evacActive) return;
     final target = _buildingById[evacIncidentId];
