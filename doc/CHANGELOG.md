@@ -12,6 +12,8 @@
 - 新增测试：后端导航数据解析、利用率公式；前端导航数据替换。
 - X-10 LLM 查库：新增只读「校园命令行」（`backend/CampusCli.cs`），大模型输出 `$ 命令` 行，后端按白名单解析（出现 `| ; & $ > <`、反引号等任何非白名单字符、未知命令或参数一律拒绝），只在按调用者权限裁剪的只读快照上执行，每条输出截断 1500 字；每轮最多 3 条、最多 3 轮、总时长 12 秒。OpenAI 兼容与 Gemini 两种接口共用同一协议。成功时 `mode = llm-cli`，执行的命令进入 `citations` 与审计；失败先退回原「规则结论 + 润色」，再退回规则引擎。新增 16 个测试（注入拒绝、权限裁剪、截断、多轮与降级，用假模型不联网）。工作台 AI 卡片显示「模式：大模型经只读命令查询」。
 - iOS 玻璃合并容器：新增 `GlassGroup`，组内的玻璃块与圆形按钮共用一个原生容器（iOS 26 `UIGlassContainerEffect`，低版本模糊材质），形状在绘制时上报位置；右上角「导航胶囊 + 通知铃」合并为一组。铃铛改为原生 glass `UIButton`（SF Symbol `bell` / `bell.badge`），只在按钮区域接收触摸，点击经 MethodChannel 回 Dart；角标与无障碍语义仍由 Flutter 提供；开启「降低透明度」时改为实色。撤回阶段 4 主按钮逐个 PlatformView 的着色玻璃，恢复实色主按钮。Web / Android 不受影响。
+- 按压反馈：玻璃按钮触摸按下时给一次系统轻触感（`HapticFeedback.selectionClick`，iOS / Android；鼠标与 Web 无）；禁用的按钮不再按压收缩。
+- Android（androidbranch）：新增 Android 12+ 系统启动页样式（`values-v31` / `values-night-v31`），浅色白底、深色黑底，中间为自适应图标前景配品牌绿圆底，与桌面图标一致。
 
 ## [Stage 13 / 任务单阶段 6：移动端适配与二级页返回] 2026-12-24
 - 二级页新增「从屏幕左缘向右滑」返回（`EdgeSwipeBack`，仅触摸、起点在左缘 24px 内、水平为主；用 Listener 旁观，不影响列表滚动与按钮点击）。Android 的系统返回 / 预测性返回早已由 `PopScope` + `enableOnBackInvokedCallback` 接入，本次未改。新增 4 个组件测试。
