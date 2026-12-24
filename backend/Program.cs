@@ -665,7 +665,8 @@ app.MapGet(ApiRoutes.RepairPhoto, (Guid id, HttpContext c) => {
 
 // C5: Cached real-time weather proxy with graceful offline fallback
 app.MapGet(ApiRoutes.Weather, async (CancellationToken ct) => {
-    var snapshot = await CampusWeatherService.GetWeatherAsync(ct);
+    var location = db.Read(s => s.WeatherLocation);
+    var snapshot = await CampusWeatherService.GetWeatherAsync(location, ct);
     return Results.Ok(snapshot);
 });
 
@@ -2554,6 +2555,9 @@ management.MapGet(ApiRoutes.AdminConfig, () => Results.Ok(db.Read(s => {
         pendingExpireHours = s.PendingBookingExpireHours,
         announcementMaxChars = s.AnnouncementMaxChars,
         aiRatePerMin = s.AiQueryRatePerMin,
+        weatherLat = s.WeatherLocation.Lat,
+        weatherLon = s.WeatherLocation.Lon,
+        weatherCity = s.WeatherLocation.City,
         llmEnabled = s.IsLlmEnabled(),
         llmEndpoint = s.LlmEndpoint,
         llmModel = s.LlmModel,
@@ -2585,6 +2589,15 @@ management.MapPost(ApiRoutes.AdminConfig, (OpsConfigInput f, HttpContext c) => d
     }
     if (f.LlmEnabled.HasValue) {
         s.SetMeta("ops.llmEnabled", f.LlmEnabled.Value ? "1" : "0");
+    }
+    if (f.WeatherLat.HasValue || f.WeatherLon.HasValue) {
+        Store.Check(f.WeatherLat is >= -90 and <= 90 && f.WeatherLon is >= -180 and <= 180, "天气坐标须同时填写纬度（-90 至 90）和经度（-180 至 180）");
+        s.SetMeta("ops.weatherLat", f.WeatherLat!.Value.ToString("0.####", CultureInfo.InvariantCulture));
+        s.SetMeta("ops.weatherLon", f.WeatherLon!.Value.ToString("0.####", CultureInfo.InvariantCulture));
+    }
+    if (f.WeatherCity != null) {
+        Store.Check(f.WeatherCity.Trim().Length <= 20, "城市名称不能超过 20 字");
+        s.SetMeta("ops.weatherCity", f.WeatherCity.Trim());
     }
     if (f.LlmEndpoint != null) {
         var ep = f.LlmEndpoint.Trim();
@@ -2705,6 +2718,7 @@ record BackupCreateInput(string? Label = null);
 record BackupRestoreInput(string Name);
 record SemesterArchiveInput(string? NextSemesterName = null, DateOnly? NextStartDate = null, int? NextTotalWeeks = null, int? NextExamStartWeek = null, bool? ClearCurrentSemesterData = false, bool? PromoteStudentGrades = false, bool Confirm = false);
 record ApiKeyCreateInput(string Name, string? Scope = "read:all");
+record WeatherLocation(double Lat, double Lon, string City);
 record OpsConfigInput(
     int? BookingAdvanceDays = null,
     int? MaxPendingBookings = null,
@@ -2715,7 +2729,10 @@ record OpsConfigInput(
     string? LlmEndpoint = null,
     string? LlmModel = null,
     string? LlmApiKey = null,
-    bool? ClearLlmKey = false);
+    bool? ClearLlmKey = false,
+    double? WeatherLat = null,
+    double? WeatherLon = null,
+    string? WeatherCity = null);
 record SsoCallbackInput(string? Provider = null, string? Ticket = null, string? State = null);
 
 record Account(string Name, string Role, string RealName, string Code, string ClassId, string Phone, string Salt, string Hash, int SessionVersion, int MustChangePassword, string Permissions = "") {
@@ -2998,6 +3015,7 @@ static class CampusWeatherService {
     };
     static DateTimeOffset cachedAt = DateTimeOffset.MinValue;
     static WeatherCore? cached;
+    static WeatherLocation? cachedFor;
 
     public static string CurrentDayPhase(DateTimeOffset now) {
         int h = now.ToOffset(CampusClock.ZoneOffset).Hour;
@@ -3018,7 +3036,8 @@ static class CampusWeatherService {
 
     sealed record WeatherCore(string Source, string Condition, string Label, double TempC, int WmoCode, string FetchedAt);
 
-    static object WithPhase(WeatherCore w, DateTimeOffset now) => new {
+    static object WithPhase(WeatherCore w, WeatherLocation loc, DateTimeOffset now) => new {
+        city = loc.City,
         source = w.Source,
         condition = w.Condition,
         label = w.Label,
@@ -3028,19 +3047,17 @@ static class CampusWeatherService {
         fetchedAt = w.FetchedAt
     };
 
-    public static async Task<object> GetWeatherAsync(CancellationToken ct = default) {
+    public static async Task<object> GetWeatherAsync(WeatherLocation loc, CancellationToken ct = default) {
         var now = CampusClock.Now;
-        if (cached != null && (now - cachedAt) < TimeSpan.FromMinutes(15)) {
-            return WithPhase(cached, now);
-        }
+        bool Fresh() => cached != null && cachedFor == loc && (now - cachedAt) < TimeSpan.FromMinutes(15);
+        if (Fresh()) return WithPhase(cached!, loc, now);
         await gate.WaitAsync(ct);
         try {
-            if (cached != null && (now - cachedAt) < TimeSpan.FromMinutes(15)) {
-                return WithPhase(cached, now);
-            }
-            var lat = Environment.GetEnvironmentVariable("CAMPUS_WEATHER_LAT") ?? NetworkConfig.DefaultWeatherLat;
-            var lon = Environment.GetEnvironmentVariable("CAMPUS_WEATHER_LON") ?? NetworkConfig.DefaultWeatherLon;
-            var url = $"{NetworkConfig.WeatherApiBase}?latitude={Uri.EscapeDataString(lat)}&longitude={Uri.EscapeDataString(lon)}&current=temperature_2m,weather_code,is_day&timezone=Asia%2FShanghai";
+            if (Fresh()) return WithPhase(cached!, loc, now);
+            cachedFor = loc;
+            var lat = loc.Lat.ToString("0.####", CultureInfo.InvariantCulture);
+            var lon = loc.Lon.ToString("0.####", CultureInfo.InvariantCulture);
+            var url = $"{NetworkConfig.WeatherApiBase}?latitude={lat}&longitude={lon}&current=temperature_2m,weather_code,is_day&timezone=Asia%2FShanghai";
             try {
                 using var resp = await http.GetAsync(url, ct);
                 if (resp.IsSuccessStatusCode) {
@@ -3052,14 +3069,14 @@ static class CampusWeatherService {
                         var (cond, label) = MapWmoCode(wmo);
                         cached = new WeatherCore("open-meteo", cond, label, Math.Round(temp, 1), wmo, now.ToString("O", CultureInfo.InvariantCulture));
                         cachedAt = now;
-                        return WithPhase(cached, now);
+                        return WithPhase(cached, loc, now);
                     }
                 }
             } catch { }
 
             cached = new WeatherCore("offline", "clear", "晴朗（离线默认）", 22.0, 0, now.ToString("O", CultureInfo.InvariantCulture));
             cachedAt = now.AddMinutes(-12); // Retry online sooner (in 3 min) when offline
-            return WithPhase(cached, now);
+            return WithPhase(cached, loc, now);
         } finally {
             gate.Release();
         }
@@ -3270,6 +3287,27 @@ class State {
         int.TryParse(GetMeta("ops.announcementMaxChars"), out var v) ? Math.Clamp(v, 200, 10000) : 2000;
     public int AiQueryRatePerMin =>
         int.TryParse(GetMeta("ops.aiRatePerMin"), out var v) ? Math.Clamp(v, 5, 120) : 20;
+
+    public WeatherLocation WeatherLocation {
+        get {
+            static double? Parse(string? v) =>
+                double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && double.IsFinite(d) ? d : null;
+            var lat = Parse(GetMeta("ops.weatherLat")) ?? Parse(Environment.GetEnvironmentVariable("CAMPUS_WEATHER_LAT"));
+            var lon = Parse(GetMeta("ops.weatherLon")) ?? Parse(Environment.GetEnvironmentVariable("CAMPUS_WEATHER_LON"));
+            if (lat is not (>= -90 and <= 90) || lon is not (>= -180 and <= 180)) {
+                lat = NetworkConfig.DefaultWeatherLat;
+                lon = NetworkConfig.DefaultWeatherLon;
+            }
+            var city = GetMeta("ops.weatherCity");
+            if (string.IsNullOrWhiteSpace(city)) {
+                city = Environment.GetEnvironmentVariable("CAMPUS_WEATHER_CITY");
+            }
+            if (string.IsNullOrWhiteSpace(city)) {
+                city = lat == NetworkConfig.DefaultWeatherLat && lon == NetworkConfig.DefaultWeatherLon ? NetworkConfig.DefaultWeatherCity : "";
+            }
+            return new WeatherLocation(lat.Value, lon.Value, city!.Trim());
+        }
+    }
 
     public bool IsLlmEnabled() {
         var flag = GetMeta("ops.llmEnabled");

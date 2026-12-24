@@ -5493,6 +5493,9 @@ extension WorkbenchAndTimetable on _Campus {
     final llmEpCtrl = TextEditingController();
     final llmModelCtrl = TextEditingController();
     final llmKeyCtrl = TextEditingController();
+    final weatherCityCtrl = TextEditingController();
+    final weatherLatCtrl = TextEditingController();
+    final weatherLonCtrl = TextEditingController();
     bool llmEnabled = false;
     String keySource = '';
     bool loading = true;
@@ -5514,6 +5517,9 @@ extension WorkbenchAndTimetable on _Campus {
                 aiRateCtrl.text = '${safeInt(res['aiRatePerMin'], 20)}';
                 llmEpCtrl.text = safeStr(res['llmEndpoint']);
                 llmModelCtrl.text = safeStr(res['llmModel']);
+                weatherCityCtrl.text = safeStr(res['weatherCity']);
+                weatherLatCtrl.text = safeStr(res['weatherLat']);
+                weatherLonCtrl.text = safeStr(res['weatherLon']);
                 setModalState(() {
                   llmEnabled = res['llmEnabled'] == true;
                   keySource = safeStr(res['llmKeySource']);
@@ -5583,6 +5589,33 @@ extension WorkbenchAndTimetable on _Campus {
                           keyboardType: TextInputType.number,
                           decoration: const InputDecoration(labelText: '智能问答每分钟限流次数'),
                         ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: weatherCityCtrl,
+                                decoration: const InputDecoration(labelText: '天气城市'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: weatherLatCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                                decoration: const InputDecoration(labelText: '纬度'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: weatherLonCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                                decoration: const InputDecoration(labelText: '经度'),
+                              ),
+                            ),
+                          ],
+                        ),
                         const SizedBox(height: 12),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
@@ -5642,8 +5675,15 @@ extension WorkbenchAndTimetable on _Campus {
                   onPressed: busy || loading
                       ? null
                       : () async {
+                          final lat = double.tryParse(weatherLatCtrl.text.trim());
+                          final lon = double.tryParse(weatherLonCtrl.text.trim());
                           setModalState(() => busy = true);
                           final ok = await submit(ApiPaths.adminConfig, {
+                            if (lat != null && lon != null) ...{
+                              'weatherLat': lat,
+                              'weatherLon': lon,
+                            },
+                            'weatherCity': weatherCityCtrl.text.trim(),
                             'bookingAdvanceDays': int.tryParse(advCtrl.text.trim()),
                             'maxPendingBookings': int.tryParse(quotaCtrl.text.trim()),
                             'pendingExpireHours': int.tryParse(expCtrl.text.trim()),
@@ -5659,7 +5699,8 @@ extension WorkbenchAndTimetable on _Campus {
                           setModalState(() => busy = false);
                           if (ok) {
                             Navigator.of(c).pop();
-                            message('运营规则与 AI 配置已生效');
+                            message('运营规则已保存');
+                            _loadWeather();
                           }
                         },
                 ),
@@ -5677,6 +5718,9 @@ extension WorkbenchAndTimetable on _Campus {
       llmEpCtrl.dispose();
       llmModelCtrl.dispose();
       llmKeyCtrl.dispose();
+      weatherCityCtrl.dispose();
+      weatherLatCtrl.dispose();
+      weatherLonCtrl.dispose();
     }
   }
 }

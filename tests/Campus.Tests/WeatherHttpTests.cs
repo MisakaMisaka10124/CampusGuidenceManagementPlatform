@@ -41,3 +41,31 @@ public class WeatherHttpTests {
         Assert.False(resp.IsSuccessStatusCode);
     }
 }
+
+public class WeatherLocationTests {
+    [Fact]
+    public void DefaultsToHarbinWhenNothingConfigured() {
+        if (Environment.GetEnvironmentVariable("CAMPUS_WEATHER_LAT") != null) return;
+        var loc = new State().WeatherLocation;
+        Assert.Equal(NetworkConfig.DefaultWeatherLat, loc.Lat);
+        Assert.Equal(NetworkConfig.DefaultWeatherLon, loc.Lon);
+        Assert.Equal("哈尔滨", loc.City);
+    }
+
+    [Fact]
+    public void AdminConfiguredLocationWins() {
+        var s = new State();
+        s.SetMeta("ops.weatherLat", "31.23");
+        s.SetMeta("ops.weatherLon", "121.47");
+        s.SetMeta("ops.weatherCity", "上海");
+        Assert.Equal(new WeatherLocation(31.23, 121.47, "上海"), s.WeatherLocation);
+    }
+
+    [Fact]
+    public void OutOfRangeCoordinatesFallBackToDefault() {
+        var s = new State();
+        s.SetMeta("ops.weatherLat", "200");
+        s.SetMeta("ops.weatherLon", "121.47");
+        Assert.Equal(NetworkConfig.DefaultWeatherLat, s.WeatherLocation.Lat);
+    }
+}

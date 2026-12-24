@@ -2020,9 +2020,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         builder: (c, setModalState) {
           final temp = weatherInfo?['tempC'];
           final apiLabel = safeStr(weatherInfo?['label'], '晴朗');
+          final city = safeStr(weatherInfo?['city']);
           return GlassDialog(
             maxWidth: 460,
-            title: '昼夜光影与实时气象',
+            title: '天气',
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2043,7 +2044,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             label(
-                              '$apiLabel${temp != null ? ' · $temp°C' : ''}',
+                              '${city.isNotEmpty ? '$city · ' : ''}$apiLabel${temp != null ? ' · $temp°C' : ''}',
                               size: 14.5,
                               weight: FontWeight.w700,
                               tabularFigures: true,

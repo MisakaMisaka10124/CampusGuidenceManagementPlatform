@@ -34,10 +34,11 @@ static class NetworkConfig {
         "https://www.baidu.com"
     ];
 
-    /// Open-Meteo 天气接口与默认校园坐标（可被 CAMPUS_WEATHER_LAT / CAMPUS_WEATHER_LON 覆盖）。
+    /// Open-Meteo 天气接口与默认校园坐标（哈尔滨）。优先级：管理员在运营规则里配置的坐标 > CAMPUS_WEATHER_LAT / CAMPUS_WEATHER_LON > 默认值。
     public const string WeatherApiBase = "https://api.open-meteo.com/v1/forecast";
-    public const string DefaultWeatherLat = "39.9042";
-    public const string DefaultWeatherLon = "116.4074";
+    public const double DefaultWeatherLat = 45.757;
+    public const double DefaultWeatherLon = 126.642;
+    public const string DefaultWeatherCity = "哈尔滨";
 
     /// 后端同源托管的 Flutter Web 构建产物（相对 ContentRoot）。
     public const string FrontendBuildRelativePath = "../frontend/build/web";
