@@ -49,6 +49,7 @@ extension Resources on _Campus {
             : f.initial,
     };
     final key = GlobalKey<FormState>();
+    final revealed = <String>{};
     return showGlassModal<Map<String, String>>(
       barrierDismissible: dismissible,
       builder: (c) => PopScope(
@@ -69,17 +70,33 @@ extension Resources on _Campus {
                         ? TextFormField(
                             initialValue: f.initial,
                             enabled: !f.readOnly,
-                            obscureText: f.hidden,
+                            obscureText: f.hidden && !revealed.contains(f.key),
                             maxLength: f.maxLength,
                             maxLines: f.hidden ? 1 : f.maxLines,
                             keyboardType: f.numeric
                                 ? TextInputType.number
                                 : TextInputType.text,
                             decoration: InputDecoration(
-                              labelText: f.readOnly
-                                  ? f.label
-                                  : f.label,
+                              labelText: f.label,
                               counterText: f.maxLength > 300 ? null : '',
+                              suffixIcon: f.hidden
+                                  ? IconButton(
+                                      tooltip: revealed.contains(f.key)
+                                          ? '隐藏密码'
+                                          : '显示密码',
+                                      icon: Icon(
+                                        revealed.contains(f.key)
+                                            ? Icons.visibility_off_outlined
+                                            : Icons.visibility_outlined,
+                                        size: 20,
+                                      ),
+                                      onPressed: () => setModalState(() {
+                                        if (!revealed.remove(f.key)) {
+                                          revealed.add(f.key);
+                                        }
+                                      }),
+                                    )
+                                  : null,
                             ),
                             onChanged: (v) => values[f.key] =
                                 f.preserveWhitespace ? v : v.trim(),
@@ -1179,9 +1196,18 @@ extension Resources on _Campus {
       text: safeStr(existing?['expiresAt']),
     );
     int pinned = safeInt(existing?['pinned']);
-    String scope = safeStr(existing?['targetScope'], 'all');
+    final teacherOnly = currentRole == 'teacher';
+    String scope = teacherOnly ? 'class' : safeStr(existing?['targetScope'], 'all');
+    final me = safeStr(data?['user']).toLowerCase();
+    final myClassIds = {
+      for (final c in rows('courses'))
+        if (safeStr(c['teacherId']).toLowerCase() == me)
+          safeStr(c['classId']).toLowerCase(),
+    };
     final classMap = {
-      for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
+      for (final cl in classes)
+        if (!teacherOnly || myClassIds.contains(safeStr(cl['id']).toLowerCase()))
+          safeStr(cl['id']): safeStr(cl['name']),
     };
     String selectedClassId =
         scope == 'class' && classMap.containsKey(safeStr(existing?['targetValue']))
@@ -1226,6 +1252,7 @@ extension Resources on _Campus {
                   onChanged: (v) =>
                       setModalState(() => pinned = int.tryParse(v) ?? 0),
                 ),
+                if (!teacherOnly) ...[
                 const SizedBox(height: 10),
                 GlassSelectField(
                   title: '投放范围',
@@ -1239,6 +1266,7 @@ extension Resources on _Campus {
                   showLabelCaption: true,
                   onChanged: (v) => setModalState(() => scope = v),
                 ),
+                ],
                 if (scope == 'grade') ...[
                   const SizedBox(height: 10),
                   TextField(
@@ -1311,6 +1339,10 @@ extension Resources on _Campus {
                         final tv = scope == 'grade'
                             ? gradeCtrl.text.trim()
                             : (scope == 'class' ? selectedClassId : '');
+                        if (scope == 'class' && tv.isEmpty) {
+                          setModalState(() => errMsg = '暂无可投放的授课班级');
+                          return;
+                        }
                         if (scope == 'grade' && tv.length < 2) {
                           setModalState(() => errMsg = '请填写目标年级（如 2023）');
                           return;
@@ -3488,6 +3520,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
 
   String name = '';
   String password = '';
+  bool showPassword = false;
   String realName = '';
   String code = '';
   String phone = '';
@@ -3664,13 +3697,6 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                   ),
                 ),
               ),
-              if (isRegister) ...[
-                const SizedBox(height: 10),
-                Text(
-                  '注：自助注册仅面向在校学生；教师账号由系统管理员统一创建开通。',
-                  style: TextStyle(fontSize: HigTokens.footnote, color: p.muted),
-                ),
-              ],
               const SizedBox(height: 12),
               TextFormField(
                 enabled: !submitting,
@@ -3687,10 +3713,21 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
               const SizedBox(height: 12),
               TextFormField(
                 enabled: !submitting,
-                obscureText: true,
-                decoration: const InputDecoration(
+                obscureText: !showPassword,
+                decoration: InputDecoration(
                   labelText: '密码',
-                  prefixIcon: Icon(Icons.lock_outline_rounded),
+                  prefixIcon: const Icon(Icons.lock_outline_rounded),
+                  suffixIcon: IconButton(
+                    tooltip: showPassword ? '隐藏密码' : '显示密码',
+                    icon: Icon(
+                      showPassword
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 20,
+                    ),
+                    onPressed: () =>
+                        setState(() => showPassword = !showPassword),
+                  ),
                 ),
                 onChanged: (v) => password = v,
                 validator: (v) {
