@@ -294,19 +294,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       _userPinnedWeek = false,
       _ntpSlotSynced = false,
       _deepLinkApplied = false,
-      flowEnabled = false,
       evacActive = false;
   String dayPhaseOverride = 'auto',
       weatherOverride = 'auto',
-      flowDirection = 'out',
       evacIncidentId = '',
       evacIncidentType = '火情演练',
       evacAssemblyId = 'track';
   double evacBlockRadius = 60.0;
   int evacFocusCount = 0;
   RowData? weatherInfo;
-  List<List<List<double>>>? _cachedFlowPaths;
-  String _cachedFlowKey = '';
   List<List<List<double>>> evacRoutes = const [];
   List<_BookingTemplate> bookingTemplates = const [];
   final ValueNotifier<int> dataRevision = ValueNotifier<int>(0);
@@ -420,15 +416,30 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         routeB = safeStr(other['id']);
       }
     }
+    final owner = safeStr(fresh['user']).toLowerCase();
+    if (owner != _templatesOwner) {
+      _templatesOwner = owner;
+      _loadPersistedBookingTemplates();
+    }
     _syncBookingTemplatesWithRooms();
     dataRevision.value++;
   }
 
-  void _loadPersistedBookingTemplates() {
-    final raw = loadSavedBookingTemplates().trim();
-    if (raw.isEmpty) return;
+  // Templates are stored per account in one JSON object so accounts sharing a device never see each other's.
+  String _templatesOwner = '';
+
+  Map<String, dynamic> _templatesByOwner() {
     try {
-      final decoded = jsonDecode(raw);
+      final decoded = jsonDecode(loadSavedBookingTemplates().trim());
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    } catch (_) {}
+    return <String, dynamic>{};
+  }
+
+  void _loadPersistedBookingTemplates() {
+    bookingTemplates = const [];
+    try {
+      final decoded = _templatesByOwner()[_templatesOwner];
       if (decoded is List) {
         final loaded = <_BookingTemplate>[];
         for (final item in decoded) {
@@ -485,17 +496,18 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   void persistBookingTemplates(List<_BookingTemplate> next) {
     bookingTemplates = next.take(6).toList();
-    final encoded = jsonEncode([
-      for (final t in bookingTemplates)
-        {
-          'title': t.title,
-          'roomId': t.roomId,
-          'start': t.start,
-          'end': t.end,
-          'purpose': t.purpose,
-        },
-    ]);
-    saveBookingTemplates(encoded);
+    final all = _templatesByOwner()
+      ..[_templatesOwner] = [
+        for (final t in bookingTemplates)
+          {
+            'title': t.title,
+            'roomId': t.roomId,
+            'start': t.start,
+            'end': t.end,
+            'purpose': t.purpose,
+          },
+      ];
+    saveBookingTemplates(jsonEncode(all));
   }
 
   void resetRoomFilters({
@@ -543,7 +555,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   String get semesterName {
     final n = safeStr(_semesterMap['name']).trim();
-    return n.isNotEmpty ? n : '当前学期（未同步）';
+    return n.isNotEmpty ? n : '当前学期';
   }
 
   // 学期起点以后端为准；未同步时以本周为第 1 周，避免写死某个年份
@@ -579,6 +591,23 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       }
     }
     return null;
+  }
+
+  /// Same rule as the backend's ExamOn: the semester exam-week range plus any calendar exam event.
+  bool isExamWeek(int week) {
+    if (week >= examStartWeek && week <= totalSemesterWeeks) return true;
+    final monday = semesterStartMonday.add(Duration(days: (week - 1) * 7));
+    final from = day(monday);
+    final to = day(monday.add(const Duration(days: 6)));
+    for (final ev in rows('calendarEvents')) {
+      if (safeStr(ev['kind']) != 'exam') continue;
+      final s = safeStr(ev['startDate']);
+      final e = safeStr(ev['endDate']);
+      if (s.isNotEmpty && e.isNotEmpty && s.compareTo(to) <= 0 && e.compareTo(from) >= 0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   bool courseMatchesWeek(RowData c, int week) {
@@ -810,36 +839,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     if (weatherOverride != 'auto') return weatherOverride;
     final fromApi = safeStr(weatherInfo?['condition']);
     return fromApi.isNotEmpty ? fromApi : 'clear';
-  }
-
-  String _dayPhaseLabel(String phase) => switch (phase) {
-    'dawn' => '晨曦',
-    'noon' => '正午',
-    'dusk' => '黄昏',
-    'night' => '夜间',
-    _ => '自动',
-  };
-
-  String _weatherLabel(String w) => switch (w) {
-    'clear' => '晴朗',
-    'rain' => '降雨',
-    'snow' => '降雪',
-    'fog' => '轻雾',
-    _ => '自动',
-  };
-
-  List<List<List<double>>> _ensureFlowPaths() {
-    if (buildings.isEmpty) return const [];
-    final key = buildings
-        .map((b) => '${b['id']}:${b['kind']}:${b['x']}:${b['z']}')
-        .join('|');
-    if (_cachedFlowPaths != null && _cachedFlowKey == key) {
-      return _cachedFlowPaths!;
-    }
-    final paths = CampusNavigator.buildCampusFlowPaths(buildings);
-    _cachedFlowPaths = paths;
-    _cachedFlowKey = key;
-    return paths;
   }
 
   Map<String, dynamic>? _buildEvacScenePayload() {
@@ -1216,7 +1215,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             category: '建筑',
             icon: Icons.apartment_rounded,
             title: name,
-            subtitle: '$kind · ${safeInt(b['floors'])} 层 · 点击在三维场景聚焦定位',
+            subtitle: '$kind · ${safeInt(b['floors'])} 层',
             badge: st.isNotEmpty ? st : null,
             badgeColor: st.isNotEmpty ? statusColor(st) : null,
             onSelect: () {
@@ -1296,8 +1295,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           _GlobalSearchHit(
             category: '教师',
             icon: Icons.person_rounded,
-            title: '$tName（$tCode）',
-            subtitle: '账号 $tid · 第$curW周 $weekActiveCnt 节（本学期共 ${teacherCourses.length} 门）',
+            title: '$tName · $tCode',
+            subtitle: '账号 $tid · 第$curW周 $weekActiveCnt 节 · 本学期共 ${teacherCourses.length} 门',
             onSelect: () {
               collapseGlobalSearch();
               if (admin) {
@@ -1543,7 +1542,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     if (rawExp.isEmpty) return true;
     final parsed = DateTime.tryParse(rawExp);
     if (parsed == null) return true;
-    final expCampus = parsed.toUtc().add(const Duration(hours: 8));
+    // 不带时区的值按校园时间（UTC+8）理解，不受设备时区影响
+    final hasZone = RegExp(r'(Z|[+-]\d{2}:?\d{2})$', caseSensitive: false)
+        .hasMatch(rawExp);
+    final expCampus = hasZone
+        ? parsed.toUtc().add(const Duration(hours: 8))
+        : parsed;
     final expWall = DateTime(
       expCampus.year,
       expCampus.month,
@@ -1793,9 +1797,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       'route': navigating ? currentRoutePoints() : const [],
       'dayPhase': effectiveDayPhase,
       'weather': effectiveWeather,
-      'flowEnabled': flowEnabled,
-      'flowDirection': flowDirection,
-      'flowPaths': flowEnabled ? _ensureFlowPaths() : const [],
       'evac': _buildEvacScenePayload(),
       'evacFocus': evacFocusCount,
     },
@@ -1814,7 +1815,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         builder: (c, setModalState) {
           final temp = weatherInfo?['tempC'];
           final apiLabel = safeStr(weatherInfo?['label'], '晴朗');
-          final apiSrc = safeStr(weatherInfo?['source']);
           return GlassDialog(
             maxWidth: 460,
             title: '昼夜光影与实时气象',
@@ -1842,13 +1842,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                               size: 14.5,
                               weight: FontWeight.w700,
                               tabularFigures: true,
-                            ),
-                            label(
-                              apiSrc == 'open-meteo'
-                                  ? '实时气象同步 · 自动时段：${_dayPhaseLabel(effectiveDayPhase)}'
-                                  : '离线默认气象 · 自动时段：${_dayPhaseLabel(effectiveDayPhase)}',
-                              size: 12.5,
-                              color: pal.muted,
                             ),
                           ],
                         ),
@@ -1915,12 +1908,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                       ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                label(
-                  '仅调整环境光影、夜间建筑窗格暖光及气象粒子，不改变建筑材质本色。',
-                  size: 12.5,
-                  color: pal.muted,
-                ),
               ],
             ),
             actions: [
@@ -1936,13 +1923,18 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     );
   }
 
-  Widget sceneHudBar(bool narrow) {
-    final tempStr = weatherInfo?['tempC'] != null
-        ? '${weatherInfo!['tempC']}°C'
-        : _weatherLabel(effectiveWeather);
-    final phaseShort = dayPhaseOverride == 'auto'
-        ? _dayPhaseLabel(effectiveDayPhase)
-        : _dayPhaseLabel(dayPhaseOverride);
+  bool get showSceneHud => hasPermission('evac:run');
+
+  IconData get weatherIcon => switch (effectiveWeather) {
+    'rain' => Icons.water_drop_outlined,
+    'snow' => Icons.ac_unit_rounded,
+    'fog' => Icons.blur_on_rounded,
+    _ => (effectiveDayPhase == 'night'
+        ? Icons.nights_stay_outlined
+        : Icons.wb_sunny_outlined),
+  };
+
+  Widget sceneHudBar() {
     return Glass(
       radius: 24,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -1951,53 +1943,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         children: [
           GlassButton(
             compact: true,
-            primary: flowEnabled,
-            icon: Icons.grain_rounded,
-            text: flowEnabled
-                ? (flowDirection == 'out' ? '下课人流' : '上课人流')
-                : '人流',
-            onPressed: () => setState(() {
-              if (!flowEnabled) {
-                flowEnabled = true;
-                _ensureFlowPaths();
-              } else if (flowDirection == 'out') {
-                flowDirection = 'in';
-              } else {
-                flowEnabled = false;
-                flowDirection = 'out';
-              }
-            }),
-          ),
-          const SizedBox(width: 6),
-          GlassButton(
-            compact: true,
-            icon: switch (effectiveWeather) {
-              'rain' => Icons.water_drop_outlined,
-              'snow' => Icons.ac_unit_rounded,
-              'fog' => Icons.blur_on_rounded,
-              _ => (effectiveDayPhase == 'night'
-                  ? Icons.nights_stay_outlined
-                  : Icons.wb_sunny_outlined),
-            },
-            text: narrow ? phaseShort : '$phaseShort · $tempStr',
-            onPressed: openAtmosphereModal,
-          ),
-          if (admin || teacher || hasPermission('evac:run')) ...[
-            const SizedBox(width: 6),
-            GlassButton(
-              compact: true,
-              primary: evacActive,
-              icon: Icons.emergency_share_rounded,
-              text: evacActive ? '疏散中' : '疏散',
-              onPressed: openEvacuationDrillModal,
-            ),
-          ],
-          const SizedBox(width: 6),
-          GlassButton(
-            compact: true,
-            icon: Icons.auto_awesome_outlined,
-            text: narrow ? '问答' : '智能问答',
-            onPressed: openAiAssistantModal,
+            primary: evacActive,
+            icon: Icons.emergency_share_rounded,
+            text: evacActive ? '疏散中' : '疏散',
+            onPressed: openEvacuationDrillModal,
           ),
         ],
       ),
@@ -2176,28 +2125,25 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
           ),
 
-        // 5. TOP-RIGHT NOTIFICATION BELL (Always top-right in both Landscape & Portrait; opens GlassModal dialog!)
-        Positioned(
-          key: const ValueKey('overlay-top-right-notifications'),
-          top: topSafe + 12,
-          right: 16,
-          child: PointerInterceptor(
-            child: wrapUiPauseRegion(
-              GlassCircleButton(
-                icon: unreadNotifications > 0
-                    ? Icons.notifications_active_rounded
-                    : Icons.notifications_none_rounded,
-                tooltip: signed
-                    ? (unreadNotifications > 0
-                          ? '通知中心（$unreadNotifications 条未读）'
-                          : '通知中心')
-                    : '校园通知与公告动态',
-                badgeCount: unreadNotifications,
-                onTap: openNotificationsModal,
+        // 5. TOP-RIGHT NOTIFICATION BELL (home scene only, both Landscape & Portrait)
+        if (page == 0)
+          Positioned(
+            key: const ValueKey('overlay-top-right-notifications'),
+            top: topSafe + 12,
+            right: 16,
+            child: PointerInterceptor(
+              child: wrapUiPauseRegion(
+                GlassCircleButton(
+                  icon: unreadNotifications > 0
+                      ? Icons.notifications_active_rounded
+                      : Icons.notifications_none_rounded,
+                  tooltip: signed ? '通知中心' : '校园通知与公告动态',
+                  badgeCount: unreadNotifications,
+                  onTap: openNotificationsModal,
+                ),
               ),
             ),
           ),
-        ),
 
         // 6. PORTRAIT TOP-LEFT MORPHING GLOBAL SEARCH (Circular Frosted Button -> Expands horizontally into Frosted Search Bar!)
         if (narrow)
@@ -2227,19 +2173,19 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
           ),
 
-        // 7b. Bottom-right Liquid Glass 3D Scene HUD (C4 Campus Flow / C5 Daylight & Weather / C6 Evacuation Drill)
-        if (page == 0 && !settingsOpen && !(narrow && searchExpanded) && !(narrow && navOpen))
+        // 7b. Bottom-right Liquid Glass 3D Scene HUD (C6 Evacuation Drill)
+        if (page == 0 && showSceneHud && !settingsOpen && !(narrow && searchExpanded) && !(narrow && navOpen))
           Positioned(
             key: const ValueKey('overlay-scene-hud'),
             right: 14,
             bottom: narrow ? (portraitPopupBottom - 6) : (16 + bottomSafe),
             child: PointerInterceptor(
-              child: wrapUiPauseRegion(sceneHudBar(narrow)),
+              child: wrapUiPauseRegion(sceneHudBar()),
             ),
           ),
 
         // 8. Navigation Dock:
-        //    - Portrait: 4 Core Entries Capsule ("课表", "导航", "预约", "更多")
+        //    - Portrait: 4 Core Entries Capsule ("课表", "导航", "问答", "更多")
         //    - Landscape: Left Frosted Sidebar with Global Search pinned at the very top of the expanded list
         if (narrow)
           Align(
@@ -2383,7 +2329,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               decoration: InputDecoration(
                 isDense: true,
                 filled: false,
-                hintText: '全局搜索 (⌘K)',
+                hintText: '全局搜索',
                 hintStyle: TextStyle(
                   fontSize: 13.5,
                   color: pal.muted,
@@ -2425,7 +2371,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ? GlassEmptyState(
                 icon: Icons.manage_search_rounded,
                 title: '未找到「${globalSearchQuery.trim()}」相关结果',
-                subtitle: '支持搜索建筑名称、教室编号（如 101）、课程名、任课教师或校园公告关键词',
                 actionText: '清空搜索词',
                 actionIcon: Icons.refresh_rounded,
                 onAction: () {
@@ -2443,7 +2388,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                       children: [
                         Expanded(
                           child: label(
-                            '全局检索结果（${hits.length}）· 回车直达首项',
+                            '全局检索结果',
                             size: HigTokens.footnote,
                             color: pal.muted,
                             weight: FontWeight.w600,
@@ -2604,7 +2549,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                       icon: Icon(Icons.menu_rounded, color: pal.ink),
                     ),
                     IconButton(
-                      tooltip: '全局搜索 (⌘K)',
+                      tooltip: '全局搜索',
                       onPressed: () => activateGlobalSearch(narrow: false),
                       icon: Icon(Icons.search_rounded, size: 21, color: pal.ink),
                     ),
@@ -2675,6 +2620,19 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                       ? pal.accent
                                       : pal.muted,
                                 ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: '天气',
+                              onPressed: openAtmosphereModal,
+                              icon: Icon(weatherIcon, color: pal.muted),
+                            ),
+                            IconButton(
+                              tooltip: '智能问答',
+                              onPressed: openAiAssistantModal,
+                              icon: Icon(
+                                Icons.auto_awesome_outlined,
+                                color: pal.muted,
                               ),
                             ),
                           ],
@@ -2799,6 +2757,18 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 },
                 onTap: () => toggleNavPopover(),
               ),
+            ),
+            _sidebarEntry(
+              icon: weatherIcon,
+              title: '天气',
+              active: false,
+              onTap: openAtmosphereModal,
+            ),
+            _sidebarEntry(
+              icon: Icons.auto_awesome_outlined,
+              title: '智能问答',
+              active: false,
+              onTap: openAiAssistantModal,
             ),
           ],
         ),
@@ -2995,18 +2965,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               ),
               IconButton(
                 visualDensity: VisualDensity.compact,
-                tooltip: widget.darkMode ? '亮色主题' : '暗色主题',
-                onPressed: widget.onToggleTheme,
-                icon: Icon(
-                  widget.darkMode
-                      ? Icons.light_mode_rounded
-                      : Icons.dark_mode_outlined,
-                  size: 18,
-                  color: pal.muted,
-                ),
-              ),
-              IconButton(
-                visualDensity: VisualDensity.compact,
                 onPressed: closeProfilePopover,
                 icon: Icon(Icons.close_rounded, size: 18, color: pal.muted),
               ),
@@ -3106,7 +3064,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   /// Portrait Bottom Frosted Capsule with exactly 4 Core Entries: 课表, 导航, 预约, 更多!
   Widget portraitFourTabDock() {
     final inSecondaryPage =
-        page == 1 || page == 3 || page == 5 || page == 6 || page == 7;
+        page == 1 || (page >= 3 && page <= 7);
     return SizedBox(
       height: 66,
       child: Padding(
@@ -3132,11 +3090,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
             Expanded(
               child: _bottomNavItem(
-                icon: Icons.event_available_rounded,
-                title: '预约',
-                active: page == 4,
-                onTapDown: (d) => revealCenter = d.globalPosition,
-                onTap: () => go(4),
+                icon: Icons.auto_awesome_outlined,
+                title: '问答',
+                active: false,
+                onTap: openAiAssistantModal,
               ),
             ),
             Expanded(
@@ -3198,19 +3155,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   /// Portrait "More" Frosted Liquid Glass Secondary Menu integrating merged features & settings.
   Widget portraitMoreMenuSheet(double maxHeight) {
-    final annList = rows('announcements');
-    final annCount = annList.length;
-    final freeRoomCount = rooms
-        .where((r) => status(r, date, start, end) == '空闲')
-        .length;
-    final repairCount = rows('repairs')
-        .where((r) => safeStr(r['status']) != '已完成')
-        .length;
-
     Widget featureTile({
       required IconData icon,
       required String title,
-      required String sub,
       required VoidCallback onTap,
       GestureTapDownCallback? onTapDown,
       bool active = false,
@@ -3241,24 +3188,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    label(
-                      title,
-                      size: HigTokens.subhead,
-                      weight: FontWeight.w700,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    label(
-                      sub,
-                      size: 12,
-                      color: pal.muted,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
+                child: label(
+                  title,
+                  size: HigTokens.subhead,
+                  weight: FontWeight.w700,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
             ],
@@ -3297,7 +3232,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 featureTile(
                   icon: Icons.space_dashboard_rounded,
                   title: '管理员全权工作台',
-                  sub: '全校态势、批量导师生/课表分发与校历周次配置',
                   active: page == 7,
                   onTapDown: (d) => revealCenter = d.globalPosition,
                   onTap: () => go(7, fromPortraitSettings: true),
@@ -3305,14 +3239,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 const SizedBox(height: 9),
               ],
 
-              // 1. 2x2 Merged Campus Service Tiles (建筑目录 / 教室资源 / 设施报修 / 校园公告)
+              // 1. Merged Campus Service Tiles (建筑目录 / 教室资源 / 设施报修 / 校园公告 / 预约 / 天气)
               Row(
                 children: [
                   Expanded(
                     child: featureTile(
                       icon: Icons.apartment_rounded,
                       title: '建筑目录',
-                      sub: '${buildings.length} 栋三维建筑',
                       onTapDown: (d) => revealCenter = d.globalPosition,
                       onTap: () => go(1, fromPortraitSettings: true),
                     ),
@@ -3322,7 +3255,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     child: featureTile(
                       icon: Icons.meeting_room_rounded,
                       title: pageTitle(2),
-                      sub: '当前空闲 $freeRoomCount 间',
                       onTapDown: (d) => revealCenter = d.globalPosition,
                       onTap: () => go(3, fromPortraitSettings: true),
                     ),
@@ -3336,9 +3268,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     child: featureTile(
                       icon: Icons.handyman_rounded,
                       title: pageTitle(4),
-                      sub: signed
-                          ? (repairCount > 0 ? '$repairCount 单处理中' : '报修与维护')
-                          : '登录后可报修',
                       onTapDown: (d) => revealCenter = d.globalPosition,
                       onTap: () async {
                         if (!signed) {
@@ -3357,9 +3286,32 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     child: featureTile(
                       icon: Icons.campaign_rounded,
                       title: pageTitle(5),
-                      sub: annCount > 0 ? '共 $annCount 条公告' : '暂无公告',
                       onTapDown: (d) => revealCenter = d.globalPosition,
                       onTap: () => go(6, fromPortraitSettings: true),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 9),
+              Row(
+                children: [
+                  Expanded(
+                    child: featureTile(
+                      icon: Icons.event_available_rounded,
+                      title: pageTitle(3),
+                      onTapDown: (d) => revealCenter = d.globalPosition,
+                      onTap: () => go(4, fromPortraitSettings: true),
+                    ),
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: featureTile(
+                      icon: weatherIcon,
+                      title: '天气',
+                      onTap: () {
+                        closeSettingsPopover();
+                        openAtmosphereModal();
+                      },
                     ),
                   ),
                 ],
@@ -3402,11 +3354,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                     '登录 / 学生注册',
                                     size: HigTokens.body,
                                     weight: FontWeight.w700,
-                                  ),
-                                  label(
-                                    '同步个人课表、预约审核与通知提醒',
-                                    size: HigTokens.footnote,
-                                    color: pal.muted,
                                   ),
                                 ],
                               ),
@@ -3578,7 +3525,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                         ? '请选择不同的起点与终点'
                         : unreachable
                         ? '当前起终点之间暂无可达校内步行道路'
-                        : '沿校内道路/桥梁 · 约 $meters 米（步行约 $minutes 分钟）',
+                        : '约 $meters 米 · 步行约 $minutes 分钟',
                     size: 14.5,
                     color: (samePoint || unreachable) ? pal.warnColor : pal.ink,
                   ),
@@ -3609,7 +3556,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                       context: context,
                       darkMode: widget.darkMode,
                       title: '分享校内步行路线',
-                      subtitle: '${buildingName(routeA)} → ${buildingName(routeB)}（约 $meters 米）',
+                      subtitle: '${buildingName(routeA)} → ${buildingName(routeB)} · 约 $meters 米',
                       url: url,
                       onNotice: message,
                     );
@@ -3662,7 +3609,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           Expanded(
             child: label(
               syncStale
-                  ? '网络连接异常，当前展示可能不是最新数据（本地版本 v$ver · $updated）'
+                  ? '网络连接异常，当前展示可能不是最新数据'
                   : '单一数据源已同步 · 版本 v$ver${updated.isNotEmpty ? ' · 更新于 $updated' : ''}',
               size: 13.5,
               color: syncStale ? pal.warnColor : pal.muted,
@@ -3713,27 +3660,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                       size: HigTokens.title1,
                       weight: FontWeight.w700,
                     ),
-                  ),
-                  IconButton(
-                    tooltip: widget.darkMode ? '亮色主题' : '暗色主题',
-                    onPressed: widget.onToggleTheme,
-                    icon: Icon(
-                      widget.darkMode
-                          ? Icons.light_mode_rounded
-                          : Icons.dark_mode_outlined,
-                      color: pal.muted,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  // Keep top-right Frosted Notification Bell consistently accessible in subpages too!
-                  GlassCircleButton(
-                    size: 40,
-                    icon: unreadNotifications > 0
-                        ? Icons.notifications_active_rounded
-                        : Icons.notifications_none_rounded,
-                    tooltip: '通知中心',
-                    badgeCount: unreadNotifications,
-                    onTap: openNotificationsModal,
                   ),
                 ],
               ),
@@ -3852,7 +3778,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             GlassEmptyState(
               icon: Icons.domain_disabled_rounded,
               title: '没有匹配的校园建筑',
-              subtitle: '请尝试切换分类标签或重置搜索关键词',
               actionText: '显示全部建筑',
               actionIcon: Icons.filter_alt_off_rounded,
               onAction: () => setState(() {
@@ -3891,7 +3816,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                         title: label(safeStr(b['name']), weight: FontWeight.w600),
                         subtitle: label(
                           '${safeStr(b['kind'])} · ${safeInt(b['floors'])} 层'
-                          '${st.isNotEmpty ? ' · 当前$st（空闲 ${occ['freeRooms']}/${occ['totalRooms']} 间）' : ''}',
+                          '${st.isNotEmpty ? ' · 当前$st' : ''}',
                           size: HigTokens.subhead,
                           color: pal.muted,
                         ),
@@ -3921,6 +3846,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             )
           : null,
     );
+  }
+
+  /// The modal future completes on pop while the 280ms exit transition still builds its fields.
+  void disposeAfterModal(List<TextEditingController> controllers) {
+    Future<void>.delayed(const Duration(milliseconds: 400), () {
+      for (final c in controllers) {
+        c.dispose();
+      }
+    });
   }
 
   Future<T?> showGlassModal<T>({
@@ -4063,7 +3997,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                       ),
                       const SizedBox(height: 14),
                       label(
-                        '最新校园公告（${publicAnnouncements.length}）',
+                        '最新校园公告',
                         size: HigTokens.subhead,
                         weight: FontWeight.w700,
                         color: pal.muted,
@@ -4073,7 +4007,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                         const GlassEmptyState(
                           icon: Icons.campaign_outlined,
                           title: '暂无公开公告',
-                          subtitle: '学校发布的最新通知公告将在此实时展示',
                         )
                       else
                         for (final a in publicAnnouncements.take(6))
@@ -4129,12 +4062,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                         segments: [
                           (
                             false,
-                            '全部通知（${allItems.length}）',
+                            '全部通知',
                             Icons.inbox_rounded,
                           ),
                           (
                             true,
-                            '未读（$unreadCnt）',
+                            '未读',
                             Icons.mark_email_unread_outlined,
                           ),
                         ],
@@ -4147,7 +4080,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                               ? Icons.task_alt_rounded
                               : Icons.notifications_paused_outlined,
                           title: onlyUnread ? '太棒了，所有通知均已读' : '暂无站内通知',
-                          subtitle: '预约审核结果、排课调课变动、报修工单与重要校园公告将第一时间汇聚于此',
                           actionText: onlyUnread && allItems.isNotEmpty
                               ? '查看历史通知'
                               : null,
@@ -4320,8 +4252,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 if (st.isNotEmpty) ...[
                   const SizedBox(height: 6),
                   label(
-                    '当前房间占用：$st（使用中 ${occ['busyRooms']} 间 · 空闲 ${occ['freeRooms']} 间'
-                    '${safeInt(occ['maintRooms']) > 0 ? ' · 维护 ${occ['maintRooms']} 间' : ''}）',
+                    '当前房间占用：$st · 使用中 ${occ['busyRooms']} 间 · 空闲 ${occ['freeRooms']} 间'
+                    '${safeInt(occ['maintRooms']) > 0 ? ' · 维护 ${occ['maintRooms']} 间' : ''}',
                     size: 14.5,
                     color: statusColor(st),
                     weight: FontWeight.w600,

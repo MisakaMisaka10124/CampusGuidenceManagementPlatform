@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id), canvas=$('gl')||document.querySelector('canvas'), fxCanvas=$('fx'), fxCtx=fxCanvas?fxCanvas.getContext('2d'):null, fallbackImg=$('fallback');
 const gl=canvas.getContext('webgl2',{antialias:true,alpha:false})||canvas.getContext('webgl2');
-const ASSET_VER='?v=15';
+const ASSET_VER='?v=16';
 const FOV_Y=48*Math.PI/180;
 const MIN_DIST=28, MAX_DIST=430;
 const MIN_PITCH=0.16, MAX_PITCH=1.10;
@@ -27,7 +27,6 @@ const pinPool=new Map();
 
 // Stage 3 C4/C5/C6 state
 let dayPhase='noon', weather='clear';
-let flowEnabled=false, flowDirection='out', flowPaths=[], flowParticles=[];
 let evac=null;
 let fxRaf=0, fxLastTs=0;
 const weatherDrops=Array.from({length:120},(_,i)=>({
@@ -68,44 +67,8 @@ function getAtmosphere(){
  };
 }
 
-function rebuildFlowParticles(){
- flowParticles=[];
- if(!Array.isArray(flowPaths)||!flowPaths.length)return;
- for(let pi=0;pi<flowPaths.length;pi++){
-  const poly=flowPaths[pi];
-  if(!Array.isArray(poly)||poly.length<2)continue;
-  let total=0;
-  const cum=[0];
-  for(let i=1;i<poly.length;i++){
-   const a=poly[i-1], b=poly[i];
-   total+=Math.hypot(b[0]-a[0],(b[2]??b[1])-(a[2]??a[1]));
-   cum.push(total);
-  }
-  if(total<5)continue;
-  const count=Math.max(4,Math.min(12,Math.round(total/48)));
-  for(let k=0;k<count;k++){
-   flowParticles.push({pi,cum,total,t:(k/count+((pi*0.17)%1))%1,speed:0.055+((k*13+pi*7)%10)*0.004});
-  }
- }
-}
-
-function samplePolyline(poly,cum,total,t){
- const d=Math.max(0,Math.min(1,t))*total;
- for(let i=1;i<cum.length;i++){
-  if(d<=cum[i]||i===cum.length-1){
-   const span=Math.max(1e-4,cum[i]-cum[i-1]);
-   const u=(d-cum[i-1])/span;
-   const a=poly[i-1], b=poly[i];
-   const ax=a[0], ay=a.length>=3?a[1]:1.2, az=a.length>=3?a[2]:a[1];
-   const bx=b[0], by=b.length>=3?b[1]:1.2, bz=b.length>=3?b[2]:b[1];
-   return [ax+(bx-ax)*u, ay+(by-ay)*u+1.3, az+(bz-az)*u];
-  }
- }
- return null;
-}
-
 function needsFxLoop(){
- return !paused&&!contextLost&&ready&&(flowEnabled||(weather==='rain'||weather==='snow'||weather==='fog'));
+ return !paused&&!contextLost&&ready&&(weather==='rain'||weather==='snow'||weather==='fog');
 }
 
 function drawFxFrame(dtSec){
@@ -118,41 +81,7 @@ function drawFxFrame(dtSec){
  fxCtx.clearRect(0,0,w,h);
  if(!ready||contextLost)return;
 
- // 1. C4: Luminous monochrome road flow particles strictly on campus roadways (ZERO building tinting)
- if(flowEnabled&&flowParticles.length){
-  const reverse=flowDirection==='in';
-  const dirSign=reverse?-1:1;
-  const effNight=dark||dayPhase==='night'||dayPhase==='dusk';
-  fxCtx.save();
-  for(let i=0;i<flowParticles.length;i++){
-   const p=flowParticles[i];
-   p.t=(p.t+dirSign*p.speed*dtSec+1)%1;
-   const poly=flowPaths[p.pi];
-   const pos=samplePolyline(poly,p.cum,p.total,p.t);
-   const tailPos=samplePolyline(poly,p.cum,p.total,(p.t-dirSign*0.025+1)%1);
-   if(!pos)continue;
-   const sp=project(pos[0],pos[1],pos[2]);
-   if(!sp||sp[0]<-20||sp[0]>w+20||sp[1]<-20||sp[1]>h+20)continue;
-   const radius=Math.max(2.0,Math.min(5.2,460/Math.max(80,sp[2])));
-   if(tailPos){
-    const tp=project(tailPos[0],tailPos[1],tailPos[2]);
-    if(tp){
-     fxCtx.strokeStyle=effNight?'rgba(245,245,247,0.42)':'rgba(20,20,24,0.34)';
-     fxCtx.lineWidth=radius*1.05;
-     fxCtx.lineCap='round';
-     fxCtx.beginPath();fxCtx.moveTo(tp[0],tp[1]);fxCtx.lineTo(sp[0],sp[1]);fxCtx.stroke();
-    }
-   }
-   fxCtx.fillStyle=effNight?'rgba(255,255,255,0.92)':'rgba(20,20,24,0.82)';
-   fxCtx.beginPath();fxCtx.arc(sp[0],sp[1],radius,0,Math.PI*2);fxCtx.fill();
-   fxCtx.strokeStyle=effNight?'rgba(148,163,184,0.45)':'rgba(255,255,255,0.75)';
-   fxCtx.lineWidth=1.1;
-   fxCtx.stroke();
-  }
-  fxCtx.restore();
- }
-
- // 2. C5: Weather atmospheric particles (rain / snow / fog)
+ // C5: Weather atmospheric particles (rain / snow / fog)
  if(weather==='rain'){
   fxCtx.save();
   fxCtx.strokeStyle=(dark||dayPhase==='night')?'rgba(210,224,242,0.34)':'rgba(70,84,102,0.30)';
@@ -206,7 +135,8 @@ function syncFxLoop(){
   }
  }else{
   if(fxRaf){cancelAnimationFrame(fxRaf);fxRaf=0;}
-  if(fxCanvas&&fxCtx)fxCtx.clearRect(0,0,fxCanvas.width,fxCanvas.height);
+  // 暂停时保留当前天气的静止画面，只有晴天/未就绪/上下文丢失时才清空
+  drawFxFrame(0);
  }
 }
 
@@ -997,7 +927,7 @@ canvas.onkeydown=e=>{
  else if(e.key===']'){markInteracting();yaw-=0.12;update(true);}
 };
 
- let lastBldSignature='', lastFlowPathCount=-1, lastEvacSig='';
+ let lastBldSignature='', lastEvacSig='';
 window.receiveCampusConfig=function(raw){
  const d=typeof raw==='string'?JSON.parse(raw):raw;
  const wasPaused=paused;
@@ -1029,15 +959,6 @@ window.receiveCampusConfig=function(raw){
  // C5 daylight & weather
  dayPhase=typeof d.dayPhase==='string'?d.dayPhase:'auto';
  weather=typeof d.weather==='string'?d.weather:'clear';
-
- // C4 road flow particles
- flowEnabled=!!d.flowEnabled;
- flowDirection=d.flowDirection==='in'?'in':'out';
- if(Array.isArray(d.flowPaths)&&d.flowPaths.length!==lastFlowPathCount){
-  flowPaths=d.flowPaths;
-  lastFlowPathCount=d.flowPaths.length;
-  rebuildFlowParticles();
- }
 
  // C6 evacuation overlay
  evac=d.evac&&d.evac.active?d.evac:null;

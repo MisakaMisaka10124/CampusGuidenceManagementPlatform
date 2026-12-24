@@ -136,5 +136,16 @@ class ApiPaths {
   static const String adminConfig = 'admin/config';
 
   /// 强制改密期间仍允许调用的接口（与后端 `ApiRoutes.PasswordGateExempt` 一致）。
-  static const Set<String> passwordGateExempt = {password, logout, login, register};
+  static const Set<String> passwordGateExempt = {
+    password,
+    logout,
+    login,
+    register,
+    session,
+    state,
+    time,
+    captcha,
+    weather,
+    ssoStatus,
+  };
 }

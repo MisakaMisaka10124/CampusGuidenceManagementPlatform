@@ -47,15 +47,15 @@ extension WorkbenchAndTimetable on _Campus {
         final curWeek = currentAcademicWeek;
         final rawWeek = rawAcademicWeek;
         final parity = curWeek.isOdd ? '单周' : '双周';
-        final inExam = curWeek >= examStartWeek && curWeek <= totalSemesterWeeks;
+        final inExam = isExamWeek(curWeek);
         final hh = now.hour.toString().padLeft(2, '0');
         final mm = now.minute.toString().padLeft(2, '0');
         final ss = now.second.toString().padLeft(2, '0');
         final weekStatus = rawWeek < 1
             ? '距开学还有 ${1 - rawWeek} 周'
             : rawWeek > totalSemesterWeeks
-            ? '假期中（共 $totalSemesterWeeks 周）'
-            : '第 $curWeek 周（$parity${inExam ? ' · 考试周' : ''}）';
+            ? '假期中'
+            : '第 $curWeek 周 · $parity${inExam ? ' · 考试周' : ''}';
 
         return Container(
           margin: const EdgeInsets.only(bottom: 12),
@@ -100,7 +100,7 @@ extension WorkbenchAndTimetable on _Campus {
                           tabularFigures: true,
                         ),
                         label(
-                          '前端授时：${timeSync.source}（偏移 ${timeSync.offsetMs}ms · 每日 00:00 自动校准）',
+                          '前端授时：${timeSync.source} · 偏移 ${timeSync.offsetMs}ms',
                           size: HigTokens.footnote,
                           color: pal.muted,
                           tabularFigures: true,
@@ -235,13 +235,13 @@ extension WorkbenchAndTimetable on _Campus {
                                   ),
                                   _Field(
                                     'startDate',
-                                    '第一周开学日期（YYYY-MM-DD，自动对齐周一）',
+                                    '第一周开学日期',
                                     initial: day(semesterStartMonday),
                                     maxLength: 16,
                                   ),
                                   _Field(
                                     'totalWeeks',
-                                    '学期总周数（4-30）',
+                                    '学期总周数',
                                     initial: '$totalSemesterWeeks',
                                     numeric: true,
                                   ),
@@ -275,8 +275,8 @@ extension WorkbenchAndTimetable on _Campus {
                       ),
                       const SizedBox(height: 6),
                       label(
-                        '第一周周一：${day(semesterStartMonday)} · 共 $totalSemesterWeeks 周（第 $examStartWeek 周起为考试周）\n'
-                        '按当前标准时间推算：本周为第 $currentAcademicWeek 周（${currentAcademicWeek.isOdd ? '单周' : '双周'}）',
+                        '第一周周一：${day(semesterStartMonday)} · 共 $totalSemesterWeeks 周 · 第 $examStartWeek 周起为考试周\n'
+                        '本周为第 $currentAcademicWeek 周 · ${currentAcademicWeek.isOdd ? '单周' : '双周'}',
                         size: 13.5,
                         color: pal.muted,
                         tabularFigures: true,
@@ -289,7 +289,7 @@ extension WorkbenchAndTimetable on _Campus {
                   children: [
                     Expanded(
                       child: label(
-                        '节假日停课与校历事件（${events.length}）',
+                        '节假日停课与校历事件',
                         size: HigTokens.body,
                         weight: FontWeight.w700,
                       ),
@@ -301,17 +301,17 @@ extension WorkbenchAndTimetable on _Campus {
                       text: '新增假期/事件',
                       onPressed: () async {
                         final f = await form('新增校历节假日或考试安排', [
-                          const _Field('title', '事件名称（如：清明节停课假期）'),
-                          _Field('startDate', '开始日期（YYYY-MM-DD）', initial: day(campusToday)),
-                          _Field('endDate', '结束日期（YYYY-MM-DD）', initial: day(campusToday)),
+                          const _Field('title', '事件名称'),
+                          _Field('startDate', '开始日期', initial: day(campusToday)),
+                          _Field('endDate', '结束日期', initial: day(campusToday)),
                           const _Field(
                             'kind',
                             '事件效力',
                             initial: 'holiday',
                             options: {
-                              'holiday': '法定节假日（自动停课并释放教室）',
+                              'holiday': '法定节假日',
                               'exam': '集中考试周标记',
-                              'event': '普通校历事件（不停课）',
+                              'event': '普通校历事件',
                             },
                           ),
                         ]);
@@ -409,13 +409,13 @@ extension WorkbenchAndTimetable on _Campus {
                                   ),
                                   _Field(
                                     'startDate',
-                                    '开始日期（YYYY-MM-DD）',
+                                    '开始日期',
                                     initial: safeStr(ev['startDate']),
                                     maxLength: 10,
                                   ),
                                   _Field(
                                     'endDate',
-                                    '结束日期（YYYY-MM-DD）',
+                                    '结束日期',
                                     initial: safeStr(ev['endDate']),
                                     maxLength: 10,
                                   ),
@@ -424,7 +424,7 @@ extension WorkbenchAndTimetable on _Campus {
                                     '事件类型',
                                     initial: safeStr(ev['kind'], 'holiday'),
                                     options: const {
-                                      'holiday': '法定节假日（全校自动停课）',
+                                      'holiday': '法定节假日',
                                       'exam': '集中考试周',
                                       'event': '校级活动',
                                     },
@@ -492,12 +492,12 @@ extension WorkbenchAndTimetable on _Campus {
     final weekSunday = weekMonday.add(const Duration(days: 6));
     final isCurrentW = activeW == currentAcademicWeek;
     final parityLabel = activeW.isOdd ? '单周' : '双周';
-    final isExamW = activeW >= examStartWeek && activeW <= totalSemesterWeeks;
+    final isExamW = isExamWeek(activeW);
 
     final weekOptions = {
       for (int w = 1; w <= totalSemesterWeeks; w++)
         '$w':
-            '第 $w 周（${w.isOdd ? '单周' : '双周'}${w == currentAcademicWeek ? ' · 本周' : ''}${w >= examStartWeek ? ' · 考试周' : ''}）',
+            '第 $w 周 · ${w.isOdd ? '单周' : '双周'}${w == currentAcademicWeek ? ' · 本周' : ''}${isExamWeek(w) ? ' · 考试周' : ''}',
     };
 
     // Filter courses active in `activeW` (checking StartWeek..EndWeek & Odd/Even WeekType!)
@@ -576,7 +576,7 @@ extension WorkbenchAndTimetable on _Campus {
                     GlassButton(
                       compact: true,
                       icon: Icons.today_rounded,
-                      text: '回到本周（第$currentAcademicWeek周）',
+                      text: '回到本周',
                       onPressed: () => updateView(() {
                         _userPinnedWeek = false;
                         viewingWeek = currentAcademicWeek;
@@ -599,7 +599,7 @@ extension WorkbenchAndTimetable on _Campus {
           ),
           const SizedBox(height: 8),
           label(
-            '第 $activeW 周（$parityLabel${isExamW ? ' · 期末考试周' : ''}）· ${day(weekMonday)} 至 ${day(weekSunday)} · 本周生效 $activeEffectiveCount 节课${holidaySuspendedCount > 0 ? '（另有 $holidaySuspendedCount 节因节假日停课）' : ''}（共关联 ${allMatchedCourses.length} 门）',
+            '第 $activeW 周 · $parityLabel${isExamW ? ' · 期末考试周' : ''} · ${day(weekMonday)} 至 ${day(weekSunday)} · 本周生效 $activeEffectiveCount 节课${holidaySuspendedCount > 0 ? ' · 另有 $holidaySuspendedCount 节因节假日停课' : ''}',
             size: 13,
             color: pal.muted,
             tabularFigures: true,
@@ -960,7 +960,7 @@ extension WorkbenchAndTimetable on _Campus {
                                                                 ),
                                                               ),
                                                             Text(
-                                                              '${safeStr(c['name'])}${safeInt(c['start']) < band.$3 ? '（续）' : ''}',
+                                                              '${safeStr(c['name'])}${safeInt(c['start']) < band.$3 ? ' · 续' : ''}',
                                                               maxLines: 2,
                                                               overflow:
                                                                   TextOverflow
@@ -1113,7 +1113,6 @@ extension WorkbenchAndTimetable on _Campus {
       return GlassEmptyState(
         icon: Icons.event_busy_rounded,
         title: '所选教学周暂无生效课程',
-        subtitle: '可能因单双周轮空或处于课程起止周之外，可切换其他周次或查找空教室自习',
         actionText: '去智能找空教室',
         actionIcon: Icons.meeting_room_rounded,
         onAction: () {
@@ -1251,11 +1250,11 @@ extension WorkbenchAndTimetable on _Campus {
             ),
             const SizedBox(height: 6),
             label(
-              '教学周次：第 ${safeInt(c['startWeek'], 1)} 周 至 第 ${safeInt(c['endWeek'], 18)} 周（${weekTypeLabel(safeInt(c['weekType']))}）',
+              '教学周次：第 ${safeInt(c['startWeek'], 1)} 周 至 第 ${safeInt(c['endWeek'], 18)} 周 · ${weekTypeLabel(safeInt(c['weekType']))}',
               tabularFigures: true,
             ),
             const SizedBox(height: 6),
-            label('授课教师：${safeStr(c['teacher'])}（${safeStr(c['teacherId'])}）'),
+            label('授课教师：${safeStr(c['teacher'])}'),
             const SizedBox(height: 6),
             label('上课班级：${className(safeStr(c['classId']))}'),
           ],
@@ -1460,7 +1459,7 @@ extension WorkbenchAndTimetable on _Campus {
                       GlassButton(
                         compact: true,
                         icon: Icons.calendar_today_outlined,
-                        text: '${day(date)}（第${weekOfDate(date).clamp(1, totalSemesterWeeks)}周）',
+                        text: '${day(date)} · 第${weekOfDate(date).clamp(1, totalSemesterWeeks)}周',
                         onPressed: chooseDate,
                       ),
                       drop(
@@ -1477,10 +1476,10 @@ extension WorkbenchAndTimetable on _Campus {
                         '连续可用时长',
                         '$finderDurationMin',
                         const {
-                          '45': '至少 1 节（45分钟）',
-                          '90': '连排两节（90分钟）',
+                          '45': '至少 1 节',
+                          '90': '连排两节',
                           '120': '连续 2 小时',
-                          '180': '连续 3 小时（半天）',
+                          '180': '连续 3 小时',
                           '240': '连续 4 小时',
                         },
                         (s) => updateView(() {
@@ -1535,7 +1534,7 @@ extension WorkbenchAndTimetable on _Campus {
                       label(
                         slotAlreadyPast
                             ? '当前所选日期及起始时段已过，请切换至明日或更晚日期'
-                            : '共匹配到 ${candidates.length} 间教学教室（${clock(checkStart)} 起可连续用满 $finderDurationMin 分钟 · 按连续空闲最长优先、再按最贴合座位数排序）',
+                            : '共匹配到 ${candidates.length} 间教学教室',
                         size: 13.5,
                         color: slotAlreadyPast ? pal.warnColor : pal.muted,
                       ),
@@ -1551,7 +1550,6 @@ extension WorkbenchAndTimetable on _Campus {
                 child: GlassEmptyState(
                   icon: Icons.search_off_rounded,
                   title: '未找到满足连续时长与设备要求的空教室',
-                  subtitle: '建议缩短连续时长、放宽座位数或切换其他起始时间',
                   actionText: '放宽找房条件',
                   actionIcon: Icons.refresh_rounded,
                   onAction: () => updateView(() {
@@ -1582,7 +1580,7 @@ extension WorkbenchAndTimetable on _Campus {
                           const SizedBox(width: 8),
                           Expanded(
                             child: label(
-                              '${buildingName(entry.key)}（可用 ${entry.value.length} 间）',
+                              '${buildingName(entry.key)} · 可用 ${entry.value.length} 间',
                               size: 17.5,
                               weight: FontWeight.w700,
                             ),
@@ -1609,8 +1607,8 @@ extension WorkbenchAndTimetable on _Campus {
                                 ? '$hrs小时${mins > 0 ? '$mins分' : ''}'
                                 : '$mins分钟';
                             final untilLabel = until >= 1350
-                                ? '空闲至闭馆 22:30（可用 $durStr）'
-                                : '空闲至 ${clock(until)}（连续可用 $durStr）';
+                                ? '空闲至闭馆 22:30 · 可用 $durStr'
+                                : '空闲至 ${clock(until)} · 连续可用 $durStr';
                             return ListTile(
                               contentPadding: const EdgeInsets.symmetric(
                                 vertical: 3,
@@ -1809,7 +1807,7 @@ extension WorkbenchAndTimetable on _Campus {
       children: [
         ntpStandardClockBanner(showAdminActions: true),
         section(
-          '全校运行态势工作台（点击指标直达处置）',
+          '全校运行态势工作台',
           LayoutBuilder(
             builder: (ctx, box) {
               final cols = box.maxWidth > 760
@@ -1826,7 +1824,7 @@ extension WorkbenchAndTimetable on _Campus {
                       icon: Icons.calendar_month_rounded,
                       value: '$todayActiveCourses 节',
                       title: '今日生效排课',
-                      sub: '第 $currentAcademicWeek 周（${currentAcademicWeek.isOdd ? '单周' : '双周'}）全校总计 ${rows('courses').length} 门',
+                      sub: '第 $currentAcademicWeek 周 · ${currentAcademicWeek.isOdd ? '单周' : '双周'} · 全校总计 ${rows('courses').length} 门',
                       onTap: () => go(2),
                     ),
                   ),
@@ -1836,7 +1834,7 @@ extension WorkbenchAndTimetable on _Campus {
                       icon: Icons.pie_chart_outline_rounded,
                       value: '$utilPct%',
                       title: '实时教室利用率',
-                      sub: '使用中 $busyRoomsNow / 共 ${teachingRooms.length} 间教学教室（不含宿舍与球场）',
+                      sub: '使用中 $busyRoomsNow / 共 ${teachingRooms.length} 间教学教室',
                       onTap: () => go(3),
                     ),
                   ),
@@ -1894,7 +1892,7 @@ extension WorkbenchAndTimetable on _Campus {
         ),
         const SizedBox(height: 16),
         section(
-          '校园全权批量治理中心（批量导师生 / 导班级教室 / 按课程周次导课表并自动分发）',
+          '校园全权批量治理中心',
           Wrap(
             spacing: 10,
             runSpacing: 10,
@@ -1902,18 +1900,18 @@ extension WorkbenchAndTimetable on _Campus {
               GlassButton(
                 primary: true,
                 icon: Icons.upload_file_rounded,
-                text: '批量导入课程表（含起止周/单双周 & 自动分发）',
+                text: '批量导入课程表',
                 onPressed: openBatchCourseImportModal,
               ),
               GlassButton(
                 primary: true,
                 icon: Icons.group_add_rounded,
-                text: '批量注册学生 / 教师（CSV）',
+                text: '批量注册学生 / 教师',
                 onPressed: openBatchUserImportModal,
               ),
               GlassButton(
                 icon: Icons.domain_add_rounded,
-                text: '批量导入班级 / 教室（CSV/JSON）',
+                text: '批量导入班级 / 教室',
                 onPressed: openBatchClassRoomImportModal,
               ),
               GlassButton(
@@ -1923,7 +1921,7 @@ extension WorkbenchAndTimetable on _Campus {
               ),
               GlassButton(
                 icon: Icons.class_outlined,
-                text: '班级增删改（${classes.length}）',
+                text: '班级增删改',
                 onPressed: manageClasses,
               ),
               GlassButton(
@@ -1949,7 +1947,7 @@ extension WorkbenchAndTimetable on _Campus {
         ),
         const SizedBox(height: 16),
         section(
-          '智能教务与企业级运维中心（AI 只读知识库 / 报表 / 审计 / 备份 / 换期 / 开放接口 / 规则）',
+          '智能教务与企业级运维中心',
           Wrap(
             spacing: 10,
             runSpacing: 10,
@@ -1957,7 +1955,7 @@ extension WorkbenchAndTimetable on _Campus {
               GlassButton(
                 primary: true,
                 icon: Icons.auto_awesome_outlined,
-                text: '校园智能问答与推荐',
+                text: '校园智能问答助手',
                 onPressed: openAiAssistantModal,
               ),
               GlassButton(
@@ -2004,6 +2002,12 @@ extension WorkbenchAndTimetable on _Campus {
 
   // --- Batch CSV/JSON User Registration Modal ---
 
+  // Same rule as the backend's CsvSafeCell: cells starting with = + - @ tab or CR run as spreadsheet formulas.
+  static String _csvCell(String v) {
+    final safe = v.isNotEmpty && '=+-@\t\r'.contains(v[0]) ? "'$v" : v;
+    return '"${safe.replaceAll('"', '""')}"';
+  }
+
   String _formatUserImportReportCsv(List<RowData> rows) {
     final buf = StringBuffer('行号,账号,姓名,角色,状态,初始密码状态,说明\n');
     for (final r in rows) {
@@ -2016,7 +2020,7 @@ extension WorkbenchAndTimetable on _Campus {
         ok ? '成功' : '失败',
         ok ? safeStr(r['initialPassword']) : '',
         ok ? '' : safeStr(r['error']),
-      ].map((v) => '"${v.replaceAll('"', '""')}"').join(',');
+      ].map(_csvCell).join(',');
       buf.writeln(fields);
     }
     return buf.toString();
@@ -2059,7 +2063,7 @@ extension WorkbenchAndTimetable on _Campus {
         safeStr(r['key']),
         ok ? '成功' : '失败',
         safeStr(r['message']),
-      ].map((v) => '"${v.replaceAll('"', '""')}"').join(',');
+      ].map(_csvCell).join(',');
       buf.writeln(fields);
     }
     return buf.toString();
@@ -2067,7 +2071,8 @@ extension WorkbenchAndTimetable on _Campus {
 
   Future<void> openLastImportReportsModal() async {
     await showGlassModal<void>(
-      builder: (c) => GlassDialog(
+      builder: (ctx) => StatefulBuilder(
+        builder: (c, setModalState) => GlassDialog(
         maxWidth: 660,
         title: '最近一次批量导入报告存档',
         content: Column(
@@ -2099,7 +2104,10 @@ extension WorkbenchAndTimetable on _Campus {
                           text: lastUserImportCsvCache.isNotEmpty
                               ? '复制初始密码 CSV'
                               : '获取一次性初始密码 CSV',
-                          onPressed: _fetchAndCopyOneTimePasswordCsv,
+                          onPressed: () async {
+                            await _fetchAndCopyOneTimePasswordCsv();
+                            if (c.mounted) setModalState(() {});
+                          },
                         ),
                       GlassButton(
                         compact: true,
@@ -2231,6 +2239,7 @@ extension WorkbenchAndTimetable on _Campus {
           GlassButton(text: '关闭', onPressed: () => Navigator.pop(c)),
         ],
       ),
+      ),
     );
   }
 
@@ -2282,7 +2291,7 @@ extension WorkbenchAndTimetable on _Campus {
               maxWidth: 620,
               dismissible: !busy,
               onClose: requestClose,
-              title: '批量注册学生与教师账号（CSV）',
+              title: '批量注册学生与教师账号',
               content: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
@@ -2368,7 +2377,7 @@ extension WorkbenchAndTimetable on _Campus {
                       fontFamily: 'monospace',
                     ),
                     decoration: const InputDecoration(
-                      labelText: '粘贴或编辑 CSV 批量用户清单（默认为空）',
+                      labelText: '粘贴或编辑 CSV 批量用户清单',
                       hintText: templateCsv,
                       alignLabelWithHint: true,
                     ),
@@ -2408,7 +2417,7 @@ extension WorkbenchAndTimetable on _Campus {
                                       icon: Icons.key_rounded,
                                       text: reportExported
                                           ? '再次复制初始密码 CSV'
-                                          : '获取一次性初始密码 CSV（仅一次）',
+                                          : '获取一次性初始密码 CSV',
                                       onPressed: () async {
                                         final ok =
                                             await _fetchAndCopyOneTimePasswordCsv();
@@ -2471,7 +2480,7 @@ extension WorkbenchAndTimetable on _Campus {
                 GlassButton(
                   primary: true,
                   icon: Icons.cloud_upload_outlined,
-                  text: busy ? '正在导入（请勿关闭）…' : '执行批量注册',
+                  text: busy ? '正在导入…' : '执行批量注册',
                   onPressed: busy
                       ? null
                       : () async {
@@ -2486,7 +2495,15 @@ extension WorkbenchAndTimetable on _Campus {
                             message('请先粘贴或输入有效的 CSV 用户数据');
                             return;
                           }
-                          setModalState(() => busy = true);
+                          setModalState(() {
+                            busy = true;
+                            exportToken = '';
+                            reportExported = false;
+                          });
+                          updateView(() {
+                            lastUserImportCsvCache = '';
+                            lastUserImportExportToken = '';
+                          });
                           try {
                             final res = await api.send(ApiPaths.adminImportUsers, {
                               'users': users,
@@ -2559,6 +2576,7 @@ extension WorkbenchAndTimetable on _Campus {
         },
       ),
     );
+    disposeAfterModal([ctrl]);
   }
 
   Future<void> _loadLocalTextIntoController(
@@ -2572,7 +2590,7 @@ extension WorkbenchAndTimetable on _Campus {
         content = await pickLocalTextFile(accept: accept);
       } else {
         final f = await form(title, const [
-          _Field('path', '请输入本地文件绝对路径（如 /Users/.../import.csv）', maxLength: 400),
+          _Field('path', '请输入本地文件绝对路径', maxLength: 400),
         ]);
         if (f == null) return;
         content = await readLocalTextFileByPath(f['path'] ?? '');
@@ -2591,8 +2609,12 @@ extension WorkbenchAndTimetable on _Campus {
   }
 
   /// RFC 4180 CSV parser supporting double-quoted fields, embedded commas, and escaped quotes (`""`).
-  List<List<String>> _parseCsvRows(String raw) {
+  /// [lineNumbers] receives the physical (1-based) line each returned row starts on, so error
+  /// reports match what the user sees in the file even with comments, a header or blank lines.
+  List<List<String>> _parseCsvRows(String raw, [List<int>? lineNumbers]) {
     final rowsOut = <List<String>>[];
+    int line = 1;
+    int rowStartLine = 1;
     final row = <String>[];
     final field = StringBuffer();
     bool inQuotes = false;
@@ -2613,6 +2635,7 @@ extension WorkbenchAndTimetable on _Campus {
       final allEmpty = row.every((c) => c.isEmpty);
       if (!allEmpty && !row.first.startsWith('#')) {
         rowsOut.add(List<String>.from(row));
+        lineNumbers?.add(rowStartLine);
       }
       row.clear();
     }
@@ -2628,6 +2651,7 @@ extension WorkbenchAndTimetable on _Campus {
             inQuotes = false;
           }
         } else {
+          if (ch == '\n') line++;
           field.write(ch);
         }
       } else {
@@ -2641,6 +2665,11 @@ extension WorkbenchAndTimetable on _Campus {
           if (ch == '\r' && i + 1 < raw.length && raw[i + 1] == '\n') i++;
           pushField();
           pushRow();
+          line++;
+          rowStartLine = line;
+        } else if (quoted) {
+          if (ch == ' ' || ch == '\t') continue;
+          throw FormatException('第 $line 行的引号字段闭合后还有多余字符');
         } else {
           if (atFieldStart && (ch == ' ' || ch == '\t')) continue;
           atFieldStart = false;
@@ -2660,10 +2689,14 @@ extension WorkbenchAndTimetable on _Campus {
 
   List<RowData> _parseUsersCsv(String raw) {
     final out = <RowData>[];
-    for (final cols in _parseCsvRows(raw)) {
+    final lines = <int>[];
+    final parsed = _parseCsvRows(raw, lines);
+    for (int i = 0; i < parsed.length; i++) {
+      final cols = parsed[i];
       if (cols.isEmpty) continue;
       if (cols.first == '账号' || cols.first.toLowerCase() == 'name') continue;
       out.add({
+        'row': lines[i],
         'name': cols[0],
         'realName': cols.length > 1 ? cols[1] : '',
         'role': cols.length > 2 && cols[2].isNotEmpty ? cols[2] : 'student',
@@ -2728,7 +2761,7 @@ extension WorkbenchAndTimetable on _Campus {
               maxWidth: 660,
               dismissible: !busy,
               onClose: requestClose,
-              title: '批量导入课程表并按名单自动分发（支持起止周与单双周）',
+              title: '批量导入课程表并按名单自动分发',
               content: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
@@ -2741,8 +2774,7 @@ extension WorkbenchAndTimetable on _Campus {
                       border: Border.all(color: pal.glassBorder),
                     ),
                     child: label(
-                      '• 幂等与冲突规则：重复导入完全相同的课程将自动幂等跳过不产生重复项；同一教室同一时段在「单周」与「双周」可分别排入不同课程互不冲突。\n'
-                      '• 安全防误点：输入框默认为空，示例格式仅作占位提示与模板复制，不会预填假课程。',
+                      '• 幂等与冲突规则：重复导入完全相同的课程将自动幂等跳过不产生重复项；同一教室同一时段在「单周」与「双周」可分别排入不同课程互不冲突。',
                       size: 12.5,
                       color: pal.muted,
                     ),
@@ -2752,7 +2784,7 @@ extension WorkbenchAndTimetable on _Campus {
                     controller: semStartCtrl,
                     enabled: !busy,
                     decoration: const InputDecoration(
-                      labelText: '本学期第一周开学日期（YYYY-MM-DD，由此向后推算每一教学周）',
+                      labelText: '本学期第一周开学日期',
                       prefixIcon: Icon(Icons.event_available_rounded),
                     ),
                   ),
@@ -2823,7 +2855,7 @@ extension WorkbenchAndTimetable on _Campus {
                     maxLines: 8,
                     style: const TextStyle(fontSize: 13.5, fontFamily: 'monospace'),
                     decoration: const InputDecoration(
-                      labelText: '粘贴 CSV 课程表（或标准 JSON { "courses": [...] }，默认为空）',
+                      labelText: '粘贴 CSV 课程表或标准 JSON { "courses": [...] }',
                       hintText: templateCourseCsv,
                       alignLabelWithHint: true,
                     ),
@@ -2895,7 +2927,7 @@ extension WorkbenchAndTimetable on _Campus {
                 GlassButton(
                   primary: true,
                   icon: Icons.send_rounded,
-                  text: busy ? '校验并分发中（请勿关闭）…' : '导入并自动分发课表',
+                  text: busy ? '校验并分发中…' : '导入并自动分发课表',
                   onPressed: busy
                       ? null
                       : () async {
@@ -2912,15 +2944,16 @@ extension WorkbenchAndTimetable on _Campus {
                               );
                             } else {
                               final parsedCourses = <RowData>[];
-                              final csvRows = _parseCsvRows(text);
-                              int rowIdx = 0;
-                              for (final cols in csvRows) {
+                              final csvLines = <int>[];
+                              final csvRows = _parseCsvRows(text, csvLines);
+                              for (int ci = 0; ci < csvRows.length; ci++) {
+                                final cols = csvRows[ci];
                                 if (cols.isEmpty) continue;
                                 if (cols.first == '课程名称' ||
                                     cols.first.toLowerCase() == 'name') {
                                   continue;
                                 }
-                                rowIdx++;
+                                final rowIdx = csvLines[ci];
                                 if (cols.length < 7) {
                                   throw FormatException(
                                     '第 $rowIdx 行列数不足（需至少 7 列）',
@@ -2953,6 +2986,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   );
                                 }
                                 parsedCourses.add({
+                                  'row': rowIdx,
                                   'id': '',
                                   'name': cols[0],
                                   'room': cols[1],
@@ -3042,6 +3076,7 @@ extension WorkbenchAndTimetable on _Campus {
         },
       ),
     );
+    disposeAfterModal([semStartCtrl, ctrl]);
   }
 
   Future<void> openBatchClassRoomImportModal() async {
@@ -3080,13 +3115,13 @@ extension WorkbenchAndTimetable on _Campus {
               maxWidth: 580,
               dismissible: !busy,
               onClose: requestClose,
-              title: '批量导入班级与教室空间（幂等更新）',
+              title: '批量导入班级与教室空间',
               content: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   label(
-                    '按「班级 → 教室 → 课程」顺序逐条校验写入：已存在相同班级编号或同一建筑下同名教室时自动执行幂等资料更新。输入框默认为空，防止误触创建测试数据。',
+                    '按「班级 → 教室 → 课程」顺序逐条校验写入：已存在相同班级编号或同一建筑下同名教室时自动执行幂等资料更新。',
                     size: 13,
                     color: pal.muted,
                   ),
@@ -3143,7 +3178,7 @@ extension WorkbenchAndTimetable on _Campus {
                     maxLines: 9,
                     style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
                     decoration: const InputDecoration(
-                      labelText: 'JSON 批量导入内容（默认为空）',
+                      labelText: 'JSON 批量导入内容',
                       hintText: sampleJson,
                       alignLabelWithHint: true,
                     ),
@@ -3194,7 +3229,7 @@ extension WorkbenchAndTimetable on _Campus {
                 GlassButton(text: '关闭', onPressed: busy ? null : requestClose),
                 GlassButton(
                   primary: true,
-                  text: busy ? '导入中（请勿关闭）…' : '执行导入',
+                  text: busy ? '导入中…' : '执行导入',
                   onPressed: busy
                       ? null
                       : () async {
@@ -3275,12 +3310,13 @@ extension WorkbenchAndTimetable on _Campus {
         },
       ),
     );
+    disposeAfterModal([ctrl]);
   }
 
   // --- C6: Emergency Evacuation Drill & Pre-Plan Management Modal ---
 
   Future<void> openEvacuationDrillModal() async {
-    if (!admin && !teacher) return;
+    if (!hasPermission('evac:run')) return;
     final bChoices = {
       for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
     };
@@ -3496,7 +3532,7 @@ extension WorkbenchAndTimetable on _Campus {
                             controller: nameCtrl,
                             maxLength: 80,
                             decoration: const InputDecoration(
-                              labelText: '保存为预案名称（可选）',
+                              labelText: '保存为预案名称',
                               hintText: '如：主楼秋季消防演练',
                               counterText: '',
                             ),
@@ -3533,14 +3569,14 @@ extension WorkbenchAndTimetable on _Campus {
                       controller: noteCtrl,
                       maxLength: 200,
                       decoration: const InputDecoration(
-                        labelText: '演练说明 / 指挥备注（可选）',
+                        labelText: '演练说明 / 指挥备注',
                         counterText: '',
                       ),
                     ),
                     if (plans.isNotEmpty) ...[
                       const SizedBox(height: 12),
                       label(
-                        '已保存应急预案（${plans.length}）',
+                        '已保存应急预案',
                         size: 13.5,
                         weight: FontWeight.w700,
                       ),
@@ -3657,7 +3693,7 @@ extension WorkbenchAndTimetable on _Campus {
     final qCtrl = TextEditingController();
     final minSeatsCtrl = TextEditingController(text: '30');
     String tab = 'qa';
-    bool busy = false;
+    bool qaBusy = false, recBusy = false;
     String qaError = '';
     RowData? qaResult;
 
@@ -3679,10 +3715,10 @@ extension WorkbenchAndTimetable on _Campus {
 
     Future<void> runQa(String question, void Function(VoidCallback) setM) async {
       final q = question.trim();
-      if (q.isEmpty || busy || closed) return;
+      if (q.isEmpty || qaBusy || closed) return;
       final mySeq = ++qaSeq;
       setM(() {
-        busy = true;
+        qaBusy = true;
         qaError = '';
       });
       try {
@@ -3690,22 +3726,22 @@ extension WorkbenchAndTimetable on _Campus {
         if (closed || mySeq != qaSeq) return;
         setM(() {
           qaResult = res;
-          busy = false;
+          qaBusy = false;
         });
       } catch (e) {
         if (closed || mySeq != qaSeq) return;
         setM(() {
           qaError = e.toString().replaceFirst('Exception: ', '');
-          busy = false;
+          qaBusy = false;
         });
       }
     }
 
     Future<void> runRecommend(void Function(VoidCallback) setM) async {
-      if (busy || closed) return;
+      if (recBusy || closed) return;
       final mySeq = ++recSeq;
       setM(() {
-        busy = true;
+        recBusy = true;
         recNote = '';
       });
       try {
@@ -3727,13 +3763,13 @@ extension WorkbenchAndTimetable on _Campus {
           recItems = list;
           final notice = safeStr(res['notice']);
           recNote = notice.isNotEmpty ? notice : safeStr(res['disclaimer']);
-          busy = false;
+          recBusy = false;
         });
       } catch (e) {
         if (closed || mySeq != recSeq) return;
         setM(() {
           recNote = e.toString().replaceFirst('Exception: ', '');
-          busy = false;
+          recBusy = false;
         });
       }
     }
@@ -3860,7 +3896,7 @@ extension WorkbenchAndTimetable on _Campus {
             ];
             return GlassDialog(
               maxWidth: 660,
-              title: '校园智能问答与决策助手（严格只读知识库）',
+              title: '校园智能问答助手',
               content: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
@@ -3870,7 +3906,7 @@ extension WorkbenchAndTimetable on _Campus {
                     segments: segments,
                     onChanged: (v) {
                       setModalState(() => tab = v);
-                      if (v == 'recommend' && recItems.isEmpty && !busy) {
+                      if (v == 'recommend' && recItems.isEmpty && !recBusy) {
                         runRecommend(setModalState);
                       } else if (v == 'insights' &&
                           insightsData == null &&
@@ -3889,7 +3925,7 @@ extension WorkbenchAndTimetable on _Campus {
                             maxLength: 200,
                             onSubmitted: (v) => runQa(v, setModalState),
                             decoration: const InputDecoration(
-                              labelText: '用自然语言提问（如：A座下午有投影的空教室 / 王老师本周课表）',
+                              labelText: '用自然语言提问',
                               counterText: '',
                             ),
                           ),
@@ -3897,8 +3933,8 @@ extension WorkbenchAndTimetable on _Campus {
                         const SizedBox(width: 8),
                         GlassButton(
                           primary: true,
-                          text: busy ? '检索中…' : '提问',
-                          onPressed: busy
+                          text: qaBusy ? '检索中…' : '提问',
+                          onPressed: qaBusy
                               ? null
                               : () => runQa(qCtrl.text, setModalState),
                         ),
@@ -3918,7 +3954,7 @@ extension WorkbenchAndTimetable on _Campus {
                           GlassButton(
                             compact: true,
                             text: preset,
-                            onPressed: busy
+                            onPressed: qaBusy
                                 ? null
                                 : () {
                                     qCtrl.text = preset;
@@ -4010,7 +4046,7 @@ extension WorkbenchAndTimetable on _Campus {
                         Expanded(
                           flex: 2,
                           child: GlassSelectField(
-                            title: '出发建筑（就近优先）',
+                            title: '出发建筑',
                             value: recFromBld,
                             choices: bChoices,
                             expanded: true,
@@ -4039,8 +4075,8 @@ extension WorkbenchAndTimetable on _Campus {
                         GlassButton(
                           compact: true,
                           primary: true,
-                          text: busy ? '演算中…' : '重新推荐（${day(date)} ${clock(start)}-${clock(end)}）',
-                          onPressed: busy ? null : () => runRecommend(setModalState),
+                          text: recBusy ? '演算中…' : '重新推荐',
+                          onPressed: recBusy ? null : () => runRecommend(setModalState),
                         ),
                       ],
                     ),
@@ -4049,7 +4085,7 @@ extension WorkbenchAndTimetable on _Campus {
                       label(recNote, size: 12, color: pal.muted),
                     ],
                     const SizedBox(height: 8),
-                    if (recItems.isEmpty && !busy)
+                    if (recItems.isEmpty && !recBusy)
                       label('暂无满足条件的空闲教学教室，请尝试调低座位数或更换时段。', size: 13, color: pal.muted),
                     for (final item in recItems) buildResultCard(item, c),
                   ] else if (tab == 'insights') ...[
@@ -4061,7 +4097,7 @@ extension WorkbenchAndTimetable on _Campus {
                     else if (insightsErr.isNotEmpty)
                       label(insightsErr, size: 13, color: pal.busyColor)
                     else if (insightsData != null) ...[
-                      label('异常状态预警（D4）', size: 13.5, weight: FontWeight.w700),
+                      label('异常状态预警', size: 13.5, weight: FontWeight.w700),
                       const SizedBox(height: 6),
                       if ((insightsData!['alerts'] as List? ?? const []).isEmpty)
                         label('当前未检出异常闲置、高峰拥堵或超期报修预警。', size: 12.5, color: pal.muted),
@@ -4105,7 +4141,7 @@ extension WorkbenchAndTimetable on _Campus {
                           },
                         ),
                       const SizedBox(height: 10),
-                      label('学期资源优化建议（D6）', size: 13.5, weight: FontWeight.w700),
+                      label('学期资源优化建议', size: 13.5, weight: FontWeight.w700),
                       const SizedBox(height: 6),
                       for (final rawO in (insightsData!['optimizations'] as List? ?? const []))
                         Builder(
@@ -4218,11 +4254,11 @@ extension WorkbenchAndTimetable on _Campus {
       '7': '星期日',
     };
     const slotChoices = {
-      '480-570': '第1-2节 (08:00-09:30)',
-      '600-690': '第3-4节 (10:00-11:30)',
-      '840-930': '第5-6节 (14:00-15:30)',
-      '960-1050': '第7-8节 (16:00-17:30)',
-      '1140-1230': '第9-10节 (19:00-20:30)',
+      '480-570': '第1-2节 · 08:00-09:30',
+      '600-690': '第3-4节 · 10:00-11:30',
+      '840-930': '第5-6节 · 14:00-15:30',
+      '960-1050': '第7-8节 · 16:00-17:30',
+      '1140-1230': '第9-10节 · 19:00-20:30',
     };
 
     try {
@@ -4274,17 +4310,11 @@ extension WorkbenchAndTimetable on _Campus {
 
             return GlassDialog(
               maxWidth: 640,
-              title: '四维排课冲突检测与一键调课助手（D1）',
+              title: '四维排课冲突检测与一键调课助手',
               content: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  label(
-                    '实时校验「教室、教师、班级、设备容量」四维冲突，并生成最多 3 套零冲突替代方案；仅在您确认后才会正式写入课表。',
-                    size: 12.5,
-                    color: pal.muted,
-                  ),
-                  const SizedBox(height: 10),
                   Row(
                     children: [
                       Expanded(
@@ -4413,7 +4443,7 @@ extension WorkbenchAndTimetable on _Campus {
                     ),
                     if (proposals.isNotEmpty) ...[
                       const SizedBox(height: 10),
-                      label('推荐零冲突替代方案（点击后经二次确认落库）', size: 13, weight: FontWeight.w700),
+                      label('推荐零冲突替代方案', size: 13, weight: FontWeight.w700),
                       const SizedBox(height: 6),
                       for (final p in proposals)
                         Container(
@@ -4538,7 +4568,7 @@ extension WorkbenchAndTimetable on _Campus {
 
           return GlassDialog(
             maxWidth: 660,
-            title: '全校运行统计分析与报表导出（E1）',
+            title: '全校运行统计分析与报表导出',
             content: loading
                 ? const Padding(
                     padding: EdgeInsets.all(28),
@@ -4636,7 +4666,7 @@ extension WorkbenchAndTimetable on _Campus {
                                       border: Border.all(color: pal.glassBorder),
                                     ),
                                     child: label(
-                                      '${safeStr(rc['category'])}：${rc['total']}单（未结${rc['open']}）',
+                                      '${safeStr(rc['category'])}：${rc['total']} 单 · 未结 ${rc['open']}',
                                       size: 12,
                                     ),
                                   ),
@@ -4685,11 +4715,12 @@ extension WorkbenchAndTimetable on _Campus {
     final qCtrl = TextEditingController();
     String actionFilter = '';
     List<RowData> items = const [];
-    int total = 0;
     bool loading = true;
     String err = '';
+    int fetchSeq = 0;
 
     Future<void> fetch(void Function(VoidCallback) setM) async {
+      final seq = ++fetchSeq;
       setM(() {
         loading = true;
         err = '';
@@ -4700,14 +4731,15 @@ extension WorkbenchAndTimetable on _Campus {
           if (actionFilter.isNotEmpty) 'action': actionFilter,
           'limit': '120',
         });
+        if (seq != fetchSeq) return;
         setM(() {
-          total = safeInt(res['total']);
           items = (res['items'] as List? ?? const [])
               .map((e) => Map<String, dynamic>.from(e as Map))
               .toList();
           loading = false;
         });
       } catch (e) {
+        if (seq != fetchSeq) return;
         setM(() {
           err = e.toString().replaceFirst('Exception: ', '');
           loading = false;
@@ -4728,7 +4760,7 @@ extension WorkbenchAndTimetable on _Campus {
             }
             return GlassDialog(
               maxWidth: 680,
-              title: '系统操作与 AI 审计日志（共 $total 条）',
+              title: '系统操作与 AI 审计日志',
               content: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
@@ -4885,7 +4917,7 @@ extension WorkbenchAndTimetable on _Campus {
             }
             return GlassDialog(
               maxWidth: 620,
-              title: '数据库在线热快照与事务回滚（E4）',
+              title: '数据库在线热快照与事务回滚',
               content: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
@@ -4900,7 +4932,7 @@ extension WorkbenchAndTimetable on _Campus {
                             controller: labelCtrl,
                             maxLength: 24,
                             decoration: const InputDecoration(
-                              labelText: '快照标签（英文/数字，如 before-exam）',
+                              labelText: '快照标签',
                               counterText: '',
                             ),
                           ),
@@ -4969,6 +5001,10 @@ extension WorkbenchAndTimetable on _Campus {
                               compact: true,
                               text: '复制下载链接',
                               onPressed: () async {
+                                if (!supportsBrowserFileUpload) {
+                                  message('仅支持在 Web 管理端下载');
+                                  return;
+                                }
                                 final url = api
                                     .endpoint(ApiPaths.adminBackupDownload(safeStr(snap['name'])))
                                     .toString();
@@ -4989,7 +5025,7 @@ extension WorkbenchAndTimetable on _Campus {
                                         body: '将从快照「${safeStr(snap['name'])}」恢复全库数据。系统在回滚前会自动创建一份 pre-restore 保护快照；回滚后所有用户（包括您）的登录会话都会失效，需要重新登录。确定继续吗？',
                                         confirmText: '确认回滚',
                                       );
-                                      if (!ok) return;
+                                      if (!ok || !c.mounted) return;
                                       setModalState(() => busy = true);
                                       try {
                                         final res = await api.send(ApiPaths.adminBackupRestore, {
@@ -5031,7 +5067,6 @@ extension WorkbenchAndTimetable on _Campus {
     final nextDateCtrl = TextEditingController(text: '2027-02-22');
     final nextWeeksCtrl = TextEditingController(text: '20');
     bool clearData = false;
-    bool promoteGrades = false;
     bool loading = true;
     bool busy = false;
     List<RowData> archives = const [];
@@ -5064,13 +5099,13 @@ extension WorkbenchAndTimetable on _Campus {
             }
             return GlassDialog(
               maxWidth: 600,
-              title: '学期归档与新学期初始化（E5）',
+              title: '学期归档与新学期初始化',
               content: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   label(
-                    '当前学期：$semesterName（归档前将自动生成 SQLite 保护快照并永久封存本学期汇总记录）',
+                    '当前学期：$semesterName',
                     size: 12.5,
                     color: pal.muted,
                   ),
@@ -5085,7 +5120,7 @@ extension WorkbenchAndTimetable on _Campus {
                       Expanded(
                         child: TextField(
                           controller: nextDateCtrl,
-                          decoration: const InputDecoration(labelText: '开学日期 (YYYY-MM-DD)'),
+                          decoration: const InputDecoration(labelText: '开学日期'),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -5093,7 +5128,7 @@ extension WorkbenchAndTimetable on _Campus {
                         child: TextField(
                           controller: nextWeeksCtrl,
                           keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(labelText: '总周数 (4-30)'),
+                          decoration: const InputDecoration(labelText: '总周数'),
                         ),
                       ),
                     ],
@@ -5103,18 +5138,11 @@ extension WorkbenchAndTimetable on _Campus {
                     contentPadding: EdgeInsets.zero,
                     value: clearData,
                     onChanged: (v) => setModalState(() => clearData = v ?? false),
-                    title: label('归档后清空当前课表、预约、候补与校历事件（全新排课）', size: 13),
-                  ),
-                  CheckboxListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    value: promoteGrades,
-                    onChanged: (v) => setModalState(() => promoteGrades = v ?? false),
-                    title: label('班级年级自动递进（如 2023 -> 2024）', size: 13),
+                    title: label('归档后清空当前课表、预约、候补与校历事件', size: 13),
                   ),
                   if (!loading && archives.isNotEmpty) ...[
                     const SizedBox(height: 10),
-                    label('历史归档记录（${archives.length}）', size: 13, weight: FontWeight.w700),
+                    label('历史归档记录', size: 13, weight: FontWeight.w700),
                     const SizedBox(height: 6),
                     for (final a in archives.take(6))
                       Container(
@@ -5150,7 +5178,7 @@ extension WorkbenchAndTimetable on _Campus {
                             body: '确定将「$semesterName」封存入历史档案并切换为「${nextNameCtrl.text.trim()}」吗？${clearData ? '注意：已勾选清空当前课表与预约数据！' : ''}',
                             confirmText: '确认归档',
                           );
-                          if (!ok) return;
+                          if (!ok || !c.mounted) return;
                           setModalState(() => busy = true);
                           try {
                             final res = await api.send(ApiPaths.adminSemesterArchive, {
@@ -5158,7 +5186,6 @@ extension WorkbenchAndTimetable on _Campus {
                               'nextStartDate': nextDateCtrl.text.trim(),
                               'nextTotalWeeks': int.tryParse(nextWeeksCtrl.text.trim()) ?? 20,
                               'clearCurrentSemesterData': clearData,
-                              'promoteStudentGrades': promoteGrades,
                               'confirm': true,
                             });
                             await refresh();
@@ -5223,7 +5250,7 @@ extension WorkbenchAndTimetable on _Campus {
             }
             return GlassDialog(
               maxWidth: 620,
-              title: '开放只读同步 API 密钥与 SSO 认证（E6）',
+              title: '开放只读同步 API 密钥与 SSO 认证',
               content: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
@@ -5240,7 +5267,7 @@ extension WorkbenchAndTimetable on _Campus {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           label(
-                            '统一身份认证（${safeStr(ssoInfo!['provider'])}）：${ssoInfo!['implemented'] == true ? '已接入' : ssoInfo!['configured'] == true ? '已登记，票据校验未实现' : '未实现（仅预留配置）'}',
+                            '统一身份认证 · ${safeStr(ssoInfo!['provider'])}：${ssoInfo!['implemented'] == true ? '已接入' : ssoInfo!['configured'] == true ? '已登记，票据校验未实现' : '未实现'}',
                             size: 13,
                             weight: FontWeight.w700,
                           ),
@@ -5258,7 +5285,7 @@ extension WorkbenchAndTimetable on _Campus {
                           controller: keyNameCtrl,
                           maxLength: 64,
                           decoration: const InputDecoration(
-                            labelText: '新建同步密钥名称（如 教务大屏对接）',
+                            labelText: '新建同步密钥名称',
                             counterText: '',
                           ),
                         ),
@@ -5343,7 +5370,7 @@ extension WorkbenchAndTimetable on _Campus {
                     ),
                   ],
                   const SizedBox(height: 10),
-                  label('已签发只读密钥（请求头 X-API-Key 调用 /api/open/sync/snapshot）', size: 12.5, color: pal.muted),
+                  label('已签发只读密钥', size: 12.5, color: pal.muted),
                   const SizedBox(height: 6),
                   if (loading)
                     const Center(child: CircularProgressIndicator(strokeWidth: 2))
@@ -5449,7 +5476,7 @@ extension WorkbenchAndTimetable on _Campus {
 
             return GlassDialog(
               maxWidth: 580,
-              title: '动态运营规则与只读 LLM 配置中心（E7）',
+              title: '动态运营规则与只读 LLM 配置中心',
               content: loading
                   ? const Padding(
                       padding: EdgeInsets.all(24),
@@ -5465,7 +5492,7 @@ extension WorkbenchAndTimetable on _Campus {
                               child: TextField(
                                 controller: advCtrl,
                                 keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(labelText: '预约提前天数上限 (7-365)'),
+                                decoration: const InputDecoration(labelText: '预约提前天数上限'),
                               ),
                             ),
                             const SizedBox(width: 8),
@@ -5473,7 +5500,7 @@ extension WorkbenchAndTimetable on _Campus {
                               child: TextField(
                                 controller: quotaCtrl,
                                 keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(labelText: '单人待审配额 (1-50)'),
+                                decoration: const InputDecoration(labelText: '单人待审配额'),
                               ),
                             ),
                           ],
@@ -5485,7 +5512,7 @@ extension WorkbenchAndTimetable on _Campus {
                               child: TextField(
                                 controller: expCtrl,
                                 keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(labelText: '待审自动过期小时 (1-168)'),
+                                decoration: const InputDecoration(labelText: '待审自动过期小时'),
                               ),
                             ),
                             const SizedBox(width: 8),
@@ -5502,19 +5529,19 @@ extension WorkbenchAndTimetable on _Campus {
                         TextField(
                           controller: aiRateCtrl,
                           keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(labelText: '智能问答单用户限流（次/分钟，5-120）'),
+                          decoration: const InputDecoration(labelText: '智能问答每分钟限流次数'),
                         ),
                         const SizedBox(height: 12),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
                           value: llmEnabled,
                           onChanged: (v) => setModalState(() => llmEnabled = v),
-                          title: label('启用外部大模型润色（严格只读摘要，失败自动降级）', size: 13.5, weight: FontWeight.w600),
-                          subtitle: label('当前密钥状态：$keySource（后端加密存储，绝不向前端明文回显）', size: 12, color: pal.muted),
+                          title: label('启用外部大模型润色', size: 13.5, weight: FontWeight.w600),
+                          subtitle: label('当前密钥状态：$keySource', size: 12, color: pal.muted),
                         ),
                         TextField(
                           controller: llmEpCtrl,
-                          decoration: const InputDecoration(labelText: 'OpenAI 兼容或 Gemini 接口 URL（可选）'),
+                          decoration: const InputDecoration(labelText: 'OpenAI 兼容或 Gemini 接口 URL'),
                         ),
                         const SizedBox(height: 8),
                         Row(
@@ -5522,7 +5549,7 @@ extension WorkbenchAndTimetable on _Campus {
                             Expanded(
                               child: TextField(
                                 controller: llmModelCtrl,
-                                decoration: const InputDecoration(labelText: '模型名称（如 gpt-4o-mini）'),
+                                decoration: const InputDecoration(labelText: '模型名称'),
                               ),
                             ),
                             const SizedBox(width: 8),
@@ -5530,7 +5557,7 @@ extension WorkbenchAndTimetable on _Campus {
                               child: TextField(
                                 controller: llmKeyCtrl,
                                 obscureText: true,
-                                decoration: const InputDecoration(labelText: '更新 API Key（留空保持不变）'),
+                                decoration: const InputDecoration(labelText: '更新 API Key'),
                               ),
                             ),
                           ],
@@ -5540,12 +5567,16 @@ extension WorkbenchAndTimetable on _Campus {
               actions: [
                 GlassButton(
                   text: '清除已存 Key',
-                  onPressed: busy
+                  onPressed: busy || loading
                       ? null
                       : () async {
-                          if (await submit(ApiPaths.adminConfig, {'clearLlmKey': true})) {
+                          setModalState(() => busy = true);
+                          final ok = await submit(ApiPaths.adminConfig, {'clearLlmKey': true});
+                          if (!c.mounted) return;
+                          setModalState(() => busy = false);
+                          if (ok) {
                             message('已清除数据库加密存储的 LLM API Key');
-                            if (c.mounted) Navigator.of(c).pop();
+                            Navigator.of(c).pop();
                           }
                         },
                 ),
@@ -5556,7 +5587,7 @@ extension WorkbenchAndTimetable on _Campus {
                 GlassButton(
                   primary: true,
                   text: busy ? '保存中…' : '保存配置',
-                  onPressed: busy
+                  onPressed: busy || loading
                       ? null
                       : () async {
                           setModalState(() => busy = true);
