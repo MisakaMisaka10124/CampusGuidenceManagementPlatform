@@ -124,21 +124,30 @@ jobs:
           path: dist/*
 
   backend:
-    name: 后端 ${{ matrix.provider }}（main）
+    name: 后端 ${{ matrix.provider }} ${{ matrix.target.rid }}（main）
     needs: [meta, web]
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.target.os }}
     strategy:
       fail-fast: true
       matrix:
         provider: [Sqlite, MySql]
+        target:
+          - { rid: linux-x64, os: ubuntu-latest }
+          - { rid: win-x64, os: ubuntu-latest }
+          # macOS arm64 可执行文件必须在 macOS 上构建才会被签名，否则无法启动
+          - { rid: osx-arm64, os: macos-latest }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
-      - name: 发布（警告视为错误）
+      - name: 发布自带运行环境的单文件后端（警告视为错误）
         run: |
           dotnet publish backend/Campus.csproj -c Release \
+            -r ${{ matrix.target.rid }} --self-contained true \
+            -p:PublishSingleFile=true \
+            -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:DebugType=None \
             -p:DatabaseProvider=${{ matrix.provider }} \
             -p:TreatWarningsAsErrors=true \
             -p:Version=${{ needs.meta.outputs.version }} \
@@ -147,23 +156,35 @@ jobs:
         with:
           name: web-build
           path: out/campus-server/frontend/build/web
-      - name: 打包（后端 + Web 前端）
+      - name: 打包（后端 + Web 前端 + 启动脚本）
         run: |
           set -euo pipefail
-          cp .env.example out/campus-server/
-          cat > out/campus-server/运行说明.txt <<'EOF'
-          校园数字孪生管理系统 服务端（后端已内置对应的 Web 前端）
-          运行环境：.NET 10 运行时（ASP.NET Core）
-          启动：cd backend && dotnet Campus.dll
-          环境变量参考 .env.example；MySQL 版只从 CAMPUS_MYSQL_CONNECTION 读取连接串。
-          首次初始化需设置 CAMPUS_ADMIN_PASSWORD，数据目录由 CAMPUS_DATA 指定（默认 backend/data）。
+          root=out/campus-server
+          cp .env.example "${root}/"
+          if [[ "${{ matrix.target.rid }}" == win-* ]]; then
+            printf '@echo off\r\ncd /d "%%~dp0backend"\r\nCampus.exe %%*\r\n' > "${root}/start.bat"
+            start_cmd='双击 start.bat，或在命令行运行 start.bat'
+          else
+            printf '#!/usr/bin/env bash\ncd "$(dirname "$0")/backend" && exec ./Campus "$@"\n' > "${root}/start.sh"
+            chmod +x "${root}/start.sh" "${root}/backend/Campus"
+            start_cmd='./start.sh'
+          fi
+          cat > "${root}/运行说明.txt" <<EOF
+          校园数字孪生管理系统 服务端（${{ matrix.target.rid }}，${{ matrix.provider }}）
+          已自带 .NET 运行环境与 Web 前端，无需另装任何运行时。
+          启动：${start_cmd}（默认监听 http://localhost:5180）
+          首次启动前请设置环境变量 CAMPUS_ADMIN_PASSWORD（管理员初始密码）；其余变量参考 .env.example。
+          数据目录默认为 backend/data，可用 CAMPUS_DATA 指定。
+          SQLite 版使用系统自带的 SQLite（Windows 10+、macOS 自带；Linux 需有 libsqlite3.so.0，如 apt install libsqlite3-0）。
+          MySQL 版只从环境变量 CAMPUS_MYSQL_CONNECTION 读取连接串。
+          macOS 首次运行若提示无法验证开发者，执行：xattr -dr com.apple.quarantine 本目录
           EOF
           provider="$(echo '${{ matrix.provider }}' | tr '[:upper:]' '[:lower:]')"
           mkdir -p dist
-          (cd out && zip -qr "../dist/campus-server-${provider}-${{ needs.meta.outputs.version }}.zip" campus-server)
+          (cd out && zip -qry "../dist/campus-server-${provider}-${{ matrix.target.rid }}-${{ needs.meta.outputs.version }}.zip" campus-server)
       - uses: actions/upload-artifact@v4
         with:
-          name: release-server-${{ matrix.provider }}
+          name: release-server-${{ matrix.provider }}-${{ matrix.target.rid }}
           path: dist/*
 
   android:
@@ -274,7 +295,7 @@ jobs:
 
           | 产物 | 来源提交 |
           | --- | --- |
-          | 后端（SQLite / MySQL，内置 Web 前端）、Web 前端 | main \`${GITHUB_SHA}\` |
+          | 后端（SQLite / MySQL × Linux / Windows / macOS，自带运行环境与 Web 前端）、Web 前端 | main \`${GITHUB_SHA}\` |
           | Android | androidbranch \`${ANDROID_SHA}\` |
 
           校验值见 SHA256SUMS.txt。
