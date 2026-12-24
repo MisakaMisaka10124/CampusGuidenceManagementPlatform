@@ -22,6 +22,10 @@ import WebKit
         CampusSceneWebViewFactory(messenger: registrar.messenger()),
         withId: "cn.campusatlas/scene_webview"
       )
+      registrar.register(
+        AppleGlassGroupFactory(messenger: registrar.messenger()),
+        withId: "cn.campusatlas/liquid_glass_group"
+      )
       // Dart checks at launch that the scheme's CAMPUS_ENV matches the dart-define config.
       let buildChannel = FlutterMethodChannel(name: "cn.campusatlas/build", binaryMessenger: registrar.messenger())
       buildChannel.setMethodCallHandler { call, result in
@@ -344,4 +348,201 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
   }
 
   private let nullHandler: FlutterMethodCallHandler? = nil
+}
+
+// MARK: - Liquid Glass group: one platform view hosting several glass shapes and native glass buttons
+// 一组相邻的玻璃形状共用一个原生容器（iOS 26 UIGlassContainerEffect，系统负责相邻形状的融合），
+// 替代「每块玻璃一个 PlatformView」。形状由 Dart 每帧按需下发；按钮是原生 UIButton，点击经 MethodChannel 回 Dart。
+final class AppleGlassGroupFactory: NSObject, FlutterPlatformViewFactory {
+  private let messenger: FlutterBinaryMessenger
+  init(messenger: FlutterBinaryMessenger) {
+    self.messenger = messenger
+    super.init()
+  }
+
+  func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
+    return FlutterStandardMessageCodec.sharedInstance()
+  }
+
+  func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?) -> FlutterPlatformView {
+    return AppleGlassGroupPlatformView(frame: frame, viewId: viewId, messenger: messenger)
+  }
+}
+
+/// 只有按钮区域接收触摸，其余位置返回 nil 让触摸穿透。
+private final class GlassGroupContainerView: UIView {
+  var buttons: () -> [UIButton] = { [] }
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    for b in buttons() where !b.isHidden && b.frame.contains(point) { return b }
+    return nil
+  }
+}
+
+final class AppleGlassGroupPlatformView: NSObject, FlutterPlatformView {
+  private let container = GlassGroupContainerView()
+  private let host = UIVisualEffectView(effect: nil)
+  private let channel: FlutterMethodChannel
+  private var panels: [String: UIVisualEffectView] = [:]
+  private var buttons: [String: UIButton] = [:]
+  private var lastSpecs: [[String: Any]] = []
+  private var observers: [NSObjectProtocol] = []
+
+  init(frame: CGRect, viewId: Int64, messenger: FlutterBinaryMessenger) {
+    channel = FlutterMethodChannel(name: "cn.campusatlas/liquid_glass_group/\(viewId)", binaryMessenger: messenger)
+    super.init()
+    container.frame = frame
+    container.backgroundColor = .clear
+    host.frame = container.bounds
+    host.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    container.addSubview(host)
+    container.buttons = { [weak self] in self.map { Array($0.buttons.values) } ?? [] }
+    applyContainerEffect()
+
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self else { return }
+      if call.method == "setShapes", let list = call.arguments as? [[String: Any]] {
+        self.lastSpecs = list
+        self.apply(list)
+        result(nil)
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    let center = NotificationCenter.default
+    for name in [UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+                 UIAccessibility.reduceMotionStatusDidChangeNotification] {
+      observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        guard let self else { return }
+        self.applyContainerEffect()
+        self.panels.values.forEach { $0.removeFromSuperview() }
+        self.buttons.values.forEach { $0.removeFromSuperview() }
+        self.panels.removeAll()
+        self.buttons.removeAll()
+        self.apply(self.lastSpecs)
+      })
+    }
+  }
+
+  func view() -> UIView { container }
+
+  deinit {
+    channel.setMethodCallHandler(nil)
+    observers.forEach(NotificationCenter.default.removeObserver)
+  }
+
+  private func applyContainerEffect() {
+    if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+      let effect = UIGlassContainerEffect()
+      effect.spacing = 12
+      host.effect = effect
+    } else {
+      host.effect = nil
+    }
+  }
+
+  private static func number(_ v: Any?) -> CGFloat { CGFloat((v as? NSNumber)?.doubleValue ?? 0) }
+
+  private static func color(_ v: Any?) -> UIColor? {
+    guard let n = v as? NSNumber else { return nil }
+    let argb = UInt32(truncatingIfNeeded: n.int64Value)
+    return UIColor(red: CGFloat((argb >> 16) & 0xFF) / 255, green: CGFloat((argb >> 8) & 0xFF) / 255,
+                   blue: CGFloat(argb & 0xFF) / 255, alpha: CGFloat((argb >> 24) & 0xFF) / 255)
+  }
+
+  private func apply(_ list: [[String: Any]]) {
+    var seen = Set<String>()
+    for spec in list {
+      guard let key = spec["key"] as? String else { continue }
+      seen.insert(key)
+      let frame = CGRect(x: Self.number(spec["x"]), y: Self.number(spec["y"]),
+                         width: Self.number(spec["w"]), height: Self.number(spec["h"]))
+      let radius = Self.number(spec["r"])
+      let dark = (spec["dark"] as? Bool) ?? false
+      let tint = Self.color(spec["tint"])
+      let view: UIView
+      if let symbol = spec["symbol"] as? String {
+        let button = buttons[key] ?? makeButton(key)
+        configure(button, symbol: symbol, dark: dark, tint: tint, active: (spec["active"] as? Bool) ?? false)
+        view = button
+      } else {
+        let panel = panels[key] ?? makePanel(key)
+        style(panel, dark: dark, tint: tint, alpha: (spec["alpha"] as? NSNumber).map { CGFloat(truncating: $0) })
+        view = panel
+      }
+      view.overrideUserInterfaceStyle = dark ? .dark : .light
+      view.layer.cornerRadius = radius
+      view.layer.cornerCurve = .continuous
+      // 位置由 Flutter 逐帧驱动，这里不再叠加动画
+      if view.frame != frame { view.frame = frame }
+    }
+    for (key, v) in panels where !seen.contains(key) { v.removeFromSuperview(); panels[key] = nil }
+    for (key, b) in buttons where !seen.contains(key) { b.removeFromSuperview(); buttons[key] = nil }
+  }
+
+  private func makePanel(_ key: String) -> UIVisualEffectView {
+    let v = UIVisualEffectView(effect: nil)
+    v.clipsToBounds = true
+    v.isUserInteractionEnabled = false
+    host.contentView.addSubview(v)
+    panels[key] = v
+    return v
+  }
+
+  private func style(_ v: UIVisualEffectView, dark: Bool, tint: UIColor?, alpha: CGFloat?) {
+    if UIAccessibility.isReduceTransparencyEnabled {
+      v.effect = nil
+      v.contentView.backgroundColor = dark ? UIColor(white: 0.11, alpha: 1) : UIColor(white: 0.97, alpha: 1)
+      return
+    }
+    let fill = tint ?? alpha.map { (dark ? UIColor(white: 0.16, alpha: 1) : UIColor.white).withAlphaComponent(min(max($0, 0), 1)) }
+    if #available(iOS 26.0, *) {
+      if !(v.effect is UIGlassEffect) || (v.effect as? UIGlassEffect)?.tintColor != fill {
+        let glass = UIGlassEffect()
+        glass.tintColor = fill
+        v.effect = glass
+      }
+      v.contentView.backgroundColor = .clear
+    } else {
+      if !(v.effect is UIBlurEffect) {
+        v.effect = UIBlurEffect(style: dark ? .systemThinMaterialDark : .systemUltraThinMaterialLight)
+      }
+      v.contentView.backgroundColor = fill ?? .clear
+    }
+  }
+
+  private func makeButton(_ key: String) -> UIButton {
+    let b = UIButton(type: .system)
+    // 无障碍语义由 Flutter 侧提供，原生按钮不重复朗读
+    b.accessibilityElementsHidden = true
+    b.addAction(UIAction { [weak self] _ in
+      self?.channel.invokeMethod("tap", arguments: key)
+    }, for: .touchUpInside)
+    host.contentView.addSubview(b)
+    buttons[key] = b
+    return b
+  }
+
+  private func configure(_ b: UIButton, symbol: String, dark: Bool, tint: UIColor?, active: Bool) {
+    let image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium))
+    let fg: UIColor = dark ? .white : UIColor(white: 0.08, alpha: 1)
+    var cfg: UIButton.Configuration
+    if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+      cfg = active ? .prominentGlass() : .glass()
+      if let tint { cfg.baseBackgroundColor = tint }
+    } else {
+      cfg = .plain()
+      var bg = UIBackgroundConfiguration.clear()
+      if UIAccessibility.isReduceTransparencyEnabled {
+        bg.backgroundColor = dark ? UIColor(white: 0.11, alpha: 1) : UIColor(white: 0.97, alpha: 1)
+      } else {
+        bg.visualEffect = UIBlurEffect(style: dark ? .systemThinMaterialDark : .systemUltraThinMaterialLight)
+        bg.backgroundColor = active ? tint : nil
+      }
+      cfg.background = bg
+    }
+    cfg.image = image
+    cfg.baseForegroundColor = fg
+    cfg.cornerStyle = .capsule
+    b.configuration = cfg
+  }
 }
