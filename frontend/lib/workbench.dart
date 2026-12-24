@@ -2030,10 +2030,13 @@ extension WorkbenchAndTimetable on _Campus {
       message('一次性初始密码导出凭证已使用或已过期，如需发放请通过「用户管理 → 重置密码」单独重置');
       return false;
     }
+    final epoch = _authEpoch;
     try {
       final csv = await api.getText(
         ApiPaths.adminImportUsersExport(lastUserImportExportToken),
       );
+      // 等待期间账号已切换/登出：这份初始密码不属于现在的使用者，丢弃且不写剪贴板
+      if (epoch != _authEpoch) return false;
       updateView(() {
         lastUserImportCsvCache = csv;
         lastUserImportExportToken = '';
@@ -2498,6 +2501,7 @@ extension WorkbenchAndTimetable on _Campus {
                             lastUserImportCsvCache = '';
                             lastUserImportExportToken = '';
                           });
+                          final epoch = _authEpoch;
                           try {
                             final res = await api.send(ApiPaths.adminImportUsers, {
                               'users': users,
@@ -2509,6 +2513,11 @@ extension WorkbenchAndTimetable on _Campus {
                             );
                             final tok = safeStr(res['exportToken']);
                             final synced = await refresh();
+                            if (epoch != _authEpoch) {
+                              // 导入期间账号已切换：结果与一次性凭证不再展示给新的使用者
+                              if (c.mounted) setModalState(() => busy = false);
+                              return;
+                            }
                             final sumText = (tok.isNotEmpty
                                     ? '批量注册完成：成功 ${res['succeeded'] ?? 0} 人，失败 ${res['failed'] ?? 0} 人（请点击「获取一次性初始密码 CSV」保存初始密码，10 分钟内有效）'
                                     : '批量注册完成：成功 ${res['succeeded'] ?? 0} 人，失败 ${res['failed'] ?? 0} 人') +
@@ -2536,7 +2545,7 @@ extension WorkbenchAndTimetable on _Campus {
                             final errSum = rowsList.isNotEmpty
                                 ? '${e.message}（成功 ${e.data['succeeded'] ?? 0} 人，失败 ${e.data['failed'] ?? rowsList.length} 人）'
                                 : e.message;
-                            if (rowsList.isNotEmpty) {
+                            if (rowsList.isNotEmpty && epoch == _authEpoch) {
                               updateView(() {
                                 lastUserImportSummary = errSum;
                                 lastUserImportRows = rowsList;

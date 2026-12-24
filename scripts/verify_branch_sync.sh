@@ -7,7 +7,8 @@
 # 比对范围与 sync_branches.sh 一致：
 # - lib、web、fonts 完全镜像，两边任一侧多出或缺少文件都算不一致；
 # - pubspec.yaml、pubspec.lock；
-# - main 上 git 跟踪的 frontend/<平台> 原生文件（分支独有的 config/、build_*.sh 等不在范围内）。
+# - main 上 git 跟踪的 frontend/<平台> 原生文件，以及分支里已跟踪的同平台文件（多出的算不一致；
+#   分支独有的 config/、build_*.sh 等平台目录之外的文件不在范围内）。
 set -euo pipefail
 
 if [[ $# -ne 3 ]]; then
@@ -38,6 +39,8 @@ FILES="$(
     done
     printf '%s\n' pubspec.yaml pubspec.lock
     git -C "$MAIN_FE" ls-files -- "$PLATFORM"
+    # 分支里已跟踪、main 已不存在的原生文件同样算「分支多出」（构建产物未跟踪，不会误报）
+    git -C "$BRANCH_ROOT" ls-files -- "$PLATFORM" 2>/dev/null || true
   } | LC_ALL=C sort -u
 )"
 

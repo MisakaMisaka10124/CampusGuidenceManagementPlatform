@@ -29,11 +29,15 @@ Future<(int offsetMs, String source, String? warning)?> platformCalibrateStandar
         if (year >= 2024 && year <= 2100) {
           final midLocal = t0 + (sw.elapsedMilliseconds ~/ 2);
           final backendSrc = (body['source'] as String?) ?? 'NTP';
-          final serverWarn = (body['warning'] as String?)?.trim();
+          var serverWarn = (body['warning'] as String?)?.trim() ?? '';
+          final backendOk = body['calibrated'] != false;
+          if (!backendOk && serverWarn.isEmpty) {
+            serverWarn = '后端尚未完成标准时间校准，当前时间来自其本地时钟';
+          }
           return (
             remoteMs - midLocal,
-            'Web授时校准($backendSrc)',
-            (serverWarn != null && serverWarn.isNotEmpty) ? serverWarn : null,
+            backendOk ? 'Web授时校准($backendSrc)' : 'Web授时回退($backendSrc)',
+            serverWarn.isEmpty ? null : serverWarn,
           );
         }
       }

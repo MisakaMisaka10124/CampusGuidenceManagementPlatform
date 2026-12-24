@@ -12,6 +12,10 @@
 # - 完全共享的目录（lib、web、fonts）做镜像同步；原生壳按 main 上 git 跟踪的 frontend/android|ios
 #   文件逐个覆盖，绝不整目录删除，分支独有的 config/、build_*.sh、README、.gitignore 不会被触碰；
 #   受管文件所在目录中 main 已删除的文件会作为孤立文件一并删除。
+# - 受管原生目录（android/、ios/）按整棵子树清理：分支已跟踪、main 已不再跟踪的文件都会被删除。
+# - 运行前先 git fetch：main 必须与 origin/main 一致，目标分支不得落后于 origin/<分支>，
+#   --apply 时任何一项不满足都拒绝写入（dry-run 只告警），避免把过期内容覆盖到远端更新的分支上。
+# - --apply 写入后自动调用 verify_branch_sync.sh 逐文件比对哈希，不一致以非 0 退出。
 # - 任何清单文件缺失、目标 worktree 不在预期分支上，都会以非 0 退出。
 # - 写入后请在 worktree 中执行 flutter analyze / 构建，确认无误再由人工 commit 与 push。
 set -euo pipefail
@@ -23,7 +27,7 @@ for arg in "$@"; do
     --apply) APPLY=true ;;
     --dry-run|-n) APPLY=false ;;
     android|ios|all) TARGET="$arg" ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "未知参数：$arg" >&2; exit 2 ;;
   esac
 done
@@ -38,6 +42,23 @@ fi
 if [[ "$APPLY" == "true" && -n "$(git status --porcelain)" ]]; then
   echo "错误：main 工作区有未提交改动，请先提交。" >&2
   exit 1
+fi
+
+# 新鲜度：先取远端最新引用；apply 时取不到就拒绝，dry-run 只提示
+if ! git fetch --quiet origin 2>/dev/null; then
+  if [[ "$APPLY" == "true" ]]; then
+    echo "错误：git fetch origin 失败，无法确认 main 与目标分支是否为最新，拒绝写入。" >&2
+    exit 1
+  fi
+  echo "警告：git fetch origin 失败，以下结果基于本地已有的远端引用。" >&2
+fi
+if git show-ref --verify --quiet refs/remotes/origin/main \
+   && [[ "$(git rev-parse main)" != "$(git rev-parse origin/main)" ]]; then
+  if [[ "$APPLY" == "true" ]]; then
+    echo "错误：本地 main 与 origin/main 不一致（先 pull 或 push），拒绝写入。" >&2
+    exit 1
+  fi
+  echo "警告：本地 main 与 origin/main 不一致，同步结果可能与远端不符。" >&2
 fi
 
 MIRROR_DIRS=(lib web fonts)
@@ -64,27 +85,22 @@ cleanup_tmp() {
 }
 trap cleanup_tmp EXIT
 
-# 删除分支中与受管原生文件同目录、但 main 已不再跟踪的文件；只看受管文件所在的目录本层，
-# 原生根目录（android/、ios/）本层与其他分支独有目录不动。
+# 删除受管原生目录（android/ 或 ios/）整棵子树中、分支已跟踪但 main 已不再跟踪的文件；
+# 只看 git 跟踪的文件，构建产物与分支根目录下的独有文件（config/、build_*.sh 等）不动。
 clean_orphans() {
-  local branch="$1" wt="$2"; shift 2
-  local managed dirs d f
-  managed="$(printf '%s\n' "$@" | sort -u)"
-  dirs="$(printf '%s\n' "$@" | sed -n 's#/[^/]*$##p' | sort -u | grep -vxE 'android|ios' || true)"
-  [[ -n "$dirs" ]] || return 0
-  local tracked=""
-  while IFS= read -r d; do
-    tracked+="$(git ls-tree -r --name-only "$branch" -- "$d" | awk -v d="$d" '{ x=$0; sub(/\/[^\/]*$/, "", x); if (x == d) print }')"$'\n'
-  done <<< "$dirs"
+  local branch="$1" wt="$2" platform="$3"; shift 3
+  local f
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue
     echo "  [孤立删除] $f"
     if [[ "$APPLY" == "true" ]]; then rm -f "$wt/$f"; fi
-  done < <(comm -23 <(printf '%s' "$tracked" | sed '/^$/d' | sort -u) <(printf '%s\n' "$managed"))
+  done < <(comm -23 \
+    <(git ls-tree -r --name-only "$branch" -- "$platform" | sort -u) \
+    <(printf '%s\n' "$@" | sort -u))
 }
 
 sync_branch() {
-  local branch="$1"; shift
+  local branch="$1" platform="$2"; shift 2
   local files=("$@")
   local src="$REPO_ROOT/frontend"
 
@@ -92,6 +108,16 @@ sync_branch() {
     echo "错误：本地分支 ${branch} 不存在（先 git fetch && git branch ${branch} origin/${branch}）。" >&2
     FAILED=1
     return
+  fi
+
+  if git show-ref --verify --quiet "refs/remotes/origin/$branch" \
+     && ! git merge-base --is-ancestor "origin/$branch" "$branch"; then
+    if [[ "$APPLY" == "true" ]]; then
+      echo "错误：本地 ${branch} 落后或分叉于 origin/${branch}，请先更新本地分支，拒绝写入。" >&2
+      FAILED=1
+      return
+    fi
+    echo "警告：本地 ${branch} 落后或分叉于 origin/${branch}。" >&2
   fi
 
   local wt="$REPO_ROOT/../$(basename "$REPO_ROOT")-sync/$branch"
@@ -113,6 +139,10 @@ sync_branch() {
     fi
   elif [[ "$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$branch" ]]; then
     echo "错误：${wt} 当前不在 ${branch} 分支上，拒绝写入。" >&2
+    FAILED=1
+    return
+  elif [[ "$(git -C "$wt" rev-parse HEAD)" != "$(git rev-parse "refs/heads/$branch")" ]]; then
+    echo "错误：${wt} 的 HEAD 与本地分支 ${branch} 不一致，拒绝写入。" >&2
     FAILED=1
     return
   elif [[ "$APPLY" == "true" && -n "$(git -C "$wt" status --porcelain)" ]]; then
@@ -141,21 +171,27 @@ sync_branch() {
     fi
   done
 
-  clean_orphans "$branch" "$wt" "${files[@]}"
+  clean_orphans "$branch" "$wt" "$platform" "${files[@]}"
 
   if [[ "$APPLY" == "true" ]]; then
-    echo "  已写入 ${wt}，请在其中运行 flutter analyze 与构建，确认后再 commit / push。"
+    echo "  已写入 ${wt}，逐文件哈希比对："
+    if ! "$REPO_ROOT/scripts/verify_branch_sync.sh" "$platform" "$src" "$wt" | sed 's#^#    #'; then
+      echo "错误：写入后哈希比对不一致。" >&2
+      FAILED=1
+      return
+    fi
+    echo "  请在其中运行 flutter analyze 与构建，确认后再 commit / push。"
   else
     echo "  （dry-run：未修改任何文件）"
   fi
 }
 
 case "$TARGET" in
-  android) sync_branch androidbranch "${ANDROID_FILES[@]}" ;;
-  ios)     sync_branch iosbranch "${IOS_FILES[@]}" ;;
+  android) sync_branch androidbranch android "${ANDROID_FILES[@]}" ;;
+  ios)     sync_branch iosbranch ios "${IOS_FILES[@]}" ;;
   all)
-    sync_branch androidbranch "${ANDROID_FILES[@]}"
-    sync_branch iosbranch "${IOS_FILES[@]}"
+    sync_branch androidbranch android "${ANDROID_FILES[@]}"
+    sync_branch iosbranch ios "${IOS_FILES[@]}"
     ;;
 esac
 

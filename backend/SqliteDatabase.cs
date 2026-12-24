@@ -373,12 +373,15 @@ sealed class SqliteDatabase : ICampusDatabase {
         }
         var changed = string.Join(",", fields.Skip(1).Select(f => $"{f.Name}=excluded.{f.Name}"));
         var sql = $"INSERT INTO {table} ({RecordMapping<T>.Columns}) VALUES ({string.Join(",", fields.Select(_ => "?"))}) ON CONFLICT({key}) DO UPDATE SET {changed}";
+        // 存量里可能已有只差大小写的多行：只要它们在 after 中仍然存在就是活数据，不能当陈旧变体删掉
+        // （删除会撞上其他表对它的外键引用，导致整个事务失败）。
+        var liveKeys = new HashSet<object>(after.Select(r => fields[0].GetValue(r)!));
         foreach (var record in after) {
             var rawId = fields[0].GetValue(record)!;
             bool unchanged = false;
             if (previous.Remove(NormalizeKey(rawId), out var olds)) {
                 // SQLite keys are case-sensitive: drop stale case variants so they never coexist.
-                foreach (var o in olds.Where(o => !Equals(o.RawKey, rawId))) {
+                foreach (var o in olds.Where(o => !Equals(o.RawKey, rawId) && !liveKeys.Contains(o.RawKey))) {
                     Execute($"DELETE FROM {table} WHERE {key}=?", o.RawKey);
                 }
                 unchanged = olds.Any(o => Equals(o.RawKey, rawId) && EqualityComparer<T>.Default.Equals(o.Record, record));

@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -20,6 +21,21 @@ val allowDebugSigning = System.getenv("CAMPUS_ALLOW_DEBUG_SIGNING") == "1"
 // 按实际要打包的 variant 判定，不看命令行任务名：assemble / build / assembleProd / bundleRelease / 缩写任务名，
 // 只要任务图里有 staging 或 prod release 的 APK/AAB 打包任务，就在执行任何任务之前拦截。
 gradle.taskGraph.whenReady {
+    // dart-defines 里的 CAMPUS_ENV 必须与要打包的 flavor 一致：prod 包不能带着 dev 的接口配置出门
+    val dartEnv = (project.findProperty("dart-defines") as String?)
+        ?.split(",")
+        ?.mapNotNull { runCatching { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }.getOrNull() }
+        ?.firstOrNull { it.startsWith("CAMPUS_ENV=") }
+        ?.removePrefix("CAMPUS_ENV=")
+    if (dartEnv != null) {
+        val packagingTasks = allTasks.map { it.name }
+        for (flavor in listOf("Dev", "Staging", "Prod")) {
+            val building = packagingTasks.any { it == "package${flavor}Release" || it == "package${flavor}Debug" || it == "sign${flavor}ReleaseBundle" }
+            if (building && dartEnv != flavor.lowercase()) {
+                throw GradleException("[环境] --dart-define=CAMPUS_ENV=$dartEnv 与正在打包的 flavor ${flavor.lowercase()} 不一致，请检查构建参数")
+            }
+        }
+    }
     if (hasReleaseKeystore) return@whenReady
     val packaging = allTasks.map { it.name }.toSet()
     for (variant in listOf("ProdRelease", "StagingRelease")) {

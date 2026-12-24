@@ -589,7 +589,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       safeInt(_semesterMap['totalWeeks'], 20).clamp(4, 30);
 
   int get examStartWeek =>
-      safeInt(_semesterMap['examStartWeek'], 19).clamp(1, totalSemesterWeeks);
+      safeInt(_semesterMap['examStartWeek'], 19).clamp(1, totalSemesterWeeks + 1);
 
   int weekOfDate(DateTime d) => timeSync.weekNumberOf(d, semesterStartMonday);
 
@@ -972,6 +972,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             cal['epochMs'],
             cal['source'] as String?,
             cal['warning'] as String?,
+            cal['calibrated'] as bool?,
           );
         }
         final needsForcedPwd =
@@ -1026,7 +1027,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   /// Drops everything that belongs to the previous account, including the one-time initial
   /// password CSV and import reports, so a different user on this device can never see them.
+  /// 每次清理账号私有缓存（切换/登出）加一；跨 await 的一次性流程用它判断「结果是否还属于当前使用者」。
+  int _authEpoch = 0;
+
   void _clearPrivateCaches() {
+    _authEpoch++;
     lastUserImportSummary = '';
     lastUserImportExportToken = '';
     lastUserImportCsvCache = '';

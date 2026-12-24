@@ -1,8 +1,6 @@
-gradle-wrapper.jar
+# Gradle Wrapper（gradlew / gradlew.bat / gradle-wrapper.jar）需要入库：干净克隆后无需先跑 flutter 就能构建
 /.gradle
 /captures/
-/gradlew
-/gradlew.bat
 /local.properties
 GeneratedPluginRegistrant.java
 .cxx/

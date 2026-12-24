@@ -83,9 +83,17 @@ Future<bool> hasStoredSessionCookie() async {
   }
 }
 
+/// 删除失败不能让旧 Cookie 在下次启动时复活：重试一次，仍失败就写入空值墓碑
+/// （加载逻辑把空值视为无会话）。
 Future<void> _deleteStoredSessionQuietly() async {
+  for (var attempt = 0; attempt < 2; attempt++) {
+    try {
+      await _secureStorage.delete(key: _sessionStorageKey);
+      return;
+    } catch (_) {}
+  }
   try {
-    await _secureStorage.delete(key: _sessionStorageKey);
+    await _secureStorage.write(key: _sessionStorageKey, value: '');
   } catch (_) {}
 }
 
@@ -196,9 +204,9 @@ class MobileSession extends http.BaseClient {
             _session = cookie;
             _sessionOrigin = origin;
           }
-        } else if (!saved.endsWith('=')) {
-          // Legacy value without an origin: kept until the next response rebinds it.
-          _session = saved;
+        } else {
+          // 没有绑定来源的旧版明文 Cookie 无法确认该发给谁：直接丢弃，重新登录一次即可。
+          await _deleteStoredSessionQuietly();
         }
       }
     } catch (_) {

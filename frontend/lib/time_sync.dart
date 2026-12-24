@@ -165,6 +165,7 @@ class CampusTimeSync extends ChangeNotifier {
     dynamic serverEpochMs,
     String? backendSource, [
     String? backendWarning,
+    bool? backendCalibrated,
   ]) {
     if (serverEpochMs is! num) return;
     final remoteMs = serverEpochMs.toInt();
@@ -175,7 +176,11 @@ class CampusTimeSync extends ChangeNotifier {
     final currentCalibratedMs = localMs + _offsetMs;
     final driftFromServerMs = (remoteMs - currentCalibratedMs).abs();
     final isOffline = _lastCalibratedUtc == null || _source.contains('离线');
-    final serverWarn = (backendWarning ?? '').trim();
+    var serverWarn = (backendWarning ?? '').trim();
+    // 后端自己没校准成功时，它的时间只是本地时钟，不能当作「已校准」展示
+    if (serverWarn.isEmpty && backendCalibrated == false) {
+      serverWarn = '后端尚未完成标准时间校准，当前时间来自其本地时钟';
+    }
     // A backend running on its own offline clock must not override a direct NTP result.
     if (_source.startsWith('NTP(') && (backendSource ?? '').contains('Offline')) return;
 

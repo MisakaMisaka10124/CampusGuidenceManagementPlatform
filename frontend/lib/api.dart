@@ -235,6 +235,7 @@ class CampusApi {
   Future<RowData> send(String path, RowData body) async {
     final normalized = path.trim().replaceAll('/', '');
     final isLogout = normalized == ApiPaths.logout;
+    var logoutUnreachable = false;
     try {
       final r = await _guard(
         client.post(
@@ -261,8 +262,13 @@ class CampusApi {
         );
       }
       return decoded;
+    } on ApiException catch (e) {
+      // 没有状态码＝请求根本没到服务端（离线/超时）：服务端会话仍然有效，需要留待联网后吊销
+      if (isLogout && e.statusCode == 0) logoutUnreachable = true;
+      rethrow;
     } finally {
       if (isLogout) {
+        if (logoutUnreachable) markPendingServerLogout();
         await clearStoredSession();
       }
     }
