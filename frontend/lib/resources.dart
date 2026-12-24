@@ -2475,13 +2475,22 @@ extension Resources on _Campus {
                     tabularFigures: true,
                   ),
                   const SizedBox(height: 8),
+                  // 只统计教学教室：宿舍（房间）与场地不进分母，与后端 IsTeachingRoom 口径一致
                   for (final b in buildings.where(
-                    (b) => rooms.any((r) => r['building'] == b['id']),
+                    (b) => rooms.any(
+                      (r) =>
+                          r['building'] == b['id'] &&
+                          !const ['房间', '场地'].contains(safeStr(r['kind'])),
+                    ),
                   ))
                     Builder(
                       builder: (_) {
                         final bRooms = rooms
-                            .where((r) => r['building'] == b['id'])
+                            .where(
+                              (r) =>
+                                  r['building'] == b['id'] &&
+                                  !const ['房间', '场地'].contains(safeStr(r['kind'])),
+                            )
                             .toList();
                         final used = bRooms
                             .where(

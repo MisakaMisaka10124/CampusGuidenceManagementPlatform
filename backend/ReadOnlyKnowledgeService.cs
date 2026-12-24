@@ -424,6 +424,11 @@ static class ReadOnlyKnowledgeService {
         var teacherCandidates = guest
             ? new List<RoTeacher>()
             : snap.Teachers.Where(t => q.Contains(t.Id, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (teacherCandidates.Count > 1) {
+            // 账号 t1 是 t12 的子串：只保留最长命中，避免把「t12」误判成两位教师
+            int longestTid = teacherCandidates.Max(t => t.Id.Length);
+            teacherCandidates = teacherCandidates.Where(t => t.Id.Length == longestTid).ToList();
+        }
         if (teacherCandidates.Count == 0) {
             var byName = snap.Teachers
                 .Where(t => !string.IsNullOrWhiteSpace(t.RealName) && t.RealName.Length >= 2 && q.Contains(t.RealName, StringComparison.OrdinalIgnoreCase))
@@ -434,10 +439,15 @@ static class ReadOnlyKnowledgeService {
             }
         }
         if (teacherCandidates.Count == 0) {
-            var surnameMatch = Regex.Match(q, @"([\u4e00-\u9fa5])老师");
-            if (surnameMatch.Success) {
-                var sur = surnameMatch.Groups[1].Value;
-                teacherCandidates = snap.Teachers.Where(t => t.RealName.StartsWith(sur, StringComparison.OrdinalIgnoreCase)).ToList();
+            // 「老师」前面最多取两个字：先按复姓（欧阳老师）找，没有再退回单姓
+            int teacherWordAt = q.IndexOf("老师", StringComparison.Ordinal);
+            if (teacherWordAt > 0) {
+                var before = new string(q[..teacherWordAt].Reverse().TakeWhile(ch => ch is >= '\u4e00' and <= '\u9fa5').Take(2).Reverse().ToArray());
+                foreach (var sur in before.Length == 2 ? new[] { before, before[1..] } : new[] { before }) {
+                    if (sur.Length == 0) continue;
+                    var found = snap.Teachers.Where(t => t.RealName.StartsWith(sur, StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (found.Count > 0) { teacherCandidates = found; break; }
+                }
             }
         }
         bool teacherIntent = q.Contains("课") || q.Contains("教") || q.Contains("在哪") || q.Contains("老师");
@@ -549,12 +559,21 @@ static class ReadOnlyKnowledgeService {
         if (matchedRoom != null && roomIntent) {
             var rCourses = snap.Courses.Where(c => c.Room == matchedRoom.Id && CourseActiveOn(snap, c, targetDate)).OrderBy(c => c.Start).ToList();
             var rBookings = snap.Bookings.Where(b => b.Room == matchedRoom.Id && b.Date == targetDate && b.Status is "已通过" or "待审核").OrderBy(b => b.Start).ToList();
+            // 没有课也没有预约，不等于「空闲」：维修、考试周、假期、已过去的日期都要先说明
+            string? notFreeReason = null;
+            if (IsSlotInPast(snap, targetDate, 1439)) notFreeReason = "该日期已经过去";
+            else if (snap.CallerRole != "admin" && ExamOn(snap, targetDate) is { } examEv) notFreeReason = $"处于考试周「{examEv.Title}」，教学教室统一用于考场";
+            else if (HolidayOn(snap, targetDate) is { } holidayEv) notFreeReason = $"为停课假期「{holidayEv.Title}」，课表按假期停课，不代表教室开放";
+            else if (IsRoomUnderMaintenance(snap, matchedRoom, targetDate, 480)) notFreeReason = "有处理中的维修工单，可能无法使用";
             var items = new List<AiStructuredItem> {
                 new("room", matchedRoom.Id, RoomLabel(snap, matchedRoom),
                     $"{matchedRoom.Floor}层 · {matchedRoom.Capacity}座 · {matchedRoom.Kind} · 设备：{matchedRoom.Equipment}",
                     matchedRoom.Building, matchedRoom.Id, 1.0,
-                    [rCourses.Count == 0 && rBookings.Count == 0 ? $"{targetDate:yyyy-MM-dd} 全天空闲" : $"{targetDate:yyyy-MM-dd} 有 {rCourses.Count} 节课、{rBookings.Count} 条预约"])
+                    [rCourses.Count == 0 && rBookings.Count == 0
+                        ? (notFreeReason == null ? $"{targetDate:yyyy-MM-dd} 无排课与预约" : $"{targetDate:yyyy-MM-dd} 无排课与预约，但{notFreeReason}")
+                        : $"{targetDate:yyyy-MM-dd} 有 {rCourses.Count} 节课、{rBookings.Count} 条预约"])
             };
+            if (notFreeReason != null) parseNotes.Add($"{targetDate:yyyy-MM-dd}{notFreeReason}");
             foreach (var c in rCourses.Take(6)) {
                 items.Add(new("course", c.Id.ToString(), $"{c.Name} ({Clock(c.Start)}-{Clock(c.End)})",
                     $"{ClassLabel(snap, c.ClassId)} · {c.Teacher}", matchedRoom.Building, matchedRoom.Id, 0.9, ["排课占用"]));
@@ -633,10 +652,13 @@ static class ReadOnlyKnowledgeService {
             if (equipKw != null) condParts.Add($"含{equipKw}");
             if (matchedBuilding != null) condParts.Add($"优先{matchedBuilding.Name}");
 
-            var ans = recs.Length == 0
-                ? $"在条件「{string.Join(" · ", condParts)}」下暂未找到完全匹配的空闲教学教室，建议放宽座位数或更换时段。"
-                : $"已按「{string.Join(" · ", condParts)}」筛选并智能排序，为您推荐 {recs.Length} 间当前空闲的教学教室（点击可直接三维定位）：";
-            if (parseNotes.Count > 0) ans = $"{ans}（提示：{string.Join("；", parseNotes)}）";
+            // 时段本身不可用（考试周/已过去）时直接说原因，不再让用户去放宽座位数
+            var ans = recs.Length == 0 && !string.IsNullOrEmpty(recNotice)
+                ? $"{recNotice}。"
+                : recs.Length == 0
+                    ? $"在条件「{string.Join(" · ", condParts)}」下暂未找到完全匹配的空闲教学教室，建议放宽座位数或更换时段。"
+                    : $"已按「{string.Join(" · ", condParts)}」筛选并智能排序，为您推荐 {recs.Length} 间该时段空闲的教学教室（点击可直接三维定位）：";
+            if (parseNotes.Count > 0 && !(recs.Length == 0 && !string.IsNullOrEmpty(recNotice))) ans = $"{ans}（提示：{string.Join("；", parseNotes)}）";
             return ("empty-rooms", ans, recs, [$"数据来源：Rooms + Courses + Bookings + Repairs 实时占用演算（{snap.SemesterName}）"]);
         }
 
@@ -803,6 +825,11 @@ static class ReadOnlyKnowledgeService {
             if (!string.IsNullOrWhiteSpace(req.ClassId) && string.Equals(c.ClassId, req.ClassId, StringComparison.OrdinalIgnoreCase)) {
                 conflicts.Add(new("班级", "high", $"班级时段冲突：{ClassLabel(snap, c.ClassId)} 同一时间已有「{c.Name}」", c.Id.ToString()));
             }
+        }
+
+        // 周次延伸到考试周：教学教室考试周统一用于考场（只在调用方明确给了结束周时提示，默认学期末不算）
+        if (req.EndWeek.HasValue && snap.ExamStartWeek <= snap.TotalWeeks && ew >= snap.ExamStartWeek) {
+            conflicts.Add(new("考试周", "medium", $"结束周为第 {ew} 周，已进入考试周（第 {snap.ExamStartWeek} 周起），教学教室考试周统一用于考场", req.Room));
         }
 
         // 5-6. Dated bookings and in-progress maintenance on the weeks this course would actually run

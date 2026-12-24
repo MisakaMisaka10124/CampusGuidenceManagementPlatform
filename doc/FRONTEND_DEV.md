@@ -29,11 +29,11 @@ frontend/
 │   ├── build_config.dart         # 编译期配置（应用名称、环境标识；后端地址统一见 api_config.dart）
 │   └── scene/
 │       ├── scene.dart            # 条件导出三维场景组件
-│       ├── browser.dart          # Web 端 HtmlElementView iframe 桥接（postMessage 同源校验双向通信，v=16）
-│       └── native.dart           # iOS/Android 本地 127.0.0.1 回环 HTTP 资产服务 + 原生 WebView 桥接（v=16）；桌面端提供二维交互式校园平面沙盘
+│       ├── browser.dart          # Web 端 HtmlElementView iframe 桥接（postMessage 同源校验双向通信，v=17）
+│       └── native.dart           # iOS/Android 本地 127.0.0.1 回环 HTTP 资产服务 + 原生 WebView 桥接（v=17）；桌面端提供二维交互式校园平面沙盘
 └── web/
     ├── index.html                # Web 入口（仅清理自身旧版本缓存）
-    ├── scene.html                # WebGL 2 三维校园承载页、#fx 粒子层与磨砂标注/疏散覆盖层样式（scene.js?v=16）
+    ├── scene.html                # WebGL 2 三维校园承载页、#fx 粒子层与磨砂标注/疏散覆盖层样式（scene.js?v=17）
     ├── scene.js                  # WebGL 2 渲染器、95 个 OBB 遮挡消隐、首次 FPV 运镜、C5 昼夜光照与雨雪雾氛围（无楼体染色、无夜间窗灯）、C6 应急疏散覆盖层
     └── scene-assets/             # scene.json / campus.bin.gz / materials.jpg / skybox.jpg / campus.webp
 ```
@@ -87,7 +87,7 @@ frontend/
   1. 初始镜头定位于上南下北高空俯视图（`TOP_YAW = Math.PI, TOP_PITCH = 1.495, TOP_DIST = 760`）；
   2. 沿三维三次贝塞尔曲线（含轻微无人机侧倾 `fpvRoll`）俯冲拉平至正对北大门与 `A座教学楼` 的主视角（`HERO_YAW = 2.7624, HERO_PITCH = 0.29, HERO_DIST = 215`）；
   3. 任意鼠标/触摸打断立即启动 260ms 平滑落位插值接管镜头，避免突兀跳变；侧边栏不提供重复触发按钮。
-- **纯净建筑渲染、氛围增强与标注（`v=16`）**：
+- **纯净建筑渲染、氛围增强与标注（`v=17`）**：
   - 建筑本体保持原生材质与光影（严禁对楼体做红黄绿染色）；`C5` 仅调整天空/太阳/环境光照、雾效（不做夜间窗格亮灯），并在 `#fx` 叠加雨/雪/雾气象粒子。
   - `C6` 在 `#overlay` 投射警戒封控圈、避险疏散通道与集结点标识。
   - 地图标注与点击拾取统一仅针对建筑物（`A座教学楼`、`B座教学楼`、`C座教学楼`、`一公寓`～`五公寓`、`艺体中心`、`学生食堂`、`小食堂`），不标注或误选桥梁与露天运动场地；采用 DOM 复用池、95 个 OBB 射线遮挡消隐、近到远深度排序防重叠与 `postMessage` 同源校验。
@@ -127,5 +127,5 @@ flutter build web --no-web-resources-cdn
 ```
 
 > 约定：
-> 1. 修改 `frontend/web/scene.js` 后，需同步递增 `frontend/web/scene.html`、`frontend/web/scene.js`、`frontend/lib/scene/browser.dart` 与 `frontend/lib/scene/native.dart` 中的 `v=16` 版本号并重新执行 `flutter build web`，避免缓存旧脚本。
+> 1. 修改 `frontend/web/scene.js` 后，需同步递增 `frontend/web/scene.html`、`frontend/web/scene.js`、`frontend/lib/scene/browser.dart` 与 `frontend/lib/scene/native.dart` 中的 `v=17` 版本号并重新执行 `flutter build web`，避免缓存旧脚本。
 > 2. 同步代码至 `android` / `ios` 独立构建分支时，**严禁 `git merge`**，请使用仓库根目录的 `./scripts/sync_branches.sh all`（默认 dry-run）预检，再 `./scripts/sync_branches.sh --apply all` 写入 worktree，分别 analyze / 构建后各自提交。

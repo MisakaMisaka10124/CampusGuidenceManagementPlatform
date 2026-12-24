@@ -1,0 +1,55 @@
+name: CI
+
+# 最小 CI：main 的每次推送与 PR 都跑静态分析、单元测试与构建。
+# 不含 iOS（需要 macOS 与签名环境）和 Android 原生构建（原生壳在各自分支）。
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.50.1'
+  DOTNET_VERSION: '10.0.x'
+
+jobs:
+  frontend:
+    name: 前端（analyze + test + Web 构建）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: 分析、测试、构建
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build web --release --no-web-resources-cdn --dart-define=CAMPUS_ENV=dev
+
+  backend:
+    name: 后端（SQLite / MySQL 构建 + 单元测试）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - name: 构建与测试
+        run: |
+          set -euo pipefail
+          dotnet build backend/Campus.csproj -warnaserror
+          dotnet build backend/Campus.csproj -warnaserror -p:DatabaseProvider=MySql
+          dotnet test tests/Campus.Tests/Campus.Tests.csproj

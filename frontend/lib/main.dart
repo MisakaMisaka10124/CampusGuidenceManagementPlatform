@@ -306,6 +306,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   int evacFocusCount = 0;
   RowData? weatherInfo;
   List<List<List<double>>> evacRoutes = const [];
+  String _buildingsSignature = '';
   List<_BookingTemplate> bookingTemplates = const [];
   final ValueNotifier<int> dataRevision = ValueNotifier<int>(0);
   final ValueNotifier<int> clockRevision = ValueNotifier<int>(0);
@@ -361,6 +362,26 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   );
 
   Offset revealCenter = Offset.zero;
+
+  /// 建筑坐标/名称变了：清掉通道缓存，并让正在进行的推演按新数据重新算通道，而不是继续画旧线。
+  void _refreshEvacRoutesIfBuildingsChanged() {
+    final sig = jsonEncode(rows('buildings'));
+    if (sig == _buildingsSignature) return;
+    final first = _buildingsSignature.isEmpty;
+    _buildingsSignature = sig;
+    if (first) return;
+    CampusNavigator.clearCache();
+    if (!evacActive) return;
+    final target = _buildingById[evacIncidentId];
+    if (target == null) return;
+    evacRoutes = CampusNavigator.buildEvacuationRoutes(
+      incidentBuilding: target,
+      assemblyPointId: evacAssemblyId,
+      blockRadius: evacBlockRadius,
+      buildings: rows('buildings'),
+    );
+    evacFocusCount++;
+  }
 
   void _rebuildDataIndexes(RowData? fresh) {
     if (fresh == null) {
@@ -547,8 +568,18 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       onlyFree = false;
       if (resetDate) {
         date = campusToday;
+        _applyCurrentSlot();
       }
     });
+  }
+
+  /// 把时段回到校园标准时间的下一个半点（并视为用户没有手动选过时段）。
+  void _applyCurrentSlot() {
+    final now = campusNow;
+    final nextStart = (((now.hour * 60 + now.minute + 29) ~/ 30) * 30).clamp(480, 1350);
+    start = nextStart;
+    end = (nextStart + 90).clamp(30, 1440);
+    _userPickedSlot = false;
   }
 
   List<RowData> rows(String k) => _rowsCache[k] ?? const [];
@@ -829,10 +860,14 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
   }
 
+  int _weatherSeq = 0;
+
   Future<void> _loadWeather({bool showNotice = false}) async {
+    final seq = ++_weatherSeq;
     try {
       final w = await api.weather();
-      if (mounted) {
+      // 定时刷新的慢响应不能盖掉之后手动「立即同步」拿到的新数据
+      if (mounted && seq == _weatherSeq) {
         setState(() => weatherInfo = w);
         if (showNotice) {
           message('已同步气象：${safeStr(w['label'], '晴朗')} ${w['tempC'] ?? '--'}°C');
@@ -960,7 +995,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   Future<bool> _refreshOnce(int version) async {
     try {
-      await api.flushPendingLogout();
+      // 待吊销的登出请求失败（5xx/限流）不能挡住数据刷新
+      try {
+        await api.flushPendingLogout();
+      } catch (_) {}
       final fresh = await api.state();
       if (mounted && version == requestVersion) {
         final prevUser = safeStr(data?['user']);
@@ -980,6 +1018,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         setState(() {
           data = fresh;
           _rebuildDataIndexes(fresh);
+          _refreshEvacRoutesIfBuildingsChanged();
           error = '';
           syncStale = false;
           if (!needsForcedPwd) _promptedForcePassword = false;
@@ -1286,7 +1325,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             onSelect: () {
               collapseGlobalSearch();
               choose(bId, locate: true);
-              resetRoomFilters(building: bId, query: rName, finder: false);
+              // 徽标按「现在」判定，弹窗也要落在现在的时段，两者才一致
+              resetRoomFilters(building: bId, query: rName, finder: false, resetDate: true);
               go(3);
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (mounted) schedule(r);

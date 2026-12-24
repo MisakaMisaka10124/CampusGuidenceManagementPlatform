@@ -3,16 +3,25 @@ import array, gzip, io, json, math, random, struct
 from pathlib import Path
 from PIL import Image
 
-root = Path(__file__).resolve().parents[1]
-out = root / 'frontend/web/scene-assets'
-out.mkdir(parents=True, exist_ok=True)
+import os, shutil, sys
 
-glb_path = root / 'exports/campus_model.glb'
-if not glb_path.exists():
-    glb_path = root / 'model/campus_model.glb'
+root = Path(__file__).resolve().parents[1]
+final_out = root / 'frontend/web/scene-assets'
+# 先写到临时目录，全部成功后再替换，中途失败不会把已提交的资源改成半成品
+out = root / 'frontend/web/scene-assets.build'
+
+glb_path = next((p for p in (root / 'exports/campus_model.glb', root / 'model/campus_model.glb') if p.exists()), None)
+if glb_path is None:
+    sys.exit('找不到模型文件：需要 exports/campus_model.glb 或 model/campus_model.glb（二者均不在仓库中，需自行放置）')
 
 print('Reading GLB:', glb_path)
 with glb_path.open('rb') as f:
+    if f.read(4) != b'glTF':
+        sys.exit(f'{glb_path} 不是有效的 GLB 文件（缺少 glTF 文件头）')
+    if struct.unpack('<I', f.read(4))[0] != 2:
+        sys.exit(f'{glb_path} 不是 glTF 2.0')
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
     f.seek(12)
     size, _ = struct.unpack('<II', f.read(8))
     g = json.loads(f.read(size))
@@ -203,3 +212,12 @@ with gzip.open(out / 'campus.bin.gz', 'wb', compresslevel=5) as o:
 (out / 'scene.json').write_text(json.dumps(manifest, separators=(',', ':')))
 print('Scene ready:', len(manifest), 'meshes,', round(len(meshdata) / 1024 / 1024, 2), 'MB raw,',
       round((out / 'campus.bin.gz').stat().st_size / 1024 / 1024, 2), 'MB gz')
+
+# 全部生成成功后才替换正式资源
+final_out.mkdir(parents=True, exist_ok=True)
+for name in ('skybox.jpg', 'materials.jpg', 'campus.bin.gz', 'scene.json'):
+    if (out / name).exists():
+        os.replace(out / name, final_out / name)
+shutil.rmtree(out, ignore_errors=True)
+print('已更新', final_out)
+print('提醒：场景资源已变化，请把 scene.js、scene.html、lib/scene/browser.dart、lib/scene/native.dart 里的 v=N 同时加一，否则浏览器会读到旧缓存。')

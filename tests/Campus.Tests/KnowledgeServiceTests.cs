@@ -1,0 +1,92 @@
+using Xunit;
+
+public class KnowledgeServiceTests {
+    // 2026-03-02 是周一，作为第 1 周；第 17 周起是考试周（2026-06-22 起）
+    static readonly DateTimeOffset Now = new(2026, 3, 10, 9, 0, 0, TimeSpan.FromHours(8));
+
+    static Account Teacher(string name, string real) =>
+        new(name, "teacher", real, name + "-code", "", "", "s", "h", 0, 0);
+
+    static State Base() {
+        var s = new State();
+        s.SetMeta("semester.startDate", "2026-03-02");
+        s.SetMeta("semester.totalWeeks", "20");
+        s.SetMeta("semester.examStartWeek", "17");
+        s.Buildings.AddRange([
+            new Building("b1", "第一教学楼", "教学", 3, 0, 0),
+            new Building("b2", "第二教学楼", "教学", 3, 10, 10)
+        ]);
+        s.Rooms.AddRange([
+            new Room("b1101", "b1", 1, "101", 60, "教室", "投影"),
+            new Room("b2101", "b2", 1, "101", 60, "教室", "投影")
+        ]);
+        return s;
+    }
+
+    static Task<AiQueryResult> Ask(State s, string q, Account? caller = null) =>
+        ReadOnlyKnowledgeService.QueryAsync(s.ToReadOnlySnapshot(caller, Now), q, new LlmRuntimeConfig(false, "", "", ""), default);
+
+    [Fact]
+    public async Task SameSurnameTeachersAreAskedBackNotPickedSilently() {
+        var s = Base();
+        s.Users.AddRange([Teacher("wang1", "王一"), Teacher("wang2", "王二")]);
+        var admin = new Account("root", "admin", "管理员", "a", "", "", "s", "h", 0, 0);
+        var r = await Ask(s, "王老师周四在哪上课", admin);
+        Assert.Equal("teacher-ambiguous", r.Intent);
+        Assert.Equal(2, r.Items.Length);
+    }
+
+    [Fact]
+    public async Task CompoundSurnameIsRecognised() {
+        var s = Base();
+        s.Users.AddRange([Teacher("ou1", "欧阳明"), Teacher("wang1", "阳光")]);
+        var admin = new Account("root", "admin", "管理员", "a", "", "", "s", "h", 0, 0);
+        var r = await Ask(s, "欧阳老师这周有什么课", admin);
+        Assert.Equal("teacher-schedule", r.Intent);
+    }
+
+    [Fact]
+    public async Task AccountIdPrefixDoesNotCauseFalseAmbiguity() {
+        var s = Base();
+        s.Users.AddRange([Teacher("t1", "赵甲"), Teacher("t12", "钱乙")]);
+        var admin = new Account("root", "admin", "管理员", "a", "", "", "s", "h", 0, 0);
+        var r = await Ask(s, "t12 的课表", admin);
+        Assert.Equal("teacher-schedule", r.Intent);
+    }
+
+    [Fact]
+    public async Task SameNameRoomsInDifferentBuildingsAreAskedBack() {
+        var s = Base();
+        var r = await Ask(s, "101今天有什么课");
+        Assert.Equal("room-ambiguous", r.Intent);
+        Assert.Equal(2, r.Items.Length);
+    }
+
+    [Fact]
+    public async Task RoomScheduleDoesNotCallHolidayRoomFree() {
+        var s = Base();
+        s.CalendarEvents.Add(new CalendarEvent(Guid.NewGuid(), "清明节", new DateOnly(2026, 3, 10), new DateOnly(2026, 3, 10), "holiday"));
+        var r = await Ask(s, "第一教学楼101今天有什么课");
+        Assert.Equal("room-schedule", r.Intent);
+        Assert.DoesNotContain("全天空闲", string.Join("", r.Items.SelectMany(i => i.Reasons)));
+        Assert.Contains("假期", r.Answer);
+    }
+
+    [Fact]
+    public async Task RoomScheduleMentionsMaintenance() {
+        var s = Base();
+        s.Repairs.Add(new Repair(Guid.NewGuid(), "b1", "b1101", "空调坏了", "x", Now, "处理中", ""));
+        var r = await Ask(s, "第一教学楼101今天有什么课");
+        Assert.Equal("room-schedule", r.Intent);
+        Assert.Contains("维修", r.Answer);
+    }
+
+    [Fact]
+    public void ConflictAnalysisFlagsExamWeekWhenEndWeekIsExplicit() {
+        var s = Base();
+        var snap = s.ToReadOnlySnapshot(null, Now);
+        var a = ReadOnlyKnowledgeService.AnalyzeCourseConflicts(snap,
+            new CourseConflictRequest(null, "b1101", 1, 600, 690, "数学", "", null, null, 1, 18, 0, null, null));
+        Assert.Contains(a.Conflicts, c => c.Type == "考试周");
+    }
+}

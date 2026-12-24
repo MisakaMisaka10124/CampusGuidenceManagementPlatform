@@ -2101,11 +2101,7 @@ static object BuildAnalyticsPayload(State s, DateTimeOffset now) {
         var bCourses = s.Courses.Where(c => bRoomIds.Contains(c.Room)).ToList();
         var bBookings = s.Bookings.Where(bk => bRoomIds.Contains(bk.Room)).ToList();
         var bRepairs = s.Repairs.Where(rp => rp.Building == b.Id).ToList();
-        double weeklyMinutes = bCourses.Sum(c => Math.Max(0, c.End - c.Start));
-        double weeklyCapacityMinutes = Math.Max(1, bRooms.Count(s.IsTeachingRoom) * 5 * 480);
-        double utilizationPct = bRooms.Any(s.IsTeachingRoom)
-            ? Math.Round(Math.Min(100.0, weeklyMinutes / weeklyCapacityMinutes * 100.0), 1)
-            : 0.0;
+        double utilizationPct = s.TeachingUtilizationPct(bRooms, bCourses);
         return new {
             buildingId = b.Id,
             buildingName = b.Name,
@@ -2205,9 +2201,7 @@ app.MapGet(ApiRoutes.AdminAnalyticsExport, (HttpContext c) => {
             var bCourses = s.Courses.Where(x => ids.Contains(x.Room)).ToList();
             var bBooks = s.Bookings.Where(x => ids.Contains(x.Room)).ToList();
             var bReps = s.Repairs.Where(x => x.Building == b.Id).ToList();
-            double weeklyMin = bCourses.Sum(x => Math.Max(0, x.End - x.Start));
-            double capMin = Math.Max(1, bRooms.Count(s.IsTeachingRoom) * 5 * 480);
-            double util = bRooms.Any(s.IsTeachingRoom) ? Math.Round(Math.Min(100.0, weeklyMin / capMin * 100.0), 1) : 0.0;
+            double util = s.TeachingUtilizationPct(bRooms, bCourses);
             sb.AppendLine(string.Join(",",
                 Esc(b.Id), Esc(b.Name), Esc(b.Kind),
                 bRooms.Count, bCourses.Count, bBooks.Count,
@@ -3805,6 +3799,22 @@ class State {
 
     /// 本次事务里 sweep 产生、但调用方未必会 bump 的变更数；Store.Change 据此补 bump，保证各端能感知。
     public int UnversionedMutations;
+
+    /// 周均教学分钟数：只算教学教室里周一至周五的课，单/双周课按半周计；宿舍、场地与周末课不进来。
+    public double WeeklyTeachingMinutes(IEnumerable<Course> courses) {
+        var teachingIds = Rooms.Where(IsTeachingRoom).Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return courses
+            .Where(c => c.Day is >= 1 and <= 5 && teachingIds.Contains(c.Room))
+            .Sum(c => Math.Max(0, c.End - c.Start) * (c.WeekType == 0 ? 1.0 : 0.5));
+    }
+
+    /// 教学周利用率：分子与分母都只含教学教室（5 天 × 480 分钟/间），上限 100%。
+    public double TeachingUtilizationPct(IEnumerable<Room> rooms, IEnumerable<Course> courses) {
+        int teaching = rooms.Count(IsTeachingRoom);
+        if (teaching == 0) return 0.0;
+        double capacity = teaching * 5 * 480.0;
+        return Math.Round(Math.Min(100.0, WeeklyTeachingMinutes(courses) / capacity * 100.0), 1);
+    }
 
     /// 账号被禁用后释放其占用：取消未来的预约与候补，空出的时段交给排队中的候补递补。
     public void ReleaseDisabledUser(string name, DateTimeOffset now) {

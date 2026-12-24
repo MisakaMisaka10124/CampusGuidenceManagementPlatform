@@ -1547,6 +1547,8 @@ extension WorkbenchAndTimetable on _Campus {
                   actionText: '放宽找房条件',
                   actionIcon: Icons.refresh_rounded,
                   onAction: () => updateView(() {
+                    date = campusToday;
+                    _applyCurrentSlot();
                     finderMinSeats = 0;
                     finderDurationMin = 90;
                     finderNeedProjector = false;
@@ -1672,7 +1674,14 @@ extension WorkbenchAndTimetable on _Campus {
                                   reserve(r);
                                 },
                               ),
-                              onTap: () => schedule(r),
+                              onTap: () {
+                                // 列表上显示与判定的是 checkStart，打开房间时也用同一个时段
+                                updateView(() {
+                                  start = checkStart;
+                                  end = reqEnd;
+                                });
+                                schedule(r);
+                              },
                             );
                           },
                         ),
@@ -4428,7 +4437,7 @@ extension WorkbenchAndTimetable on _Campus {
                         children: [
                           label(
                             conflicts.isEmpty
-                                ? '校验通过：教室 / 教师 / 班级 / 设备四维零冲突！'
+                                ? '校验通过：教室 / 教师 / 班级 / 设备 / 预约 / 维护均无冲突！'
                                 : '检出 ${conflicts.length} 项排课冲突：',
                             size: 13.5,
                             weight: FontWeight.w700,
@@ -4886,13 +4895,16 @@ extension WorkbenchAndTimetable on _Campus {
     bool busy = false;
     String err = '';
 
+    int fetchSeq = 0;
     Future<void> fetch(void Function(VoidCallback) setM) async {
+      final seq = ++fetchSeq;
       setM(() {
         loading = true;
         err = '';
       });
       try {
         final res = await api.getJson(ApiPaths.adminBackups);
+        if (seq != fetchSeq) return;
         setM(() {
           supports = res['supportsSnapshot'] == true;
           note = safeStr(res['note']);
@@ -4902,6 +4914,7 @@ extension WorkbenchAndTimetable on _Campus {
           loading = false;
         });
       } catch (e) {
+        if (seq != fetchSeq) return;
         setM(() {
           err = e.toString().replaceFirst('Exception: ', '');
           loading = false;
@@ -5076,10 +5089,13 @@ extension WorkbenchAndTimetable on _Campus {
     bool busy = false;
     List<RowData> archives = const [];
 
+    int fetchSeq = 0;
     Future<void> fetch(void Function(VoidCallback) setM) async {
+      final seq = ++fetchSeq;
       setM(() => loading = true);
       try {
         final res = await api.getJson(ApiPaths.adminArchives);
+        if (seq != fetchSeq) return;
         setM(() {
           archives = (res['items'] as List? ?? const [])
               .map((e) => Map<String, dynamic>.from(e as Map))
@@ -5087,6 +5103,7 @@ extension WorkbenchAndTimetable on _Campus {
           loading = false;
         });
       } catch (_) {
+        if (seq != fetchSeq) return;
         setM(() => loading = false);
       }
     }
@@ -5225,11 +5242,14 @@ extension WorkbenchAndTimetable on _Campus {
     bool loading = true;
     bool busy = false;
 
+    int fetchSeq = 0;
     Future<void> fetch(void Function(VoidCallback) setM) async {
+      final seq = ++fetchSeq;
       setM(() => loading = true);
       try {
         final kRes = await api.getJson(ApiPaths.adminApiKeys);
         final sRes = await api.getJson(ApiPaths.ssoStatus);
+        if (seq != fetchSeq) return;
         setM(() {
           keys = (kRes['items'] as List? ?? const [])
               .map((e) => Map<String, dynamic>.from(e as Map))
@@ -5238,6 +5258,7 @@ extension WorkbenchAndTimetable on _Campus {
           loading = false;
         });
       } catch (_) {
+        if (seq != fetchSeq) return;
         setM(() => loading = false);
       }
     }

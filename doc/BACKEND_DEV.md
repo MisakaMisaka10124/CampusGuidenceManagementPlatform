@@ -40,7 +40,7 @@ backend/
 - **切换逻辑**：`database.props` 给出默认值 `Sqlite`，`Campus.csproj` 依 `DatabaseProvider` 定义 `DB_SQLITE` / `DB_MYSQL` 编译符号并 `Compile Remove` 另一个驱动文件，非法值直接编译失败。运行期不存在双库切换或回退。
 - **首次启动建库**：SQLite 在 `CAMPUS_DATA` 下自动创建 `campus.db`；MySQL 先用原连接串探测，若返回 `UnknownDatabase` 则以去掉 `Database` 的连接执行 `CREATE DATABASE IF NOT EXISTS ... utf8mb4_unicode_ci`（账号需有建库权限），之后两者都自动建表、迁移并写入种子数据。两库数据互不迁移；`VACUUM INTO` 热快照与回滚仅 SQLite（`SupportsFileSnapshot`）。
 
-### 2.2 核心数据表（单一数据源，SQLite / MySQL 16 表 100% 同步）
+### 2.2 核心数据表（单一数据源，SQLite / MySQL 16 表同名同结构，各自由 `EnsureSchema` 建立）
 | 表名 | 主键 | 说明 |
 | :--- | :--- | :--- |
 | `Users` | `Name` | 用户账号、PBKDF2 密码哈希、`Role`（`admin`/`dept_admin`/`maintainer`/`observer`/`teacher`/`student`/`disabled`）、`RealName`、唯一 `Code`、`ClassId`、`Phone`、`SessionVersion`、`MustChangePassword`、细粒度 `Permissions` 令牌串 |

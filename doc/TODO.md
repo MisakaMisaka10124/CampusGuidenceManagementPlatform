@@ -39,7 +39,7 @@
 - [x] **E6 开放同步接口**：提供 `X-API-Key`（SHA-256 + 常量时间比对）只读增量快照接口 `/api/open/sync/snapshot` 与 API Key 生命周期管理。
 - [ ] **E6 统一身份认证（SSO）**：目前未实现，`/api/sso/status` 如实返回 `implemented=false`，`/api/sso/callback` 返回 501；接入 CAS/OIDC 前不得宣称支持。
 - [x] **E7 动态运营配置中心**：将预约提前天数、单人待审配额、待审超时释放时长、公告字数上限、AI 频控与外部大模型参数改为管理员后台动态可配。
-- [x] **Web / iOS / Android 构建回归**：Web `flutter build web`、Android staging release（R8）、iOS 模拟器构建均已通过。
+- [ ] **构建回归自动化**：Web / Android / iOS 构建目前由开发者本地手动验证，尚无 CI 覆盖 iOS；`.github/workflows/ci.yml` 只跑 analyze、测试与 Web 构建、后端构建。
 - [ ] **macOS 原生工程**：仓库未生成 `frontend/macos/`，桌面端仍为二维沙盘。
 - [x] **MySQL 实库验证**：MySQL 8.4 容器上首次启动自动建库（utf8mb4）、建 16 表并写入种子数据，二次启动复用已有库且不重复写种子。
 - [ ] **F-72 多实例一致性**：`Store` 仍为全表读入 + 差量写回的单实例模型，多实例部署需改为行级读写与乐观锁。
