@@ -5198,7 +5198,9 @@ static class CaptchaBank {
         }
 
         var clientEntries = items
-            .Where(kv => kv.Value.Ip == ip)
+            .Where(kv => string.IsNullOrEmpty(clientCookie)
+                ? kv.Value.Ip == ip
+                : kv.Value.ClientCookie == clientCookie)
             .OrderBy(kv => kv.Value.Seq)
             .ToList();
         int overflow = clientEntries.Count - (MaxPerClientItems - 1);
@@ -5226,8 +5228,10 @@ static class CaptchaBank {
         if (!items.TryRemove(id.Trim(), out var entry)) return false;
         if (entry.Exp < CampusClock.UtcNow) return false;
         if (!string.Equals(entry.Purpose, expectedPurpose, StringComparison.OrdinalIgnoreCase)) return false;
-        if (entry.Ip != ip) return false;
-        if (!string.IsNullOrEmpty(entry.ClientCookie) && entry.ClientCookie != clientCookie) return false;
+        // CDN 后面同一客户端的出口 IP 会逐请求变化，手机切网也会变：有客户端 Cookie 时只按 Cookie 绑定
+        if (!string.IsNullOrEmpty(entry.ClientCookie)) {
+            if (entry.ClientCookie != clientCookie) return false;
+        } else if (entry.Ip != ip) return false;
         var normalized = input.Trim().ToUpperInvariant();
         return CryptographicOperations.FixedTimeEquals(HashText(normalized), entry.Hash);
     }
