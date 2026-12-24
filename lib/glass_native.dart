@@ -130,13 +130,21 @@ String buildCampusShareUrl(Map<String, String> params, String fallbackOrigin) {
 
 Map<String, String> readInitialShareParams() => const {};
 
+/// [alpha] 作为原生玻璃的着色层不透明度（iOS 26 为 `UIGlassEffect.tintColor`，旧系统为模糊层上的底色）。
+/// 模糊半径无法传给 `UIGlassEffect`，由系统决定，见 `Glass` 中的 debug 提示。
 class AppleNativeGlassLayer extends StatelessWidget {
   final double radius;
   final bool dark;
+  final double? alpha;
+  final bool interactive;
+  final Color? tint;
   const AppleNativeGlassLayer({
     super.key,
     required this.radius,
     required this.dark,
+    this.alpha,
+    this.interactive = false,
+    this.tint,
   });
 
   @override
@@ -144,9 +152,17 @@ class AppleNativeGlassLayer extends StatelessWidget {
     if (!Platform.isIOS) return const SizedBox.shrink();
     return IgnorePointer(
       child: UiKitView(
-        key: ValueKey('ios-glass-$dark-${radius.round()}'),
+        key: ValueKey(
+          'ios-glass-$dark-${radius.round()}-${alpha?.toStringAsFixed(2)}-$interactive-${tint?.toARGB32()}',
+        ),
         viewType: 'cn.campusatlas/liquid_glass',
-        creationParams: <String, dynamic>{'radius': radius, 'dark': dark},
+        creationParams: <String, dynamic>{
+          'radius': radius,
+          'dark': dark,
+          'alpha': ?alpha,
+          'interactive': interactive,
+          'tint': ?tint?.toARGB32(),
+        },
         creationParamsCodec: const StandardMessageCodec(),
       ),
     );

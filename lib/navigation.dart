@@ -91,6 +91,9 @@ class CampusNavigator {
   static Float32List? _clearancePenalty;
   static final Map<String, List<List<double>>> _routeCache = {};
 
+  /// 建筑数据变化后调用：旧缓存里的通道是按旧坐标算的，不能继续复用。
+  static void clearCache() => _routeCache.clear();
+
   static Uint8List _ensureGrid() {
     if (_grid != null) return _grid!;
     final rle = base64Decode(_rleBase64);

@@ -145,7 +145,10 @@ Future<(int offsetMs, String source, String? warning)?> platformCalibrateStandar
         if (year >= 2024 && year <= 2100) {
           final midLocal = t0 + (sw.elapsedMilliseconds ~/ 2);
           final src = (body['source'] as String?) ?? 'ServerNTP';
-          final serverWarn = (body['warning'] as String?)?.trim() ?? '';
+          var serverWarn = (body['warning'] as String?)?.trim() ?? '';
+          if (serverWarn.isEmpty && body['calibrated'] == false) {
+            serverWarn = '后端尚未完成标准时间校准，当前时间来自其本地时钟';
+          }
           final warn = ntpRejectReason ??
               (serverWarn.isNotEmpty
                   ? serverWarn

@@ -14,6 +14,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.BinaryMessenger
@@ -104,7 +106,27 @@ class AndroidSceneWebView(
     private fun loadPinned(url: String) {
         if (pinnedPort == -1) pinnedPort = loopbackPort(url)
         lastSceneUrl = url
+        installBridge(webView)
         webView.loadUrl(url)
+    }
+
+    /// 只接受场景页主框架、且来源为钉定端口的消息。
+    private fun installBridge(view: WebView) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        val origin = "http://127.0.0.1:$pinnedPort"
+        WebViewCompat.removeWebMessageListener(view, "CampusBridge")
+        WebViewCompat.addWebMessageListener(view, "CampusBridge", setOf(origin)) { source, message, sourceOrigin, isMainFrame, _ ->
+            val msg = message.data
+            if (!disposed &&
+                source === webView &&
+                isMainFrame &&
+                sourceOrigin.toString() == origin &&
+                isScenePage(source.url) &&
+                msg != null
+            ) {
+                channel.invokeMethod("onEvent", msg)
+            }
+        }
     }
 
     private fun createWebView(): WebView {
@@ -133,16 +155,20 @@ class AndroidSceneWebView(
             cacheMode = WebSettings.LOAD_NO_CACHE
             mediaPlaybackRequiresUserGesture = false
         }
-        view.addJavascriptInterface(object {
-            @JavascriptInterface
-            fun postMessage(msg: String) {
-                mainHandler.post {
-                    if (!disposed && view === webView && isScenePage(view.url)) {
-                        channel.invokeMethod("onEvent", msg)
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            // 旧版 WebView 没有 WebMessageListener，JavascriptInterface 无法区分调用框架；
+            // scene.html 的 CSP 为 frame-src 'none'，页面内不会出现子框架。
+            view.addJavascriptInterface(object {
+                @JavascriptInterface
+                fun postMessage(msg: String) {
+                    mainHandler.post {
+                        if (!disposed && view === webView && isScenePage(view.url)) {
+                            channel.invokeMethod("onEvent", msg)
+                        }
                     }
                 }
-            }
-        }, "CampusBridge")
+            }, "CampusBridge")
+        }
         container.addView(
             view,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -181,10 +207,14 @@ class AndroidSceneWebView(
                     if (!jsonStr.isNullOrEmpty() && isScenePage(webView.url)) {
                         val wrapped = JSONArray().put(jsonStr).toString()
                         webView.evaluateJavascript(
-                            "if(window.receiveCampusConfig){window.receiveCampusConfig(($wrapped)[0]);}",
-                            null
-                        )
-                        result.success(null)
+                            "(function(){if(!window.receiveCampusConfig)return false;window.receiveCampusConfig(($wrapped)[0]);return true;})()"
+                        ) { applied ->
+                            when {
+                                disposed -> Unit
+                                applied == "true" -> result.success(null)
+                                else -> result.error("not_ready", "scene page has not finished loading", null)
+                            }
+                        }
                     } else {
                         result.error("rejected", "current page is not the loopback scene", null)
                     }

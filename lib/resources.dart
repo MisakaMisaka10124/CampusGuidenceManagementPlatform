@@ -1197,22 +1197,30 @@ extension Resources on _Campus {
     );
     int pinned = safeInt(existing?['pinned']);
     final teacherOnly = currentRole == 'teacher';
-    String scope = teacherOnly ? 'class' : safeStr(existing?['targetScope'], 'all');
     final me = safeStr(data?['user']).toLowerCase();
     final myClassIds = {
       for (final c in rows('courses'))
         if (safeStr(c['teacherId']).toLowerCase() == me)
           safeStr(c['classId']).toLowerCase(),
     };
-    final classMap = {
-      for (final cl in classes)
-        if (!teacherOnly || myClassIds.contains(safeStr(cl['id']).toLowerCase()))
-          safeStr(cl['id']): safeStr(cl['name']),
-    };
-    String selectedClassId =
-        scope == 'class' && classMap.containsKey(safeStr(existing?['targetValue']))
-            ? safeStr(existing?['targetValue'])
-            : (classMap.isNotEmpty ? classMap.keys.first : '');
+    final initial = announcementEditorInitial(
+      teacherOnly: teacherOnly,
+      isEdit: isEdit,
+      existingScope: safeStr(existing?['targetScope']),
+      existingValue: safeStr(existing?['targetValue']),
+      classChoices: {
+        for (final cl in classes)
+          if (!teacherOnly ||
+              myClassIds.contains(safeStr(cl['id']).toLowerCase()))
+            safeStr(cl['id']): safeStr(cl['name']),
+      },
+      allClasses: {
+        for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
+      },
+    );
+    String scope = initial.scope;
+    final classMap = initial.classChoices;
+    String selectedClassId = initial.classId;
     String errMsg = '';
     bool busy = false;
 
@@ -2467,13 +2475,22 @@ extension Resources on _Campus {
                     tabularFigures: true,
                   ),
                   const SizedBox(height: 8),
+                  // 只统计教学教室：宿舍（房间）与场地不进分母，与后端 IsTeachingRoom 口径一致
                   for (final b in buildings.where(
-                    (b) => rooms.any((r) => r['building'] == b['id']),
+                    (b) => rooms.any(
+                      (r) =>
+                          r['building'] == b['id'] &&
+                          !const ['房间', '场地'].contains(safeStr(r['kind'])),
+                    ),
                   ))
                     Builder(
                       builder: (_) {
                         final bRooms = rooms
-                            .where((r) => r['building'] == b['id'])
+                            .where(
+                              (r) =>
+                                  r['building'] == b['id'] &&
+                                  !const ['房间', '场地'].contains(safeStr(r['kind'])),
+                            )
                             .toList();
                         final used = bRooms
                             .where(
