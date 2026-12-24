@@ -2875,7 +2875,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                             ),
                             miniRailButton(
                               'ai',
-                              '智能问答',
+                              '问答',
                               Icons.auto_awesome_outlined,
                               openAiAssistantModal,
                             ),
@@ -3012,7 +3012,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
             miniSidebarEntry(
               'ai',
-              '智能问答',
+              '问答',
               Icons.auto_awesome_outlined,
               openAiAssistantModal,
             ),
@@ -3539,7 +3539,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               if (admin) ...[
                 featureTile(
                   icon: Icons.space_dashboard_rounded,
-                  title: '管理员全权工作台',
+                  title: '管理工作台',
                   active: page == 7,
                   onTapDown: (d) => revealCenter = d.globalPosition,
                   onTap: () => go(7, fromPortraitSettings: true),
@@ -3896,7 +3896,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   }
 
   Widget dataVersionBar() {
-    final ver = safeInt(data?['version'], 1);
     final updated = formatTimestamp(data?['updatedAt']);
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -3924,7 +3923,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             child: label(
               syncStale
                   ? '网络连接异常，当前展示可能不是最新数据'
-                  : '单一数据源已同步 · 版本 v$ver${updated.isNotEmpty ? ' · 更新于 $updated' : ''}',
+                  : '已同步${updated.isNotEmpty ? ' · 更新于 $updated' : ''}',
               size: 13.5,
               color: syncStale ? pal.warnColor : pal.muted,
               tabularFigures: true,

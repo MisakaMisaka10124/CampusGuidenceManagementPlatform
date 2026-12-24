@@ -2085,9 +2085,7 @@ app.MapPost(ApiRoutes.AiRecommendRooms, (RoomRecommendRequest req, HttpContext c
     return Results.Ok(new {
         count = items.Length,
         items,
-        notice,
-        explainable = true,
-        disclaimer = "推荐结果基于当前学期课表、生效预约与维修维护状态实时演算，并附带可解释打分依据。"
+        notice
     });
 });
 
