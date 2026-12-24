@@ -8,8 +8,9 @@ class CampusNavigator {
   static const double _gx0 = -396.0, _gz0 = -336.0, _step = 4.0;
   static const int _nx = 177, _nz = 217;
 
-  // Exact building entrance plaza coordinates on the paved road network
-  static const Map<String, List<double>> _entrances = {
+  // 建筑入口与集结点的内置默认值，与后端 CampusNavigationData.Default 一致；
+  // 运行时以 /api/state.navigation 为准（applyNavigationData）
+  static const Map<String, List<double>> _defaultEntrances = {
     'main': [-20.0, -180.0],
     'east': [88.0, -184.0],
     'west': [-92.0, -244.0],
@@ -190,11 +191,69 @@ class CampusNavigator {
     return true;
   }
 
-  static const List<Map<String, dynamic>> safeAssemblyPoints = [
+  static const List<Map<String, dynamic>> _defaultAssemblyPoints = [
     {'id': 'track', 'name': '西侧田径场集结点', 'x': -256.0, 'z': -308.0},
     {'id': 'courts', 'name': '南侧篮球场集结点', 'x': 184.0, 'z': 480.0},
     {'id': 'north_plaza', 'name': '北大门广场集结点', 'x': 4.0, 'z': -290.0},
   ];
+
+  static Map<String, List<double>> _entrances = _defaultEntrances;
+  static List<Map<String, dynamic>> _assemblyPoints = _defaultAssemblyPoints;
+  static String _navSignature = '';
+
+  static List<Map<String, dynamic>> get safeAssemblyPoints => _assemblyPoints;
+
+  static bool _inGrid(double x, double z) =>
+      x.isFinite &&
+      z.isFinite &&
+      x >= _gx0 &&
+      x <= _gx0 + (_nx - 1) * _step &&
+      z >= _gz0 &&
+      z <= _gz0 + (_nz - 1) * _step;
+
+  static double? _num(dynamic v) => v is num ? v.toDouble() : null;
+
+  /// 采用后端下发的入口与集结点；数据缺失或任一项不合法时整份忽略、保留当前值。
+  /// 返回 true 表示数据确有变化（已清空路线缓存，调用方应重算进行中的疏散推演）。
+  static bool applyNavigationData(Object? raw) {
+    if (raw is! Map) return false;
+    final ents = raw['entrances'];
+    final pts = raw['assemblyPoints'];
+    if (ents is! Map || pts is! List || pts.isEmpty) return false;
+    final entrances = <String, List<double>>{};
+    for (final e in ents.entries) {
+      final v = e.value;
+      if (v is! List || v.length != 2) return false;
+      final x = _num(v[0]), z = _num(v[1]);
+      if (x == null || z == null || !_inGrid(x, z)) return false;
+      entrances['${e.key}'] = [x, z];
+    }
+    final points = <Map<String, dynamic>>[];
+    final ids = <String>{};
+    for (final p in pts) {
+      if (p is! Map) return false;
+      final id = p['id'], name = p['name'];
+      final x = _num(p['x']), z = _num(p['z']);
+      if (id is! String || id.isEmpty || name is! String || name.isEmpty) {
+        return false;
+      }
+      if (x == null || z == null || !_inGrid(x, z) || !ids.add(id)) {
+        return false;
+      }
+      points.add({'id': id, 'name': name, 'x': x, 'z': z});
+    }
+    final sig = jsonEncode({'e': entrances, 'p': points});
+    if (sig == _navSignature) return false;
+    final first = _navSignature.isEmpty;
+    _navSignature = sig;
+    _entrances = entrances;
+    _assemblyPoints = points;
+    _routeCache.clear();
+    // 首次下发与内置默认值相同的情况很常见，不算变化
+    return !(first &&
+        jsonEncode({'e': _defaultEntrances, 'p': _defaultAssemblyPoints}) ==
+            sig);
+  }
 
   static List<double> entranceOf(String id, Map<String, dynamic> b) {
     final fixed = _entrances[id];

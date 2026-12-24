@@ -3344,6 +3344,7 @@ extension WorkbenchAndTimetable on _Campus {
     double radius = evacBlockRadius.clamp(20.0, 180.0);
     final nameCtrl = TextEditingController();
     final noteCtrl = TextEditingController();
+    var savingPlan = false;
 
     final assemblyChoices = {
       for (final p in CampusNavigator.safeAssemblyPoints)
@@ -3555,25 +3556,33 @@ extension WorkbenchAndTimetable on _Campus {
                         GlassButton(
                           compact: true,
                           icon: Icons.save_outlined,
-                          text: '保存预案',
-                          onPressed: () async {
-                            final pname = nameCtrl.text.trim().isNotEmpty
-                                ? nameCtrl.text.trim()
-                                : '${safeStr(incB['name'])} $pickedType预案';
-                            if (await submit(ApiPaths.evacuationPlan, {
-                              'name': pname,
-                              'incidentType': pickedType,
-                              'buildingId': pickedBuilding,
-                              'assemblyPoint': pickedAssembly,
-                              'blockRadius': radius.roundToDouble(),
-                              'note': noteCtrl.text.trim(),
-                            })) {
-                              nameCtrl.clear();
-                              noteCtrl.clear();
-                              message('应急疏散预案已保存');
-                              if (c.mounted) setModalState(() {});
-                            }
-                          },
+                          text: savingPlan ? '保存中…' : '保存预案',
+                          // 提交期间改了名称也不能再发一份：submit 的去重只认完全相同的请求体
+                          onPressed: savingPlan
+                              ? null
+                              : () async {
+                                  final pname = nameCtrl.text.trim().isNotEmpty
+                                      ? nameCtrl.text.trim()
+                                      : '${safeStr(incB['name'])} $pickedType预案';
+                                  setModalState(() => savingPlan = true);
+                                  try {
+                                    if (await submit(ApiPaths.evacuationPlan, {
+                                      'name': pname,
+                                      'incidentType': pickedType,
+                                      'buildingId': pickedBuilding,
+                                      'assemblyPoint': pickedAssembly,
+                                      'blockRadius': radius.roundToDouble(),
+                                      'note': noteCtrl.text.trim(),
+                                    })) {
+                                      nameCtrl.clear();
+                                      noteCtrl.clear();
+                                      message('应急疏散预案已保存');
+                                    }
+                                  } finally {
+                                    savingPlan = false;
+                                    if (c.mounted) setModalState(() {});
+                                  }
+                                },
                         ),
                       ],
                     ),
