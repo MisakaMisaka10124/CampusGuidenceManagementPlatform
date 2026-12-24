@@ -1,9 +1,11 @@
 import 'dart:ui';
 
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
 import 'glass_native.dart' if (dart.library.js_interop) 'glass_web.dart';
+import 'glass_shapes.dart';
 
 export 'glass_native.dart' if (dart.library.js_interop) 'glass_web.dart'
     show
@@ -301,6 +303,27 @@ class Glass extends StatelessWidget {
         }
         return true;
       }());
+      final group = GlassGroup.maybeOf(context);
+      if (group != null) {
+        // 在玻璃组里：不再单独建 PlatformView，只把自己的位置上报给组的原生容器
+        return Container(
+          margin: margin,
+          child: GlassShapeReporter(
+            controller: group,
+            radius: radius,
+            dark: p.dark,
+            alpha: alpha,
+            tint: tint,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(radius),
+                border: Border.all(color: p.glassBorder, width: 1.05),
+              ),
+              child: padded,
+            ),
+          ),
+        );
+      }
       return RepaintBoundary(
         child: Container(
           margin: margin,
@@ -399,6 +422,186 @@ class Glass extends StatelessWidget {
   }
 }
 
+/// 把一组相邻的玻璃面板/按钮放进同一个 iOS 原生容器（`UIGlassContainerEffect`）：
+/// 整组只用一个 PlatformView，相邻形状由系统融合，组内 [GlassCircleButton] 用原生玻璃按钮。
+/// Web / Android 上直接返回 [child]。
+class GlassGroup extends StatefulWidget {
+  final Widget child;
+  const GlassGroup({super.key, required this.child});
+
+  static GlassShapesController? maybeOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_GlassGroupScope>()
+      ?.controller;
+
+  @override
+  State<GlassGroup> createState() => _GlassGroupState();
+}
+
+class _GlassGroupState extends State<GlassGroup> {
+  final _controller = GlassShapesController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!useAppleNativeLiquidGlass) return widget.child;
+    return _GlassGroupScope(
+      controller: _controller,
+      child: _GroupBox(
+        controller: _controller,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned.fill(
+              child: _ButtonHitTest(
+                controller: _controller,
+                child: AppleNativeGlassGroupLayer(controller: _controller),
+              ),
+            ),
+            widget.child,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GlassGroupScope extends InheritedWidget {
+  final GlassShapesController controller;
+  const _GlassGroupScope({required this.controller, required super.child});
+  @override
+  bool updateShouldNotify(_GlassGroupScope old) => old.controller != controller;
+}
+
+/// 记录组的 RenderBox，组内形状以它为坐标原点。
+class _GroupBox extends SingleChildRenderObjectWidget {
+  final GlassShapesController controller;
+  const _GroupBox({required this.controller, super.child});
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderGroupBox(controller);
+  @override
+  void updateRenderObject(BuildContext context, _RenderGroupBox r) =>
+      r.controller = controller;
+}
+
+class _RenderGroupBox extends RenderProxyBox {
+  GlassShapesController controller;
+  _RenderGroupBox(this.controller);
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    controller.groupBox = this;
+  }
+
+  @override
+  void detach() {
+    if (controller.groupBox == this) controller.groupBox = null;
+    super.detach();
+  }
+}
+
+/// 只在原生按钮所在的矩形内把指针交给原生层，其余位置穿透给下面的场景。
+class _ButtonHitTest extends SingleChildRenderObjectWidget {
+  final GlassShapesController controller;
+  const _ButtonHitTest({required this.controller, super.child});
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderButtonHitTest(controller);
+  @override
+  void updateRenderObject(BuildContext context, _RenderButtonHitTest r) =>
+      r.controller = controller;
+}
+
+class _RenderButtonHitTest extends RenderProxyBox {
+  GlassShapesController controller;
+  _RenderButtonHitTest(this.controller);
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) =>
+      controller.hitsButton(position) &&
+      super.hitTest(result, position: position);
+}
+
+/// 在绘制时把自身相对组原点的矩形上报给 [GlassShapesController]（动画、缩放过程中逐帧跟随）。
+class GlassShapeReporter extends SingleChildRenderObjectWidget {
+  final GlassShapesController controller;
+  final double radius;
+  final bool dark;
+  final double? alpha;
+  final Color? tint;
+  final String? symbol;
+  final bool active;
+  final VoidCallback? onTap;
+
+  const GlassShapeReporter({
+    super.key,
+    required this.controller,
+    required this.radius,
+    required this.dark,
+    this.alpha,
+    this.tint,
+    this.symbol,
+    this.active = false,
+    this.onTap,
+    super.child,
+  });
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderShapeReporter(this);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderShapeReporter r) {
+    if (r.config.controller != controller) r.config.controller.remove(r.key);
+    r.config = this;
+    r.markNeedsPaint();
+  }
+}
+
+class _RenderShapeReporter extends RenderProxyBox {
+  GlassShapeReporter config;
+  _RenderShapeReporter(this.config);
+
+  String get key => 'shape-${identityHashCode(this)}';
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    final group = config.controller.groupBox;
+    if (group == null || !group.attached || !hasSize) return;
+    final origin = localToGlobal(Offset.zero, ancestor: group);
+    final corner = localToGlobal(
+      size.bottomRight(Offset.zero),
+      ancestor: group,
+    );
+    final rect = Rect.fromPoints(origin, corner);
+    final scale = size.width > 0 ? rect.width / size.width : 1.0;
+    config.controller.put(
+      key,
+      GlassShape(
+        rect: rect,
+        radius: config.radius * scale,
+        dark: config.dark,
+        alpha: config.alpha,
+        tint: config.tint,
+        symbol: config.symbol,
+        active: config.active,
+      ),
+      onTap: config.onTap,
+    );
+  }
+
+  @override
+  void detach() {
+    config.controller.remove(key);
+    super.detach();
+  }
+}
+
 /// Circular Frosted Liquid Glass Button (46x46pt, Apple HIG compliant) with optional unread badge.
 /// Used for top-left collapsed global search button (portrait) and top-right notification bell.
 class GlassCircleButton extends StatelessWidget {
@@ -409,6 +612,9 @@ class GlassCircleButton extends StatelessWidget {
   final bool active;
   final double size;
 
+  /// iOS 上用原生玻璃按钮（`UIButton.Configuration.glass()`）时显示的 SF Symbol；为空则沿用 Flutter 绘制。
+  final String? sfSymbol;
+
   const GlassCircleButton({
     super.key,
     required this.icon,
@@ -417,11 +623,78 @@ class GlassCircleButton extends StatelessWidget {
     this.badgeCount = 0,
     this.active = false,
     this.size = HigTokens.circleButtonSize,
+    this.sfSymbol,
   });
+
+  Widget _badge(CampusPalette p) => Positioned(
+    top: -3,
+    right: -3,
+    child: IgnorePointer(
+      child: Container(
+        constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+        decoration: BoxDecoration(
+          color: p.busyColor,
+          borderRadius: BorderRadius.circular(HigTokens.rPill),
+          border: Border.all(
+            color: p.dark ? const Color(0xFF1C1C1E) : Colors.white,
+            width: 1.6,
+          ),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x33000000),
+              blurRadius: 6,
+              offset: Offset(0, 2),
+            ),
+          ],
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          badgeCount > 99 ? '99+' : '$badgeCount',
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            height: 1.1,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+        ),
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
     final p = CampusPalette.of(context);
+    if (useAppleNativeLiquidGlass && sfSymbol != null) {
+      // 原生按钮：Flutter 只占位、画角标并提供无障碍语义；触摸落到下面的原生容器里的 UIButton
+      final group = GlassGroup.maybeOf(context);
+      final core = Semantics(
+        button: true,
+        label: tooltip,
+        onTap: onTap,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            if (group != null)
+              GlassShapeReporter(
+                controller: group,
+                radius: size / 2,
+                dark: p.dark,
+                tint: active ? p.accentSoft : null,
+                symbol: sfSymbol,
+                active: active,
+                onTap: onTap,
+                child: SizedBox(width: size, height: size),
+              )
+            else
+              SizedBox(width: size, height: size),
+            if (badgeCount > 0) _badge(p),
+          ],
+        ),
+      );
+      return group != null ? core : GlassGroup(child: core);
+    }
     return Semantics(
       button: true,
       label: tooltip,
@@ -453,43 +726,7 @@ class GlassCircleButton extends StatelessWidget {
                 ),
               ),
             )),
-            if (badgeCount > 0)
-              Positioned(
-                top: -3,
-                right: -3,
-                child: IgnorePointer(
-                  child: Container(
-                    constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                    decoration: BoxDecoration(
-                      color: p.busyColor,
-                      borderRadius: BorderRadius.circular(HigTokens.rPill),
-                      border: Border.all(
-                        color: p.dark ? const Color(0xFF1C1C1E) : Colors.white,
-                        width: 1.6,
-                      ),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Color(0x33000000),
-                          blurRadius: 6,
-                          offset: Offset(0, 2),
-                        ),
-                      ],
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      badgeCount > 99 ? '99+' : '$badgeCount',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        height: 1.1,
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+            if (badgeCount > 0) _badge(p),
           ],
         ),
       ),
@@ -522,8 +759,6 @@ class GlassButton extends StatelessWidget {
     final fg = primary
         ? (p.dark ? const Color(0xFF141416) : Colors.white)
         : p.ink;
-    // iOS 上主按钮走原生着色玻璃（prominent glass）：底色透明，由 UIGlassEffect 按 [bg] 着色
-    final nativePrimary = primary && useAppleNativeLiquidGlass && onPressed != null;
     final label = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -552,50 +787,32 @@ class GlassButton extends StatelessWidget {
         child: InkWell(
           onTap: onPressed,
           borderRadius: radius,
-          child: nativePrimary
-              ? ClipRRect(
-                  borderRadius: radius,
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        child: AppleNativeGlassLayer(
-                          radius: HigTokens.rControl,
-                          dark: p.dark,
-                          interactive: true,
-                          tint: bg.withValues(alpha: 0.86),
-                        ),
-                      ),
-                      Padding(padding: pad, child: label),
-                    ],
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: pad,
+            decoration: BoxDecoration(
+              color: onPressed == null ? bg.withValues(alpha: 0.45) : bg,
+              borderRadius: radius,
+              border: primary
+                  ? Border.all(
+                      color: p.dark
+                          ? Colors.white.withValues(alpha: 0.42)
+                          : Colors.white.withValues(alpha: 0.14),
+                    )
+                  : null,
+            ),
+            // 次要按钮用与玻璃面板一致的高光渐变描边，主按钮保持实心强调
+            child: primary
+                ? label
+                : CustomPaint(
+                    foregroundPainter: _GlassRimPainter(
+                      radius: HigTokens.rControl,
+                      dark: p.dark,
+                      width: 1.0,
+                    ),
+                    child: label,
                   ),
-                )
-              : AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
-                  padding: pad,
-                  decoration: BoxDecoration(
-                    color: onPressed == null ? bg.withValues(alpha: 0.45) : bg,
-                    borderRadius: radius,
-                    border: primary
-                        ? Border.all(
-                            color: p.dark
-                                ? Colors.white.withValues(alpha: 0.42)
-                                : Colors.white.withValues(alpha: 0.14),
-                          )
-                        : null,
-                  ),
-                  // 次要按钮用与玻璃面板一致的高光渐变描边，主按钮保持实心强调
-                  foregroundDecoration: null,
-                  child: primary
-                      ? label
-                      : CustomPaint(
-                          foregroundPainter: _GlassRimPainter(
-                            radius: HigTokens.rControl,
-                            dark: p.dark,
-                            width: 1.0,
-                          ),
-                          child: label,
-                        ),
-                ),
+          ),
         ),
       ),
     );
