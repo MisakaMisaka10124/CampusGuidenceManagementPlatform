@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/services.dart'
-    show Clipboard, ClipboardData, LogicalKeyboardKey;
+    show Clipboard, ClipboardData, LogicalKeyboardKey, SystemUiOverlayStyle;
 import 'package:material_ui/material_ui.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
@@ -138,6 +138,31 @@ class _CampusAppState extends State<CampusApp> {
     theme: _buildTheme(false),
     darkTheme: _buildTheme(true),
     themeMode: darkMode ? ThemeMode.dark : ThemeMode.light,
+    // 移动端适配：系统字体放大超过 1.3 倍时固定在 1.3，避免固定高度的卡片/按钮溢出；
+    // 状态栏/导航栏透明（Android 15+ 强制边到边），图标明暗跟随应用的深浅色而不是系统设置。
+    builder: (context, child) {
+      final mq = MediaQuery.of(context);
+      return AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          systemNavigationBarColor: Colors.transparent,
+          systemNavigationBarContrastEnforced: false,
+          statusBarIconBrightness: darkMode ? Brightness.light : Brightness.dark,
+          statusBarBrightness: darkMode ? Brightness.dark : Brightness.light,
+          systemNavigationBarIconBrightness:
+              darkMode ? Brightness.light : Brightness.dark,
+        ),
+        child: MediaQuery(
+          data: mq.copyWith(
+            textScaler: mq.textScaler.clamp(
+              minScaleFactor: 0.85,
+              maxScaleFactor: 1.3,
+            ),
+          ),
+          child: child ?? const SizedBox.shrink(),
+        ),
+      );
+    },
     home: Campus(darkMode: darkMode, onToggleTheme: toggleTheme),
   );
 }
@@ -3852,7 +3877,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   Widget contentPage(bool narrow, double pageAlpha) {
     final backText = _returnToPortraitSettings ? '返回更多' : '返回场景';
-    return ColoredBox(
+    return EdgeSwipeBack(
+      onBack: () => go(0),
+      child: ColoredBox(
       color: pal.solidPageBg.withValues(alpha: pageAlpha),
       child: SafeArea(
         child: Column(
@@ -3955,6 +3982,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
           ],
         ),
+      ),
       ),
     );
   }
