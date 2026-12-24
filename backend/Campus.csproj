@@ -8,6 +8,10 @@
     <DatabaseProvider Condition="'$(DatabaseProvider)' == ''">Sqlite</DatabaseProvider>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Campus.Tests" />
+  </ItemGroup>
+
   <Target Name="ValidateDatabaseProvider" BeforeTargets="BeforeBuild">
     <Error Condition="'$(DatabaseProvider)' != 'Sqlite' and '$(DatabaseProvider)' != 'MySql'"
            Text="无效的 DatabaseProvider='$(DatabaseProvider)'，仅支持 Sqlite 或 MySql。" />

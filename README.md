@@ -83,9 +83,12 @@ dotnet run --project backend/Campus.csproj -p:DatabaseProvider=MySql --urls http
 
 发布由 `.github/workflows/release.yml` 自动完成：后端与 Web 前端取 main，Android 取 `androidbranch`，最后汇总到一个 GitHub Release。iOS 不在流水线中发布，需要时在 `iosbranch` 本地用 Xcode 签名安装。
 
-- **触发**：在 main 上打 tag 并推送（`git tag v0.10 && git push origin v0.10`，版本号为 `X.Y` 或 `X.Y.Z`，固定按 prod 构建），或在 Actions 页手动运行 Release（只能选 main，可选 prod / staging，可指定 Android 所用分支，默认先建草稿）。发布前先把 main 与 `androidbranch` 推送到远端，流水线读取的是远端分支。
-- **产物**：`campus-server-<sqlite|mysql>-<linux-x64|win-x64>-*.zip`（自带 .NET 运行环境的单文件后端，内置 Web 前端与启动脚本，无需安装任何运行时；警告视为错误）、`campus-web-*.zip`、Android 的 apk 与 aab（含混淆符号表）、`SHA256SUMS.txt`。Release 说明记录各产物来自哪个分支的哪个提交。
-- **版本号**：tag 或手动输入的版本作为版本名，构建号取流水线运行序号，保证递增。
+- **触发**：在 main 上打 tag 并推送。prod 用 `vX.Y.Z`（如 `git tag v1.2.3 && git push origin v1.2.3`），staging 用 `vX.Y.Z-beta.N`（如 `v1.2.3-beta.1`），两类 tag 互不混用，其他格式直接拒绝。也可在 Actions 页手动运行 Release（只能选 main，版本号格式须与所选环境一致，tag 已存在会拒绝，默认先建草稿）。同一时间只跑一个发布，后来的排队。发布前先把 main 与 `androidbranch` 推送到远端，流水线读取的是远端分支。
+- **Android 提交校验**：注入签名之前，先确认 Android 提交在 `androidbranch` 上（手动指定的 `android_ref` 也只能是它或它的历史提交），再用 `scripts/verify_branch_sync.sh` 与发布用的 main 提交逐文件比对哈希，未同步直接拒绝。
+- **产物**：`campus-server-<sqlite|mysql>-<linux-x64|win-x64>-*.zip`（自带 .NET 运行环境的单文件后端，内置 Web 前端与启动脚本，无需安装 .NET；SQLite 版使用系统 SQLite 库，Linux 需要 `libsqlite3.so.0`，如 `apt install libsqlite3-0`；警告视为错误）、`campus-web-*.zip`、Android 的 apk 与 aab（含混淆符号表）、`SHA256SUMS.txt`。staging 产物文件名带 `-staging`。Release 说明记录各产物来自哪个分支的哪个提交。
+- **冒烟测试**：发布前在无关目录直接启动 Linux SQLite 单文件包，首页与 `/api/time` 都返回 200、数据目录落在可执行文件旁才继续。
+- **版本号**：tag 或手动输入的版本作为版本名（Web 与 Android 的构建名取 `X.Y.Z` 部分），构建号取流水线运行序号，保证递增。Web 包按所选环境注入 `CAMPUS_ENV`。
+- **审批**：prod 发布的 Android 构建与 Release 创建绑定 `production` 环境，需在 Settings → Environments → production 配置审批人后才会被拦下等待放行。所有 action 都钉到 commit SHA。
 - **仓库变量（Settings → Variables）**：`CAMPUS_API_PROD`、`CAMPUS_API_STAGING`（移动端后端地址，必须是 https 真实域名；占位域名会被构建脚本拒绝）。
 - **仓库密钥（Settings → Secrets）**：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。keystore 与密码不要提交仓库，并务必备份。
 - **缺配置时的行为**：prod 缺 Android 签名或后端地址时构建脚本直接拒绝；staging 缺 Android 签名时用 debug 签名（仅供测试安装）。

@@ -11,6 +11,8 @@ frontend/android/.gradle/
 frontend/android/local.properties
 backend/bin/
 backend/obj/
+tests/*/bin/
+tests/*/obj/
 data/
 **/data/
 backend/data/

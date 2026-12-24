@@ -26,7 +26,7 @@ if (rawAdminEnv != null && (string.IsNullOrWhiteSpace(rawAdminEnv) || rawAdminEn
 var builder = WebApplication.CreateBuilder(args);
 var listenUrls = NetworkConfig.ResolveListenUrls(builder.Configuration["urls"]);
 if (listenUrls.Length > 0) builder.WebHost.UseUrls(listenUrls);
-var directory = Path.GetFullPath(Environment.GetEnvironmentVariable("CAMPUS_DATA") ?? "data");
+var directory = RuntimePaths.ResolveDataDirectory(Environment.GetEnvironmentVariable("CAMPUS_DATA"), AppContext.BaseDirectory);
 Directory.CreateDirectory(directory);
 
 bool allowHttp = string.Equals(Environment.GetEnvironmentVariable("CAMPUS_ALLOW_HTTP"), "true", StringComparison.OrdinalIgnoreCase);
@@ -68,8 +68,10 @@ if (enableForwardedHeaders) {
     }
 }
 
+var keyRepository = new CampusKeyRepository(Path.Combine(directory, "keys"));
 builder.Services.AddDataProtection()
-    .AddKeyManagementOptions(o => o.XmlRepository = new CampusKeyRepository(Path.Combine(directory, "keys")));
+    .SetApplicationName("CampusAtlas")
+    .AddKeyManagementOptions(o => o.XmlRepository = keyRepository);
 
 var db = new Store(directory, builder.Configuration);
 
@@ -515,12 +517,7 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
     var rawWeek = s.WeekOfDate(today);
     var activeWeek = Math.Clamp(rawWeek, 1, s.TotalWeeks);
 
-    var classSizes = (isAdmin || canReadAnalytics || canRunEvac)
-        ? s.Users
-            .Where(x => x.Role == "student" && !string.IsNullOrEmpty(x.ClassId))
-            .GroupBy(x => x.ClassId, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase)
-        : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    var classSizes = isSigned ? State.ClassSizesFor(s, u) : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
     var todayExam = s.ExamOn(today);
     var todayEvents = s.EventsOn(today).Select(e => new { e.Id, e.Title, e.StartDate, e.EndDate, e.Kind }).ToArray();
@@ -1129,7 +1126,10 @@ app.MapPost(ApiRoutes.AnnounceUpdate, (AnnounceUpdateInput f, HttpContext c) => 
         f.TargetValue ?? cur.TargetValue,
         f.PublishAt ?? cur.PublishAt,
         f.ExpiresAt ?? cur.ExpiresAt);
-    CheckTeacherAnnouncementScope(s, callerUser, scope, targetVal);
+    // 只改正文、置顶或时间时保留原投放范围，范围或目标变化才按授课班级重新校验
+    if (scope != cur.TargetScope || !string.Equals(targetVal, cur.TargetValue, StringComparison.OrdinalIgnoreCase)) {
+        CheckTeacherAnnouncementScope(s, callerUser, scope, targetVal);
+    }
     s.Announcements[i] = cur with {
         Title = nextTitle,
         Body = nextBody,
@@ -2568,8 +2568,10 @@ management.MapPost(ApiRoutes.AdminConfig, (OpsConfigInput f, HttpContext c) => d
         $"更新运营规则配置（提前{s.BookingAdvanceDays}天、配额{s.MaxPendingBookingQuota}条、过期{s.PendingBookingExpireHours}h、AI限流{s.AiQueryRatePerMin}/m、LLM启用={s.IsLlmEnabled()}）");
 }));
 
-var web = Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, NetworkConfig.FrontendBuildRelativePath));
+var web = RuntimePaths.ResolveWebRoot(Environment.GetEnvironmentVariable("CAMPUS_WEB_ROOT"), builder.Environment.ContentRootPath, AppContext.BaseDirectory);
 var indexHtmlPath = Path.Combine(web, "index.html");
+Console.WriteLine($"[路径] Web 根目录：{web}");
+Console.WriteLine($"[路径] 数据目录：{directory}");
 if (Directory.Exists(web) && File.Exists(indexHtmlPath)) {
     var provider = new PhysicalFileProvider(web);
     app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = provider });
@@ -2943,7 +2945,12 @@ sealed class MidnightNtpCalibrationWorker : BackgroundService {
 /// C5: Cached Open-Meteo weather proxy with graceful offline fallback (15-min TTL, 2.5s timeout).
 static class CampusWeatherService {
     static readonly SemaphoreSlim gate = new(1, 1);
-    static readonly HttpClient http = new() { Timeout = TimeSpan.FromMilliseconds(2500) };
+    static readonly HttpClient http = new(CreateHandler()) { Timeout = TimeSpan.FromMilliseconds(2500) };
+
+    internal static SocketsHttpHandler CreateHandler() => new() {
+        AllowAutoRedirect = false,
+        ConnectCallback = NetworkConfig.ConnectPublicOnlyAsync
+    };
     static DateTimeOffset cachedAt = DateTimeOffset.MinValue;
     static WeatherCore? cached;
 
@@ -3290,6 +3297,26 @@ class State {
         if (u == null || u.Role == "disabled") return false;
         if (u.Role == "admin") return true;
         return EffectivePermissions(u).Contains(permission, StringComparer.OrdinalIgnoreCase);
+    }
+
+    // 管理员与 analytics:read 可看全校班级人数；只有 evac:run 的账号只拿本人授课班级的人数，其余教室由前端按容量估算
+    public static Dictionary<string, int> ClassSizesFor(State s, Account? u) {
+        var sizes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (u == null || u.Role == "disabled") return sizes;
+        bool full = u.Role == "admin" || HasPermission(u, "analytics:read");
+        if (!full && !HasPermission(u, "evac:run")) return sizes;
+        var taught = full
+            ? null
+            : s.Courses
+                .Where(x => string.Equals(x.TeacherId, u.Name, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(x.ClassId))
+                .Select(x => x.ClassId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var g in s.Users
+            .Where(x => x.Role == "student" && !string.IsNullOrEmpty(x.ClassId))
+            .GroupBy(x => x.ClassId, StringComparer.OrdinalIgnoreCase)) {
+            if (taught == null || taught.Contains(g.Key)) sizes[g.Key] = g.Count();
+        }
+        return sizes;
     }
 
     public const int MaxAuditLogs = 2000;
@@ -4847,12 +4874,19 @@ sealed class CampusKeyRepository : IXmlRepository {
     public CampusKeyRepository(string dir) {
         this.dir = dir;
         Directory.CreateDirectory(dir);
+        // StoreElement 中途崩溃留下的临时文件；过期密钥不删，旧的 LLM Key 密文可能仍依赖它解密
+        foreach (var orphan in Directory.EnumerateFiles(dir, "key-*.tmp")) File.Delete(orphan);
+        _ = GetAllElements();
     }
     public IReadOnlyCollection<XElement> GetAllElements() {
         var list = new List<XElement>();
         foreach (var path in Directory.EnumerateFiles(dir, "key-*")) {
             if (path.EndsWith(".tmp", StringComparison.Ordinal)) continue;
-            try { list.Add(XElement.Load(path)); } catch (System.Xml.XmlException) { }
+            try {
+                list.Add(XElement.Load(path));
+            } catch (System.Xml.XmlException ex) {
+                throw new InvalidOperationException($"会话密钥文件已损坏：{path}。请从备份恢复该文件，或删除后重启（已登录会话与已保存的 LLM Key 会失效）。", ex);
+            }
         }
         return list;
     }
@@ -4861,6 +4895,26 @@ sealed class CampusKeyRepository : IXmlRepository {
         var tmp = path + ".tmp";
         using (var s = File.Create(tmp)) element.Save(s);
         File.Move(tmp, path, true);
+    }
+}
+
+/// 单文件发布包的工作目录不确定，Web 根与数据目录以显式配置或可执行文件所在目录为准。
+static class RuntimePaths {
+    /// 单文件包里程序集嵌在可执行文件中，旁边没有 Campus.dll；dotnet run / 普通发布则有。
+    public static bool IsSingleFile(string baseDir) => !File.Exists(Path.Combine(baseDir, "Campus.dll"));
+
+    public static string ResolveDataDirectory(string? configured, string baseDir) {
+        if (!string.IsNullOrWhiteSpace(configured)) return Path.GetFullPath(configured);
+        return IsSingleFile(baseDir) ? Path.GetFullPath(Path.Combine(baseDir, "data")) : Path.GetFullPath("data");
+    }
+
+    public static string ResolveWebRoot(string? configured, string contentRoot, string baseDir) {
+        if (!string.IsNullOrWhiteSpace(configured)) return Path.GetFullPath(configured);
+        var candidates = new[] {
+            Path.GetFullPath(Path.Combine(contentRoot, NetworkConfig.FrontendBuildRelativePath)),
+            Path.GetFullPath(Path.Combine(baseDir, NetworkConfig.FrontendBuildRelativePath))
+        };
+        return candidates.FirstOrDefault(p => File.Exists(Path.Combine(p, "index.html"))) ?? candidates[0];
     }
 }
 

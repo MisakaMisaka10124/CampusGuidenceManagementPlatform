@@ -114,8 +114,14 @@ flutter build web --no-web-resources-cdn
 # Android 明文：dev flavor 允许局域网 HTTP 联调；staging/prod 只允许本机 127.0.0.1 场景资源服务，后端必须 HTTPS
 # Android 签名：prod release 必须有 android/key.properties；staging 本地验证可设 CAMPUS_ALLOW_DEBUG_SIGNING=1 用 debug 签名
 # 场景页 scene.html 带 CSP（只允许同源脚本与资源），新增外部资源前需同步放行
-# flutter build apk --dart-define=CAMPUS_API=https://your-domain
-# flutter build ios --no-codesign --dart-define=CAMPUS_API=https://your-domain
+# 在 main 的 frontend/ 里直接验证构建（Android 必须带 --flavor，CAMPUS_ENV 须与 flavor 一致，否则启动即报错）：
+# flutter build apk --debug --flavor dev
+# CAMPUS_ALLOW_DEBUG_SIGNING=1 flutter build apk --release --flavor staging --dart-define=CAMPUS_ENV=staging --dart-define=CAMPUS_API=https://your-domain
+# flutter build ios --no-codesign --debug                     # 未生成 ActiveEnv.xcconfig 时按 Dev 环境构建
+# 正式出包请在移动分支用脚本，它会读取 config/<env>.json（--dart-define-from-file）并检查占位地址与签名：
+#   androidbranch：CAMPUS_API=https://your-domain ./build_android.sh <dev|staging|prod> <debug|profile|release|appbundle>
+#   iosbranch：    CAMPUS_API=https://your-domain ./build_ios.sh <dev|staging|prod> <simulator|debug|release|ipa>
+# prod release 没有 android/key.properties 时，任何 Gradle 任务（assemble / build / assembleProd / bundleRelease）都会在 preProdReleaseBuild 被拦截
 # macOS 桌面端说明：仓库当前未生成 frontend/macos/ 平台工程，桌面模式默认运行二维交互式校园平面沙盘；
 # 若需打包 macOS 原生应用并接入原生 WKWebView，请在本地 macOS 环境先执行 flutter create --platforms=macos .
 ```

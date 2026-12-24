@@ -17,15 +17,16 @@ val hasReleaseKeystore = keystoreProperties.getProperty("storeFile")?.isNotBlank
 
 // prod 正式包必须正式签名；staging 仅在显式设置 CAMPUS_ALLOW_DEBUG_SIGNING=1 时允许 debug 签名做本地验证。
 val allowDebugSigning = System.getenv("CAMPUS_ALLOW_DEBUG_SIGNING") == "1"
-// 不带 flavor 的聚合任务（assembleRelease / bundleRelease）会连带构建 prod，按 prod 规则检查。
-gradle.startParameter.taskNames.map { it.lowercase().substringAfterLast(':') }.forEach { task ->
-    val needsKeystore = when {
-        !task.endsWith("release") || task.contains("devrelease") -> false
-        task.contains("stagingrelease") -> !allowDebugSigning
-        else -> true
-    }
-    if (needsKeystore && !hasReleaseKeystore) {
-        throw GradleException("[签名] $task 需要 android/key.properties 正式签名（storeFile 存在且口令、别名齐全），debug 签名的包不能上架或覆盖升级")
+// 按实际要打包的 variant 判定，不看命令行任务名：assemble / build / assembleProd / bundleRelease / 缩写任务名，
+// 只要任务图里有 staging 或 prod release 的 APK/AAB 打包任务，就在执行任何任务之前拦截。
+gradle.taskGraph.whenReady {
+    if (hasReleaseKeystore) return@whenReady
+    val packaging = allTasks.map { it.name }.toSet()
+    for (variant in listOf("ProdRelease", "StagingRelease")) {
+        if (variant == "StagingRelease" && allowDebugSigning) continue
+        if (listOf("package$variant", "sign${variant}Bundle").any { it in packaging }) {
+            throw GradleException("[签名] $variant 需要 android/key.properties 正式签名（storeFile 存在且口令、别名齐全），debug 签名的包不能上架或覆盖升级")
+        }
     }
 }
 
@@ -120,4 +121,9 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // WebMessageListener：场景桥按来源 origin 与是否主框架校验调用方
+    implementation("androidx.webkit:webkit:1.14.0")
 }

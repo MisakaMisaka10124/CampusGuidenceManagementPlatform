@@ -9,7 +9,9 @@ import 'package:flutter/services.dart'
 import 'package:material_ui/material_ui.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
+import 'announcement_scope.dart';
 import 'api.dart';
+import 'booking_template_store.dart';
 import 'build_config.dart';
 import 'design.dart';
 import 'navigation.dart';
@@ -437,19 +439,26 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   // Templates are stored per account in one JSON object so accounts sharing a device never see each other's.
   String _templatesOwner = '';
+  bool _templatesSeedAllowed = true;
 
   Map<String, dynamic> _templatesByOwner() {
-    try {
-      final decoded = jsonDecode(loadSavedBookingTemplates().trim());
-      if (decoded is Map) return Map<String, dynamic>.from(decoded);
-    } catch (_) {}
-    return <String, dynamic>{};
+    final result = decodeBookingTemplateStore(
+      loadSavedBookingTemplates(),
+      _templatesOwner,
+    );
+    if (result.migrated) saveBookingTemplates(jsonEncode(result.store));
+    return result.store;
   }
 
   void _loadPersistedBookingTemplates() {
     bookingTemplates = const [];
     try {
-      final decoded = _templatesByOwner()[_templatesOwner];
+      final store = _templatesByOwner();
+      _templatesSeedAllowed = shouldSeedDefaultTemplates(
+        store,
+        _templatesOwner,
+      );
+      final decoded = store[_templatesOwner];
       if (decoded is List) {
         final loaded = <_BookingTemplate>[];
         for (final item in decoded) {
@@ -478,7 +487,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   }
 
   void _syncBookingTemplatesWithRooms() {
-    if (bookingTemplates.isNotEmpty) return;
+    if (bookingTemplates.isNotEmpty || !_templatesSeedAllowed) return;
     final teaching = rooms
         .where((r) => !const ['房间', '场地'].contains(safeStr(r['kind'])))
         .toList();
@@ -506,6 +515,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   void persistBookingTemplates(List<_BookingTemplate> next) {
     bookingTemplates = next.take(6).toList();
+    _templatesSeedAllowed = false;
     final all = _templatesByOwner()
       ..[_templatesOwner] = [
         for (final t in bookingTemplates)
@@ -2336,7 +2346,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     );
     return Glass(
       radius: HigTokens.circleButtonSize / 2,
-      nativeIosGlass: false,
       AnimatedContainer(
         duration: Duration(milliseconds: searchExpanded ? 340 : 250),
         curve: searchExpanded ? Curves.easeOutBack : Curves.easeInOutCubic,
@@ -3811,13 +3820,38 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               ),
               child: Row(
                 children: [
-                  GlassButton(
-                    compact: true,
-                    icon: Icons.arrow_back_rounded,
-                    text: backText,
-                    onPressed: () => go(0),
+                  Semantics(
+                    button: true,
+                    label: backText,
+                    excludeSemantics: true,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(HigTokens.rBadge),
+                      onTap: () => go(0),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 44),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.arrow_back_ios_new_rounded,
+                                size: 17,
+                                color: pal.accent,
+                              ),
+                              const SizedBox(width: 3),
+                              label(
+                                '返回',
+                                size: HigTokens.headline,
+                                color: pal.accent,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  const SizedBox(width: 14),
+                  const SizedBox(width: 10),
                   Icon(icons[page - 1], color: pal.accent),
                   const SizedBox(width: 10),
                   Expanded(

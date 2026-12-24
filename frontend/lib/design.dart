@@ -176,6 +176,8 @@ BoxDecoration panel(
 /// Platform-Adaptive Apple Liquid Glass Surface:
 /// - iOS: OS-level `UIGlassEffect` / `UIVisualEffectView`
 /// - Web & Android: Gaussian `BackdropFilter` + 3-stop refractive sheen + crisp specular rim + ambient float shadow.
+bool _warnedIosSigma = false;
+
 class Glass extends StatelessWidget {
   final Widget child;
   final double radius;
@@ -203,6 +205,14 @@ class Glass extends StatelessWidget {
         padding != null ? Padding(padding: padding!, child: child) : child;
 
     if (useAppleNativeLiquidGlass && nativeIosGlass) {
+      assert(() {
+        // UIGlassEffect 没有模糊半径参数，iOS 原生玻璃的模糊强度由系统决定
+        if (sigma != 22 && !_warnedIosSigma) {
+          _warnedIosSigma = true;
+          debugPrint('Glass(sigma: $sigma) 在 iOS 原生玻璃上不生效：UIGlassEffect 不支持自定义模糊半径。');
+        }
+        return true;
+      }());
       return RepaintBoundary(
         child: Container(
           margin: margin,
@@ -223,7 +233,11 @@ class Glass extends StatelessWidget {
             child: Stack(
               children: [
                 Positioned.fill(
-                  child: AppleNativeGlassLayer(radius: radius, dark: p.dark),
+                  child: AppleNativeGlassLayer(
+                    radius: radius,
+                    dark: p.dark,
+                    alpha: alpha,
+                  ),
                 ),
                 DecoratedBox(
                   decoration: BoxDecoration(
@@ -326,7 +340,6 @@ class GlassCircleButton extends StatelessWidget {
           children: [
             Glass(
               radius: size / 2,
-              nativeIosGlass: false,
               SizedBox(
                 width: size,
                 height: size,

@@ -1,8 +1,11 @@
-# 发布流水线：后端与 Web 前端取 main 的发布提交；Android 取 androidbranch。iOS 不在流水线中发布。
+# 发布流水线：后端与 Web 前端取 main 的发布提交；Android 取与该提交同步校验通过的 androidbranch。iOS 不在流水线中发布。
 # 触发方式：
-#   1. 在 main 上打 tag 并推送：git tag v1.2.3 && git push origin v1.2.3（固定按 prod 构建）
-#   2. Actions 页面手动运行 Release（只能选 main），填写版本号并选择 prod / staging
+#   1. 在 main 上打 tag 并推送：
+#      prod：    git tag v1.2.3 && git push origin v1.2.3
+#      staging： git tag v1.2.3-beta.1 && git push origin v1.2.3-beta.1
+#   2. Actions 页面手动运行 Release（只能选 main），选择 prod / staging 并填写对应格式的版本号
 # 所需配置见 README「发布流程」一节；缺少的签名或后端地址会让对应构建按既有闸门拒绝，不会静默产出不可用的包。
+# 所有 action 钉到 commit SHA；升级时用 gh api repos/<owner>/<repo>/commits/<tag> 查出新 SHA 再替换。
 name: Release
 
 on:
@@ -11,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（不带 v，如 0.10 或 1.2.3）'
+        description: '版本号（不带 v）：prod 为 1.2.3，staging 为 1.2.3-beta.1'
         required: true
       environment:
         description: '构建环境'
@@ -19,7 +22,7 @@ on:
         options: [prod, staging]
         default: prod
       android_ref:
-        description: 'Android 构建所用分支 / 提交'
+        description: 'Android 构建所用提交（只能是 androidbranch 或其历史提交，且须与 main 同步）'
         default: androidbranch
       draft:
         description: '先创建为草稿 Release'
@@ -29,8 +32,9 @@ on:
 permissions:
   contents: read
 
+# 全仓库同一时间只跑一个发布，后来的排队，不取消正在进行的发布
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 env:
@@ -43,13 +47,15 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      build_name: ${{ steps.meta.outputs.build_name }}
       tag: ${{ steps.meta.outputs.tag }}
       environment: ${{ steps.meta.outputs.environment }}
+      suffix: ${{ steps.meta.outputs.suffix }}
       build_number: ${{ steps.meta.outputs.build_number }}
       android_ref: ${{ steps.meta.outputs.android_ref }}
       draft: ${{ steps.meta.outputs.draft }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - id: meta
@@ -60,9 +66,17 @@ jobs:
           IN_DRAFT: ${{ inputs.draft }}
         run: |
           set -euo pipefail
+          prod_re='^[0-9]+\.[0-9]+\.[0-9]+$'
+          staging_re='^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$'
           if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
             version="${GITHUB_REF_NAME#v}"
-            env_name=prod
+            if [[ "${version}" =~ ${prod_re} ]]; then
+              env_name=prod
+            elif [[ "${version}" =~ ${staging_re} ]]; then
+              env_name=staging
+            else
+              echo "::error::tag「${GITHUB_REF_NAME}」既不是 prod 的 vX.Y.Z，也不是 staging 的 vX.Y.Z-beta.N"; exit 1
+            fi
             android_ref=androidbranch
             draft=false
           else
@@ -73,18 +87,28 @@ jobs:
             env_name="${IN_ENV}"
             android_ref="${IN_ANDROID_REF}"
             draft="${IN_DRAFT}"
-          fi
-          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
-            echo "::error::版本号「${version}」不是 X.Y 或 X.Y.Z 格式"; exit 1
+            if [[ "${env_name}" == "prod" && ! "${version}" =~ ${prod_re} ]]; then
+              echo "::error::prod 版本号「${version}」必须是 X.Y.Z"; exit 1
+            fi
+            if [[ "${env_name}" == "staging" && ! "${version}" =~ ${staging_re} ]]; then
+              echo "::error::staging 版本号「${version}」必须是 X.Y.Z-beta.N"; exit 1
+            fi
+            if git ls-remote --exit-code --tags origin "refs/tags/v${version}" >/dev/null; then
+              echo "::error::tag v${version} 已存在，请换一个版本号"; exit 1
+            fi
           fi
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
             echo "::error::发布提交 ${GITHUB_SHA} 不在 main 上，后端与 Web 只能从 main 发布"; exit 1
           fi
+          suffix=""
+          [[ "${env_name}" == "staging" ]] && suffix="-staging"
           {
             echo "version=${version}"
+            echo "build_name=${version%%-*}"
             echo "tag=v${version}"
             echo "environment=${env_name}"
+            echo "suffix=${suffix}"
             echo "build_number=${GITHUB_RUN_NUMBER}"
             echo "android_ref=${android_ref}"
             echo "draft=${draft}"
@@ -95,8 +119,8 @@ jobs:
     needs: meta
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -107,18 +131,19 @@ jobs:
           flutter pub get
           flutter analyze
           flutter build web --release --no-web-resources-cdn \
-            --build-name=${{ needs.meta.outputs.version }} \
+            --dart-define=CAMPUS_ENV=${{ needs.meta.outputs.environment }} \
+            --build-name=${{ needs.meta.outputs.build_name }} \
             --build-number=${{ needs.meta.outputs.build_number }}
       - name: 打包
         run: |
           mkdir -p dist
-          (cd frontend/build && zip -qr "../../dist/campus-web-${{ needs.meta.outputs.version }}.zip" web)
-      - uses: actions/upload-artifact@v4
+          (cd frontend/build && zip -qr "../../dist/campus-web-${{ needs.meta.outputs.version }}${{ needs.meta.outputs.suffix }}.zip" web)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: web-build
           path: frontend/build/web
           retention-days: 3
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-web
           path: dist/*
@@ -135,8 +160,8 @@ jobs:
           - { rid: linux-x64, os: ubuntu-latest }
           - { rid: win-x64, os: ubuntu-latest }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
       - name: 发布自带运行环境的单文件后端（警告视为错误）
@@ -150,7 +175,7 @@ jobs:
             -p:TreatWarningsAsErrors=true \
             -p:Version=${{ needs.meta.outputs.version }} \
             -o out/campus-server/backend
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: web-build
           path: out/campus-server/frontend/build/web
@@ -168,18 +193,20 @@ jobs:
             start_cmd='./start.sh'
           fi
           cat > "${root}/运行说明.txt" <<EOF
-          校园数字孪生管理系统 服务端（${{ matrix.target.rid }}，${{ matrix.provider }}）
-          已自带 .NET 运行环境与 Web 前端，无需另装任何运行时。
-          启动：${start_cmd}（默认监听 http://localhost:5180）
-          首次启动前请设置环境变量 CAMPUS_ADMIN_PASSWORD（管理员初始密码）；其余变量参考 .env.example。
-          数据目录默认为 backend/data，可用 CAMPUS_DATA 指定。
-          SQLite 版使用系统自带的 SQLite（Windows 10+ 自带；Linux 需有 libsqlite3.so.0，如 apt install libsqlite3-0）。
+          校园数字孪生管理系统 服务端（${{ matrix.target.rid }}，${{ matrix.provider }}，${{ needs.meta.outputs.environment }}）
+          已自带 .NET 运行环境与 Web 前端，无需安装 .NET。
+          SQLite 版使用系统自带的 SQLite 库：Windows 10+ 自带；Linux 需要 libsqlite3.so.0（如 apt install libsqlite3-0）。
           MySQL 版只从环境变量 CAMPUS_MYSQL_CONNECTION 读取连接串。
+          启动：${start_cmd}（默认监听 http://localhost:5180），也可以在任意目录直接运行 backend 下的可执行文件。
+          首次启动前请设置环境变量 CAMPUS_ADMIN_PASSWORD（管理员初始密码）。
+          后端不会读取 .env 文件：.env.example 只列出可用变量，请用 systemd EnvironmentFile、docker --env-file 或 shell 导出后再启动。
+          数据目录默认为可执行文件旁的 backend/data，可用 CAMPUS_DATA 指定；Web 前端默认取 frontend/build/web，可用 CAMPUS_WEB_ROOT 指定。
+          启动日志会打印实际使用的 Web 根目录与数据目录。
           EOF
           provider="$(echo '${{ matrix.provider }}' | tr '[:upper:]' '[:lower:]')"
           mkdir -p dist
-          (cd out && zip -qry "../dist/campus-server-${provider}-${{ matrix.target.rid }}-${{ needs.meta.outputs.version }}.zip" campus-server)
-      - uses: actions/upload-artifact@v4
+          (cd out && zip -qry "../dist/campus-server-${provider}-${{ matrix.target.rid }}-${{ needs.meta.outputs.version }}${{ needs.meta.outputs.suffix }}.zip" campus-server)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-server-${{ matrix.provider }}-${{ matrix.target.rid }}
           path: dist/*
@@ -188,25 +215,44 @@ jobs:
     name: Android（${{ needs.meta.outputs.android_ref }}）
     needs: meta
     runs-on: ubuntu-latest
+    # prod 签名包需要 production 环境审批人放行；staging 环境不设审批
+    environment: ${{ needs.meta.outputs.environment == 'prod' && 'production' || 'staging' }}
     outputs:
       sha: ${{ steps.sha.outputs.sha }}
     env:
       CAMPUS_API: ${{ needs.meta.outputs.environment == 'prod' && vars.CAMPUS_API_PROD || vars.CAMPUS_API_STAGING }}
-      CAMPUS_BUILD_NAME: ${{ needs.meta.outputs.version }}
+      CAMPUS_BUILD_NAME: ${{ needs.meta.outputs.build_name }}
       CAMPUS_BUILD_NUMBER: ${{ needs.meta.outputs.build_number }}
       ENV_NAME: ${{ needs.meta.outputs.environment }}
       VERSION: ${{ needs.meta.outputs.version }}
+      SUFFIX: ${{ needs.meta.outputs.suffix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.meta.outputs.android_ref }}
+          fetch-depth: 0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          path: main-src
       - id: sha
         run: echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
-      - uses: actions/setup-java@v4
+      - name: 校验 Android 提交来源与同步状态（注入签名之前）
+        run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor HEAD origin/androidbranch; then
+            echo "::error::android_ref 解析到的提交 $(git rev-parse HEAD) 不在 androidbranch 上，拒绝构建"; exit 1
+          fi
+          if ! main-src/scripts/verify_branch_sync.sh android main-src/frontend .; then
+            echo "::error::androidbranch 提交与发布用的 main 提交未同步，请先用 scripts/sync_branches.sh 同步后再发布"; exit 1
+          fi
+          # 比对完即删除，避免 flutter analyze 扫到 main 的副本
+          rm -rf main-src
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: '17'
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -245,31 +291,62 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           for f in build/app/outputs/flutter-apk/*-release.apk; do
-            cp "$f" "dist/campus-android-${VERSION}-$(basename "$f" | sed -e 's/^app-//')"
+            cp "$f" "dist/campus-android-${VERSION}${SUFFIX}-$(basename "$f" | sed -e 's/^app-//')"
           done
           for f in build/app/outputs/bundle/*/*.aab; do
-            cp "$f" "dist/campus-android-${VERSION}-$(basename "$f" | sed -e 's/^app-//')"
+            cp "$f" "dist/campus-android-${VERSION}${SUFFIX}-$(basename "$f" | sed -e 's/^app-//')"
           done
           if [[ -d build/symbols/android ]]; then
-            (cd build/symbols && zip -qr "../../dist/campus-android-${VERSION}-symbols.zip" android)
+            (cd build/symbols && zip -qr "../../dist/campus-android-${VERSION}${SUFFIX}-symbols.zip" android)
           fi
           ls -l dist
       - name: 清理签名文件
         if: always()
         run: rm -f android/release.jks android/key.properties
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-android
           path: dist/*
 
+  smoke:
+    name: 冒烟测试（Linux SQLite 单文件包）
+    needs: [meta, backend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-server-Sqlite-linux-x64
+          path: pkg
+      - name: 解压后在无关目录启动，检查首页与 /api/time
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq libsqlite3-0 >/dev/null
+          unzip -q pkg/*.zip -d pkg
+          exe="$(pwd)/pkg/campus-server/backend/Campus"
+          mkdir -p /tmp/elsewhere && cd /tmp/elsewhere
+          CAMPUS_ADMIN_PASSWORD=smoke-test-pass CAMPUS_ALLOW_HTTP=true "${exe}" > /tmp/campus.log 2>&1 &
+          pid=$!
+          ok=false
+          for _ in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://localhost:5180/ && curl -fsS -o /dev/null http://localhost:5180/api/time; then
+              ok=true; break
+            fi
+            sleep 1
+          done
+          kill "${pid}" || true
+          cat /tmp/campus.log
+          [[ "${ok}" == "true" ]] || { echo "::error::单文件包 60 秒内未能正常提供首页与 /api/time"; exit 1; }
+          [[ -d "$(dirname "${exe}")/data" ]] || { echo "::error::数据目录没有落在可执行文件旁"; exit 1; }
+
   release:
     name: 发布 GitHub Release
-    needs: [meta, web, backend, android]
+    needs: [meta, web, backend, smoke, android]
     runs-on: ubuntu-latest
+    environment: ${{ needs.meta.outputs.environment == 'prod' && 'production' || 'staging' }}
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: release-*
           path: dist
@@ -288,7 +365,7 @@ jobs:
           cd dist
           sha256sum * > SHA256SUMS.txt
           cat > ../notes.md <<EOF
-          环境：${ENV_NAME}
+          环境：${ENV_NAME}（staging 产物文件名带 -staging）
 
           | 产物 | 来源提交 |
           | --- | --- |
