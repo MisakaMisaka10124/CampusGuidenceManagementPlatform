@@ -4252,19 +4252,19 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   /// Top-Right Notification Center Modal (uses exact same `showGlassModal` + `GlassDialog` frosted transition!).
   Future<void> openNotificationsModal() async {
-    bool onlyUnread = false;
+    bool showHistory = false;
     await showGlassModal<void>(
       builder: (modalCtx) => ValueListenableBuilder<int>(
         valueListenable: dataRevision,
         builder: (modalCtx, _, __) => StatefulBuilder(
           builder: (c, setModalState) {
             final allItems = rows('notifications');
-          final unreadCnt = allItems
-              .where((n) => safeInt(n['isRead']) == 0)
-              .length;
-          final filtered = onlyUnread
-              ? allItems.where((n) => safeInt(n['isRead']) == 0).toList()
-              : allItems;
+          bool isCurrent(RowData n) =>
+              safeInt(n['isRead']) == 0 && n['expired'] != true;
+          final currentItems = allItems.where(isCurrent).toList();
+          final historyItems = allItems.where((n) => !isCurrent(n)).toList();
+          final unreadCnt = currentItems.length;
+          final filtered = showHistory ? historyItems : currentItems;
           final publicAnnouncements = rows('announcements');
 
           IconData kindIcon(String k) => switch (k) {
@@ -4409,40 +4409,40 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       GlassSegmentedControl<bool>(
-                        value: onlyUnread,
+                        value: showHistory,
                         segments: [
                           (
                             false,
-                            '全部通知',
-                            Icons.inbox_rounded,
+                            '当前',
+                            Icons.mark_email_unread_outlined,
                           ),
                           (
                             true,
-                            '未读',
-                            Icons.mark_email_unread_outlined,
+                            '历史',
+                            Icons.inbox_rounded,
                           ),
                         ],
-                        onChanged: (v) => setModalState(() => onlyUnread = v),
+                        onChanged: (v) => setModalState(() => showHistory = v),
                       ),
                       const SizedBox(height: 12),
                       if (filtered.isEmpty)
                         GlassEmptyState(
-                          icon: onlyUnread
-                              ? Icons.task_alt_rounded
-                              : Icons.notifications_paused_outlined,
-                          title: onlyUnread ? '太棒了，所有通知均已读' : '暂无站内通知',
-                          actionText: onlyUnread && allItems.isNotEmpty
+                          icon: showHistory
+                              ? Icons.notifications_paused_outlined
+                              : Icons.task_alt_rounded,
+                          title: showHistory ? '暂无历史通知' : '没有新的通知',
+                          actionText: !showHistory && historyItems.isNotEmpty
                               ? '查看历史通知'
                               : null,
-                          onAction: onlyUnread && allItems.isNotEmpty
-                              ? () => setModalState(() => onlyUnread = false)
+                          onAction: !showHistory && historyItems.isNotEmpty
+                              ? () => setModalState(() => showHistory = true)
                               : null,
                         )
                       else
                         for (final n in filtered)
                           Builder(
                             builder: (_) {
-                              final unread = safeInt(n['isRead']) == 0;
+                              final unread = isCurrent(n);
                               final kind = safeStr(n['kind']);
                               final kCol = kindColor(kind);
                               final targetP = kind == 'announce'

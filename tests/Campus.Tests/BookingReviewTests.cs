@@ -56,4 +56,22 @@ public class BookingReviewTests {
         Assert.Equal("待审核", s.Bookings[1].Status);
         Assert.Empty(s.Notifications);
     }
+
+    static NotificationItem N(string recipient, Guid target) =>
+        new(Guid.NewGuid(), recipient, "booking", "t", "b", "bookings", target.ToString(), 0, Now);
+
+    [Fact]
+    public void BookingNotificationsMoveToHistoryWhenHandledOrEnded() {
+        var pending = B(1, 600, 660);
+        var approved = B(1, 600, 660, status: "已通过");
+        var past = B(-1, 600, 660, status: "已通过");
+        var bookings = new[] { pending, approved, past }.ToDictionary(b => b.Id);
+        var waitlists = new Dictionary<Guid, WaitlistEntry>();
+
+        Assert.False(State.NotificationExpired(N("admin", pending.Id), bookings, waitlists, Now));
+        Assert.True(State.NotificationExpired(N("admin", approved.Id), bookings, waitlists, Now));
+        Assert.False(State.NotificationExpired(N("bob", approved.Id), bookings, waitlists, Now));
+        Assert.True(State.NotificationExpired(N("bob", past.Id), bookings, waitlists, Now));
+        Assert.True(State.NotificationExpired(N("bob", Guid.NewGuid()), bookings, waitlists, Now));
+    }
 }

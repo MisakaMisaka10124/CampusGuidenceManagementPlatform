@@ -506,13 +506,19 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
             .ToArray()
         : [];
 
+    var bookingById = s.Bookings.DistinctBy(b => b.Id).ToDictionary(b => b.Id);
+    var waitlistById = s.Waitlists.DistinctBy(w => w.Id).ToDictionary(w => w.Id);
     var userNotifications = isSigned
         ? s.Notifications
             .Where(n => string.Equals(n.Recipient, u!.Name, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(n => n.Created)
+            .Select(n => new {
+                n.Id, n.Recipient, n.Kind, n.Title, n.Body, n.TargetPage, n.TargetId, n.IsRead, n.Created,
+                expired = State.NotificationExpired(n, bookingById, waitlistById, now)
+            })
             .ToArray()
         : [];
-    var unreadCount = userNotifications.Count(n => n.IsRead == 0);
+    var unreadCount = userNotifications.Count(n => n.IsRead == 0 && !n.expired);
 
     var rawWeek = s.WeekOfDate(today);
     var activeWeek = Math.Clamp(rawWeek, 1, s.TotalWeeks);
@@ -3822,10 +3828,26 @@ class State {
     public bool IsBookingOccupying(Booking b, DateTimeOffset now) =>
         EffectiveBookingStatus(b, now) is "待审核" or "已通过";
 
-    public static bool BookingEnded(Booking b, DateTimeOffset now) {
+    /// 预约类通知在对应预约已结束、已被处理（审批人视角）或已不存在时转入历史，不再计入未读。
+    public static bool NotificationExpired(NotificationItem n, IReadOnlyDictionary<Guid, Booking> bookings,
+        IReadOnlyDictionary<Guid, WaitlistEntry> waitlists, DateTimeOffset now) {
+        if (n.Kind != "booking" || !Guid.TryParse(n.TargetId, out var id)) return false;
+        if (bookings.TryGetValue(id, out var b)) {
+            if (BookingEnded(b, now)) return true;
+            return !string.Equals(n.Recipient, b.Owner, StringComparison.OrdinalIgnoreCase) && b.Status != "待审核";
+        }
+        if (waitlists.TryGetValue(id, out var w)) {
+            return w.Status != "候补中" || SlotPassed(w.Date, w.Start, now);
+        }
+        return true;
+    }
+
+    public static bool BookingEnded(Booking b, DateTimeOffset now) => SlotPassed(b.Date, b.End, now);
+
+    static bool SlotPassed(DateOnly date, int minute, DateTimeOffset now) {
         var local = now.ToOffset(CampusClock.ZoneOffset);
         var today = DateOnly.FromDateTime(local.DateTime);
-        return b.Date < today || (b.Date == today && b.End <= local.Hour * 60 + local.Minute);
+        return date < today || (date == today && minute <= local.Hour * 60 + local.Minute);
     }
 
     /// 单条与批量审批共用：状态校验全部通过后才落改动，失败时抛 InvalidDataException 且不留半截修改。
