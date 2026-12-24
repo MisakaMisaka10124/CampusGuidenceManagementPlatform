@@ -4,6 +4,10 @@
 
 ---
 
+## [Stage 12 / 任务单阶段 5：分支同步与原生壳归属] 2026-12-24
+- 最后一次把 main 的原生壳（阶段 1–4 的签名/flavor/64 位/图标/玻璃修复）连同共享 Dart 一并同步到 `androidbranch` / `iosbranch`，逐文件哈希比对一致，两分支 `flutter analyze` 0 问题、Android dev debug 与 iOS no-codesign debug 构建通过。
+- `sync_branches.sh` / `verify_branch_sync.sh` 不再读取、覆盖、清理原生壳；此后原生改动直接在各自分支上做，共享 Dart 仍在 main 改后同步。
+
 ## [Stage 11 / 任务单阶段 4：液态玻璃与应用图标] 2026-12-24
 
 ### 玻璃（Web / Android / iOS 共用 `design.dart`）
