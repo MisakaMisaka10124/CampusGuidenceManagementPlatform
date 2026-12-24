@@ -99,12 +99,6 @@ extension WorkbenchAndTimetable on _Campus {
                           weight: FontWeight.w700,
                           tabularFigures: true,
                         ),
-                        label(
-                          '前端授时：${timeSync.source} · 偏移 ${timeSync.offsetMs}ms',
-                          size: HigTokens.footnote,
-                          color: pal.muted,
-                          tabularFigures: true,
-                        ),
                         if (timeSync.warning.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 3),
@@ -3339,8 +3333,9 @@ extension WorkbenchAndTimetable on _Campus {
     };
 
     try {
-      await showGlassModal(
-        builder: (c) => ValueListenableBuilder<int>(
+      await showFloatingPanel(
+        'evac',
+        (c) => ValueListenableBuilder<int>(
           valueListenable: dataRevision,
           builder: (c, _, __) => StatefulBuilder(
             builder: (c, setModalState) {
@@ -3404,7 +3399,7 @@ extension WorkbenchAndTimetable on _Campus {
                   evacRoutes = computed;
                   evacFocusCount++;
                 });
-                Navigator.of(c).pop();
+                closeFloating(c);
                 if (page != 0) go(0);
                 message(
                   '已启动「${safeStr(targetB['name'])}」$incType三维疏散推演（${computed.length} 条避险通道）',
@@ -3654,13 +3649,13 @@ extension WorkbenchAndTimetable on _Campus {
                           evacActive = false;
                           evacRoutes = const [];
                         });
-                        Navigator.of(c).pop();
+                        closeFloating(c);
                         message('已清除三维疏散推演覆盖层');
                       },
                     ),
                   GlassButton(
                     text: '关闭',
-                    onPressed: () => Navigator.of(c).pop(),
+                    onPressed: () => closeFloating(c),
                   ),
                   GlassButton(
                     primary: true,
@@ -3856,7 +3851,7 @@ extension WorkbenchAndTimetable on _Campus {
                       icon: Icons.my_location_rounded,
                       text: '三维定位',
                       onPressed: () {
-                        Navigator.of(dialogCtx).pop();
+                        closeFloating(dialogCtx);
                         if (page != 0) go(0);
                         choose(bId, locate: true);
                       },
@@ -3869,7 +3864,7 @@ extension WorkbenchAndTimetable on _Campus {
                       text: '查看教室 / 预约',
                       onPressed: () {
                         final rm = _roomById[rId]!;
-                        Navigator.of(dialogCtx).pop();
+                        closeFloating(dialogCtx);
                         schedule(rm);
                       },
                     ),
@@ -3882,8 +3877,9 @@ extension WorkbenchAndTimetable on _Campus {
     }
 
     try {
-      await showGlassModal<void>(
-        builder: (ctx) => StatefulBuilder(
+      await showFloatingPanel(
+        'ai',
+        (ctx) => StatefulBuilder(
           builder: (c, setModalState) {
             final bChoices = <String, String>{
               '': '不限出发建筑',
@@ -4130,7 +4126,7 @@ extension WorkbenchAndTimetable on _Campus {
                                       compact: true,
                                       text: '定位',
                                       onPressed: () {
-                                        Navigator.of(c).pop();
+                                        closeFloating(c);
                                         if (page != 0) go(0);
                                         choose(bId, locate: true);
                                       },
@@ -4194,7 +4190,7 @@ extension WorkbenchAndTimetable on _Campus {
               actions: [
                 GlassButton(
                   text: '关闭',
-                  onPressed: () => Navigator.of(c).pop(),
+                  onPressed: () => closeFloating(c),
                 ),
               ],
             );
