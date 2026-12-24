@@ -1,6 +1,6 @@
 {
   "CAMPUS_ENV": "staging",
   "CAMPUS_API": "https://staging-campus.example.edu.cn",
-  "CAMPUS_APP_NAME": "校园图景 Beta",
+  "CAMPUS_APP_NAME": "校园数字孪生管理系统 Beta",
   "CAMPUS_ENABLE_LOG": true
 }

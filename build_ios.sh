@@ -3,6 +3,9 @@
 # 环境变量：
 #   CAMPUS_API=https://真实域名   覆盖 config/<env>.json 中的后端地址（staging/prod 的占位域名必须覆盖）
 #   CAMPUS_DEV_HOST=192.168.x.x   dev 真机联调时开发机的局域网地址（模拟器默认 127.0.0.1）
+#   CAMPUS_BUILD_NAME=1.2.3       覆盖 pubspec 中的版本名（发布流水线按 tag 传入）
+#   CAMPUS_BUILD_NUMBER=42        覆盖 pubspec 中的构建号（必须递增，否则无法覆盖升级）
+#   CAMPUS_IOS_EXPORT_OPTIONS=路径  仅 ipa：传给 flutter build ipa 的 ExportOptions.plist（手动签名时使用）
 # 环境要求：Xcode 26 及以上（玻璃材质用到 iOS 26 SDK 的 UIGlassEffect）。
 # 说明：debug/release 模式使用 --no-codesign，只产出未签名的 Runner.app，不能直接装到真机；
 #       真机调试请在 Xcode 中配置 LocalSigning.xcconfig 后运行，发版请用 ipa 模式。
@@ -70,6 +73,12 @@ ARGS=("--dart-define-from-file=${EFFECTIVE}")
 if [[ "${ENV_NAME}" == "dev" && -n "${CAMPUS_DEV_HOST:-}" ]]; then
   ARGS+=("--dart-define=CAMPUS_DEV_HOST=${CAMPUS_DEV_HOST}")
 fi
+if [[ -n "${CAMPUS_BUILD_NAME:-}" ]]; then
+  ARGS+=("--build-name=${CAMPUS_BUILD_NAME}")
+fi
+if [[ -n "${CAMPUS_BUILD_NUMBER:-}" ]]; then
+  ARGS+=("--build-number=${CAMPUS_BUILD_NUMBER}")
+fi
 if [[ "${ENV_NAME}" == "prod" && ( "${MODE}" == "release" || "${MODE}" == "ipa" ) ]]; then
   ARGS+=(--obfuscate --split-debug-info=build/symbols/ios)
 fi
@@ -80,5 +89,9 @@ case "${MODE}" in
   debug)       flutter build ios --debug --no-codesign "${ARGS[@]}" ;;
   config-only) flutter build ios --config-only --no-codesign "${ARGS[@]}" ;;
   release)     flutter build ios --release --no-codesign "${ARGS[@]}" ;;
-  ipa)         flutter build ipa --release "${ARGS[@]}" ;;
+  ipa)
+    if [[ -n "${CAMPUS_IOS_EXPORT_OPTIONS:-}" ]]; then
+      ARGS+=("--export-options-plist=${CAMPUS_IOS_EXPORT_OPTIONS}")
+    fi
+    flutter build ipa --release "${ARGS[@]}" ;;
 esac

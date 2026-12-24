@@ -1,4 +1,4 @@
-# 校园图景 · iOS 客户端（`iosbranch`）
+# 校园数字孪生管理系统 · iOS 客户端（`iosbranch`）
 
 本分支仅包含 **Flutter 前端与 iOS 原生工程**，与后端服务通过 HTTP/HTTPS 会话接口通信。
 
@@ -8,9 +8,9 @@
 
 | 版本 (`ENV`) | Bundle ID (`PRODUCT_BUNDLE_IDENTIFIER`) | 桌面名称 | 默认接口 (`config/*.json`) | ATS 安全策略 | Release 混淆 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `dev` | `cn.campusatlas.campusAtlas.dev` | 校园图景 Dev | 不写，由 `lib/api_config.dart` 推导为 `http://127.0.0.1:5180` | 允许本地回环/局域网联调 | 关闭 |
-| `staging` | `cn.campusatlas.campusAtlas.staging` | 校园图景 Beta | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 公网强制 HTTPS | 关闭 |
-| `prod` | `cn.campusatlas.campusAtlas` | 校园图景 | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 公网强制 HTTPS | Dart 符号剥离与代码混淆 |
+| `dev` | `cn.campusatlas.campusAtlas.dev` | 校园数字孪生管理系统 Dev | 不写，由 `lib/api_config.dart` 推导为 `http://127.0.0.1:5180` | 允许本地回环/局域网联调 | 关闭 |
+| `staging` | `cn.campusatlas.campusAtlas.staging` | 校园数字孪生管理系统 Beta | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 公网强制 HTTPS | 关闭 |
+| `prod` | `cn.campusatlas.campusAtlas` | 校园数字孪生管理系统 | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 公网强制 HTTPS | Dart 符号剥离与代码混淆 |
 
 Xcode 直接运行时 Debug 默认 dev、Release 默认 prod；`build_ios.sh` 会临时写入 `ios/Flutter/ActiveEnv.xcconfig` 切换环境并在结束后删除。签名团队写在 `ios/Flutter/LocalSigning.xcconfig`（参考 `.example`，已 gitignore）。
 
