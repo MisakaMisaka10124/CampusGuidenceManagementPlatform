@@ -134,8 +134,6 @@ jobs:
         target:
           - { rid: linux-x64, os: ubuntu-latest }
           - { rid: win-x64, os: ubuntu-latest }
-          # macOS arm64 可执行文件必须在 macOS 上构建才会被签名，否则无法启动
-          - { rid: osx-arm64, os: macos-latest }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -175,9 +173,8 @@ jobs:
           启动：${start_cmd}（默认监听 http://localhost:5180）
           首次启动前请设置环境变量 CAMPUS_ADMIN_PASSWORD（管理员初始密码）；其余变量参考 .env.example。
           数据目录默认为 backend/data，可用 CAMPUS_DATA 指定。
-          SQLite 版使用系统自带的 SQLite（Windows 10+、macOS 自带；Linux 需有 libsqlite3.so.0，如 apt install libsqlite3-0）。
+          SQLite 版使用系统自带的 SQLite（Windows 10+ 自带；Linux 需有 libsqlite3.so.0，如 apt install libsqlite3-0）。
           MySQL 版只从环境变量 CAMPUS_MYSQL_CONNECTION 读取连接串。
-          macOS 首次运行若提示无法验证开发者，执行：xattr -dr com.apple.quarantine 本目录
           EOF
           provider="$(echo '${{ matrix.provider }}' | tr '[:upper:]' '[:lower:]')"
           mkdir -p dist
@@ -295,7 +292,7 @@ jobs:
 
           | 产物 | 来源提交 |
           | --- | --- |
-          | 后端（SQLite / MySQL × Linux / Windows / macOS，自带运行环境与 Web 前端）、Web 前端 | main \`${GITHUB_SHA}\` |
+          | 后端（SQLite / MySQL × Linux / Windows，自带运行环境与 Web 前端）、Web 前端 | main \`${GITHUB_SHA}\` |
           | Android | androidbranch \`${ANDROID_SHA}\` |
 
           校验值见 SHA256SUMS.txt。

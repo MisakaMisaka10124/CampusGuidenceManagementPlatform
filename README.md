@@ -84,7 +84,7 @@ dotnet run --project backend/Campus.csproj -p:DatabaseProvider=MySql --urls http
 发布由 `.github/workflows/release.yml` 自动完成：后端与 Web 前端取 main，Android 取 `androidbranch`，最后汇总到一个 GitHub Release。iOS 不在流水线中发布，需要时在 `iosbranch` 本地用 Xcode 签名安装。
 
 - **触发**：在 main 上打 tag 并推送（`git tag v0.10 && git push origin v0.10`，版本号为 `X.Y` 或 `X.Y.Z`，固定按 prod 构建），或在 Actions 页手动运行 Release（只能选 main，可选 prod / staging，可指定 Android 所用分支，默认先建草稿）。发布前先把 main 与 `androidbranch` 推送到远端，流水线读取的是远端分支。
-- **产物**：`campus-server-<sqlite|mysql>-<linux-x64|win-x64|osx-arm64>-*.zip`（自带 .NET 运行环境的单文件后端，内置 Web 前端与启动脚本，无需安装任何运行时；警告视为错误）、`campus-web-*.zip`、Android 的 apk 与 aab（含混淆符号表）、`SHA256SUMS.txt`。Release 说明记录各产物来自哪个分支的哪个提交。
+- **产物**：`campus-server-<sqlite|mysql>-<linux-x64|win-x64>-*.zip`（自带 .NET 运行环境的单文件后端，内置 Web 前端与启动脚本，无需安装任何运行时；警告视为错误）、`campus-web-*.zip`、Android 的 apk 与 aab（含混淆符号表）、`SHA256SUMS.txt`。Release 说明记录各产物来自哪个分支的哪个提交。
 - **版本号**：tag 或手动输入的版本作为版本名，构建号取流水线运行序号，保证递增。
 - **仓库变量（Settings → Variables）**：`CAMPUS_API_PROD`、`CAMPUS_API_STAGING`（移动端后端地址，必须是 https 真实域名；占位域名会被构建脚本拒绝）。
 - **仓库密钥（Settings → Secrets）**：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。keystore 与密码不要提交仓库，并务必备份。
