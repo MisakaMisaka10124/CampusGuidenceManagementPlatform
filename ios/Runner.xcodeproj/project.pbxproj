@@ -395,12 +395,12 @@
 			inputPaths = (
 				"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}",
 			);
-			name = "Strip Dev-only Plist Keys";
+			name = "Check CAMPUS_ENV & Strip Dev-only Plist Keys";
 			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "if [ \"${CAMPUS_ENV}\" != \"dev\" ]; then\n  PLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\n  /usr/libexec/PlistBuddy -c \"Delete :NSAppTransportSecurity:NSAllowsLocalNetworking\" \"$PLIST\" 2>/dev/null || true\n  /usr/libexec/PlistBuddy -c \"Delete :NSLocalNetworkUsageDescription\" \"$PLIST\" 2>/dev/null || true\nfi\n";
+			shellScript = "# 核对 --dart-define 的 CAMPUS_ENV 与 Xcode 配置（ActiveEnv.xcconfig）一致，防止 prod 包混入 dev 配置\nDEFINED_ENV=\"\"\nfor d in $(echo \"${DART_DEFINES}\" | tr ',' ' '); do\n  kv=$(echo \"$d\" | base64 --decode 2>/dev/null || true)\n  case \"$kv\" in CAMPUS_ENV=*) DEFINED_ENV=\"${kv#CAMPUS_ENV=}\" ;; esac\ndone\nif [ -z \"$DEFINED_ENV\" ]; then\n  echo \"warning: 未通过 --dart-define 传入 CAMPUS_ENV，应用按 Xcode 配置 ${CAMPUS_ENV} 运行；正式构建请使用 build_ios.sh\"\nelif [ \"$DEFINED_ENV\" != \"${CAMPUS_ENV}\" ]; then\n  echo \"error: [环境] dart-define CAMPUS_ENV=${DEFINED_ENV} 与 Xcode 配置 CAMPUS_ENV=${CAMPUS_ENV} 不一致，拒绝构建\" >&2\n  exit 1\nfi\nif [ \"${CAMPUS_ENV}\" != \"dev\" ]; then\n  PLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\n  /usr/libexec/PlistBuddy -c \"Delete :NSAppTransportSecurity:NSAllowsLocalNetworking\" \"$PLIST\" 2>/dev/null || true\n  /usr/libexec/PlistBuddy -c \"Delete :NSLocalNetworkUsageDescription\" \"$PLIST\" 2>/dev/null || true\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
