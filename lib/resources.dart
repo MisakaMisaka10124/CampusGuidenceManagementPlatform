@@ -311,34 +311,88 @@ extension Resources on _Campus {
 
   Future<void> manageRoles() async {
     final users = rows('accounts');
+    var keyword = '';
+    var roleFilter = '';
     final chosen = await showGlassModal<RowData>(
       builder: (c) => GlassDialog(
         title: '用户与权限管理',
         maxWidth: 520,
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final user in users)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.person_outline_rounded, color: pal.accent),
-                title: label(
-                  '${safeStr(user['realName']).isNotEmpty ? safeStr(user['realName']) : safeStr(user['name'])}'
-                  '（${safeStr(user['name'])}）',
-                  weight: FontWeight.w600,
+        content: StatefulBuilder(
+          builder: (ctx, setList) {
+            final kw = keyword.trim().toLowerCase();
+            final shown = users.where((user) {
+              final role = safeStr(user['role']);
+              if (roleFilter.isNotEmpty && role != roleFilter) return false;
+              if (kw.isEmpty) return true;
+              return [
+                safeStr(user['name']),
+                safeStr(user['realName']),
+                safeStr(user['code']),
+                safeStr(user['phone']),
+                className(safeStr(user['classId'])),
+              ].any((v) => v.toLowerCase().contains(kw));
+            }).toList();
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  decoration: const InputDecoration(
+                    hintText: '搜索姓名、账号、学号工号或班级',
+                    prefixIcon: Icon(Icons.search_rounded),
+                  ),
+                  onChanged: (v) => setList(() => keyword = v),
                 ),
-                subtitle: label(
-                  '${roleLabel(safeStr(user['role']))}'
-                  '${safeStr(user['classId']).isNotEmpty ? ' · ${className(safeStr(user['classId']))}' : ''}'
-                  '${safeStr(user['code']).isNotEmpty ? ' · ${safeStr(user['code'])}' : ''}'
-                  '${safeStr(user['permissions']).isNotEmpty ? ' · 权限:${safeStr(user['permissions'])}' : ''}',
-                  size: 13.5,
-                  color: pal.muted,
+                const SizedBox(height: 10),
+                GlassSegmentedControl<String>(
+                  value: roleFilter,
+                  segments: const [
+                    ('', '全部', null),
+                    ('teacher', '教师', null),
+                    ('student', '学生', null),
+                    ('admin', '管理员', null),
+                  ],
+                  onChanged: (v) => setList(() => roleFilter = v),
                 ),
-                trailing: Icon(Icons.chevron_right_rounded, color: pal.muted),
-                onTap: () => Navigator.pop(c, user),
-              ),
-          ],
+                const SizedBox(height: 6),
+                if (shown.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: label(
+                      '没有符合条件的用户',
+                      color: pal.muted,
+                      align: TextAlign.center,
+                    ),
+                  ),
+                for (final user in shown)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      Icons.person_outline_rounded,
+                      color: pal.accent,
+                    ),
+                    title: label(
+                      '${safeStr(user['realName']).isNotEmpty ? safeStr(user['realName']) : safeStr(user['name'])}'
+                      '（${safeStr(user['name'])}）',
+                      weight: FontWeight.w600,
+                    ),
+                    subtitle: label(
+                      '${roleLabel(safeStr(user['role']))}'
+                      '${safeStr(user['classId']).isNotEmpty ? ' · ${className(safeStr(user['classId']))}' : ''}'
+                      '${safeStr(user['code']).isNotEmpty ? ' · ${safeStr(user['code'])}' : ''}'
+                      '${safeStr(user['permissions']).isNotEmpty ? ' · 权限:${safeStr(user['permissions'])}' : ''}',
+                      size: 13.5,
+                      color: pal.muted,
+                    ),
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      color: pal.muted,
+                    ),
+                    onTap: () => Navigator.pop(c, user),
+                  ),
+              ],
+            );
+          },
         ),
         actions: [
           GlassButton(
@@ -403,7 +457,8 @@ extension Resources on _Campus {
         optional: true,
       ),
     ]);
-    if (f == null) return;
+    // 取消编辑时回到用户列表，而不是直接关掉整个用户管理
+    if (f == null) return manageRoles();
     if (f['action'] == 'permissions') {
       await _editUserPermissionsModal(chosen);
       return;
@@ -735,9 +790,7 @@ extension Resources on _Campus {
         for (final t in rows('teachers'))
           safeStr(t['id']): '${safeStr(t['name'])}（${safeStr(t['code'])}）',
       };
-      final teachingRooms = rooms
-          .where((r) => !const ['房间', '场地'].contains(safeStr(r['kind'])))
-          .toList();
+      final teachingRooms = rooms.where(isTeachingRoom).toList();
       final roomMap = {
         for (final r in (teachingRooms.isNotEmpty ? teachingRooms : rooms))
           safeStr(r['id']): roomName(safeStr(r['id'])),
@@ -770,7 +823,6 @@ extension Resources on _Campus {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ntpStandardClockBanner(showAdminActions: true),
           buildWeeklyTimetableSection(
             title: '全校周次课表总览',
             allMatchedCourses: filtered,
@@ -837,48 +889,51 @@ extension Resources on _Campus {
                   ),
               ],
             ),
-            action: Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                GlassButton(
-                  compact: true,
-                  icon: Icons.event_available_rounded,
-                  text: '导出 .ics 日历',
-                  onPressed: () => exportTimetableIcs(
-                    query: {
-                      if (mode == 'class' && effClassId.isNotEmpty)
-                        'classId': effClassId,
-                      if (mode == 'teacher' && effTeacherId.isNotEmpty)
-                        'teacherId': effTeacherId,
-                      if (mode == 'room' && effRoomId.isNotEmpty)
-                        'roomId': effRoomId,
-                    },
-                    fileName: 'campus-timetable-$mode.ics',
-                  ),
-                ),
-                GlassButton(
-                  compact: true,
-                  icon: Icons.fact_check_outlined,
-                  text: '冲突检测与调课',
-                  onPressed: openConflictAssistantModal,
-                ),
-                GlassButton(
-                  compact: true,
-                  primary: true,
-                  icon: Icons.upload_file_rounded,
-                  text: '批量导课表并分发',
-                  onPressed: openBatchCourseImportModal,
-                ),
-                GlassButton(
-                  compact: true,
-                  icon: Icons.space_dashboard_rounded,
-                  text: '工作台',
-                  onPressed: () => go(7),
-                ),
-              ],
-            ),
           ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              GlassButton(
+                compact: true,
+                icon: Icons.event_available_rounded,
+                text: '导出 .ics 日历',
+                onPressed: () => exportTimetableIcs(
+                  query: {
+                    if (mode == 'class' && effClassId.isNotEmpty)
+                      'classId': effClassId,
+                    if (mode == 'teacher' && effTeacherId.isNotEmpty)
+                      'teacherId': effTeacherId,
+                    if (mode == 'room' && effRoomId.isNotEmpty)
+                      'roomId': effRoomId,
+                  },
+                  fileName: 'campus-timetable-$mode.ics',
+                ),
+              ),
+              GlassButton(
+                compact: true,
+                icon: Icons.fact_check_outlined,
+                text: '冲突检测与调课',
+                onPressed: openConflictAssistantModal,
+              ),
+              GlassButton(
+                compact: true,
+                primary: true,
+                icon: Icons.upload_file_rounded,
+                text: '批量导课表并分发',
+                onPressed: openBatchCourseImportModal,
+              ),
+              GlassButton(
+                compact: true,
+                icon: Icons.space_dashboard_rounded,
+                text: '工作台',
+                onPressed: () => go(7),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          ntpStandardClockBanner(showAdminActions: true),
         ],
       );
     }
@@ -904,13 +959,16 @@ extension Resources on _Campus {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ntpStandardClockBanner(),
         buildWeeklyTimetableSection(
           title: title,
           allMatchedCourses: mine,
           showClass: isTeacher,
           showTeacher: !isTeacher,
-          action: GlassButton(
+        ),
+        const SizedBox(height: 14),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: GlassButton(
             compact: true,
             icon: Icons.event_available_rounded,
             text: '导出 .ics 日历',
@@ -919,6 +977,8 @@ extension Resources on _Campus {
             ),
           ),
         ),
+        const SizedBox(height: 14),
+        ntpStandardClockBanner(),
       ],
     );
   }
@@ -1699,6 +1759,10 @@ extension Resources on _Campus {
   }
 
   Future<void> reserve(RowData r, {String initialPurpose = ''}) async {
+    if (!isBookableRoom(r)) {
+      message('只有教学楼的教室、研讨室和自习室可以预约');
+      return;
+    }
     if (!await signedIn()) return;
     if (mustChangePassword) {
       message('当前账号需先修改初始密码，完成修改后方可预约');
@@ -1817,6 +1881,10 @@ extension Resources on _Campus {
   }
 
   Future<void> joinWaitlist(RowData r) async {
+    if (!isBookableRoom(r)) {
+      message('只有教学楼的教室、研讨室和自习室可以预约');
+      return;
+    }
     if (!await signedIn()) return;
     final snapRoomId = safeStr(r['id']);
     final snapDate = DateTime(date.year, date.month, date.day);
@@ -1899,9 +1967,11 @@ extension Resources on _Campus {
               (i) => DateTime(date.year, date.month, date.day + i),
             );
             final curSt = status(liveR, date, start, end);
-            final canBookNow = curSt == '空闲' && !isSelectedSlotInPast;
+            final canBookNow =
+                curSt == '空闲' && !isSelectedSlotInPast && isBookableRoom(r);
             // Only allow waitlist when room is occupied by a cancellable booking (NOT class or maintenance, F-32)
-            final canWaitlistNow = curSt == '已预约' && !isSelectedSlotInPast;
+            final canWaitlistNow =
+                curSt == '已预约' && !isSelectedSlotInPast && isBookableRoom(r);
             return GlassDialog(
               maxWidth: 530,
               title: roomName(rid),
@@ -2122,7 +2192,11 @@ extension Resources on _Campus {
 
   Widget resourceScrollView(bool narrow) {
     final matches = rooms.where((r) {
-      return (roomBuilding == '' || r['building'] == roomBuilding) &&
+      return (admin ||
+              isTeachingRoom(r) ||
+              safeStr(_buildingById[safeStr(r['building'])]?['kind']) ==
+                  '教学') &&
+          (roomBuilding == '' || r['building'] == roomBuilding) &&
           (floor == 0 || safeInt(r['floor']) == floor) &&
           safeInt(r['capacity']) >= capacity &&
           safeStr(r['name']).contains(roomQuery) &&
@@ -2239,23 +2313,24 @@ extension Resources on _Campus {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 10,
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            Expanded(
-                              child: label(
-                                '教室目录',
-                                size: HigTokens.title2,
-                                weight: FontWeight.w700,
-                              ),
+                            label(
+                              '教室目录',
+                              size: HigTokens.title2,
+                              weight: FontWeight.w700,
                             ),
-                            if (admin) ...[
+                            if (admin) Wrap(spacing: 8, children: [
                               GlassButton(
                                 compact: true,
                                 icon: Icons.upload_file_rounded,
                                 text: '批量导入',
                                 onPressed: openBatchClassRoomImportModal,
                               ),
-                              const SizedBox(width: 8),
                               GlassButton(
                                 primary: true,
                                 compact: true,
@@ -2263,7 +2338,7 @@ extension Resources on _Campus {
                                 text: '添加教室',
                                 onPressed: () => editRoom(),
                               ),
-                            ],
+                            ]),
                           ],
                         ),
                         const SizedBox(height: 14),
@@ -2478,18 +2553,14 @@ extension Resources on _Campus {
                   // 只统计教学教室：宿舍（房间）与场地不进分母，与后端 IsTeachingRoom 口径一致
                   for (final b in buildings.where(
                     (b) => rooms.any(
-                      (r) =>
-                          r['building'] == b['id'] &&
-                          !const ['房间', '场地'].contains(safeStr(r['kind'])),
+                      (r) => r['building'] == b['id'] && isTeachingRoom(r),
                     ),
                   ))
                     Builder(
                       builder: (_) {
                         final bRooms = rooms
                             .where(
-                              (r) =>
-                                  r['building'] == b['id'] &&
-                                  !const ['房间', '场地'].contains(safeStr(r['kind'])),
+                              (r) => r['building'] == b['id'] && isTeachingRoom(r),
                             )
                             .toList();
                         final used = bRooms
@@ -2515,10 +2586,63 @@ extension Resources on _Campus {
     );
   }
 
+  bool bookingEnded(RowData b) {
+    final d = DateTime.tryParse(safeStr(b['date']));
+    if (d == null) return false;
+    final now = campusNow;
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(d.year, d.month, d.day);
+    return day.isBefore(today) ||
+        (day.isAtSameMomentAs(today) &&
+            safeInt(b['end']) <= now.hour * 60 + now.minute);
+  }
+
+  Future<void> reviewSelectedBookings(String status) async {
+    final ids = _bookingSelection.toList();
+    if (ids.isEmpty) return;
+    final pass = status == '已通过';
+    if (!await confirmAction(
+      title: pass ? '批量通过' : '批量拒绝',
+      body: '确定将选中的 ${ids.length} 条申请审核为「$status」吗？',
+      confirmText: pass ? '通过' : '拒绝',
+    )) {
+      return;
+    }
+    try {
+      final res = await api.send(ApiPaths.adminBookingBatch, {
+        'ids': ids,
+        'status': status,
+      });
+      final results = res['results'] is List ? res['results'] as List : const [];
+      final failed = results
+          .whereType<Map>()
+          .where((r) => r['ok'] != true)
+          .toList();
+      updateView(() => _bookingSelection.clear());
+      await refresh();
+      message(
+        failed.isEmpty
+            ? '已处理 ${ids.length} 条申请'
+            : '已处理 ${ids.length - failed.length} 条，${failed.length} 条未处理：${safeStr(failed.first['error'])}',
+      );
+    } catch (e) {
+      message(e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
   Widget bookingsPage() {
     final waitlists = rows('waitlists');
     final bookings = rows('bookings');
     final myAccount = safeStr(data?['user']).toLowerCase();
+    final pendingIds = admin
+        ? bookings
+              .where((b) => safeStr(b['status']) == '待审核')
+              .map((b) => safeStr(b['id']))
+              .toSet()
+        : <String>{};
+    _bookingSelection.retainWhere(pendingIds.contains);
+    final allSelected =
+        pendingIds.isNotEmpty && _bookingSelection.length == pendingIds.length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2693,6 +2817,65 @@ extension Resources on _Campus {
                     go(3);
                   },
                 ),
+              if (pendingIds.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => updateView(() {
+                          if (allSelected) {
+                            _bookingSelection.clear();
+                          } else {
+                            _bookingSelection.addAll(pendingIds);
+                          }
+                        }),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Checkbox(
+                              value: allSelected
+                                  ? true
+                                  : (_bookingSelection.isEmpty ? false : null),
+                              tristate: true,
+                              onChanged: (_) => updateView(() {
+                                if (allSelected) {
+                                  _bookingSelection.clear();
+                                } else {
+                                  _bookingSelection.addAll(pendingIds);
+                                }
+                              }),
+                            ),
+                            label(
+                              '全选待审核（已选 ${_bookingSelection.length}）',
+                              size: 13.5,
+                              tabularFigures: true,
+                            ),
+                          ],
+                        ),
+                      ),
+                      GlassButton(
+                        compact: true,
+                        primary: true,
+                        text: '批量通过',
+                        onPressed: _bookingSelection.isEmpty
+                            ? null
+                            : () => reviewSelectedBookings('已通过'),
+                      ),
+                      GlassButton(
+                        compact: true,
+                        text: '批量拒绝',
+                        onPressed: _bookingSelection.isEmpty
+                            ? null
+                            : () => reviewSelectedBookings('已拒绝'),
+                      ),
+                    ],
+                  ),
+                ),
               for (final b in bookings.reversed)
                 Builder(
                   builder: (_) {
@@ -2701,7 +2884,11 @@ extension Resources on _Campus {
                     final isMine =
                         safeStr(b['owner']).toLowerCase() == myAccount;
                     final canCancel =
-                        (st == '待审核' || st == '已通过') && (isMine || admin);
+                        (st == '待审核' || st == '已通过') &&
+                        (isMine || admin) &&
+                        !bookingEnded(b);
+                    final selectable = admin && st == '待审核';
+                    final bid = safeStr(b['id']);
                     return Container(
                       padding: const EdgeInsets.symmetric(vertical: 8),
                       decoration: BoxDecoration(
@@ -2712,21 +2899,37 @@ extension Resources on _Campus {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Container(
-                            width: 38,
-                            height: 38,
-                            margin: const EdgeInsets.only(top: 2),
-                            decoration: BoxDecoration(
-                              color: pal.accentSoft,
-                              borderRadius: BorderRadius.circular(11),
+                          if (selectable)
+                            SizedBox(
+                              width: 38,
+                              height: 38,
+                              child: Checkbox(
+                                value: _bookingSelection.contains(bid),
+                                onChanged: (v) => updateView(() {
+                                  if (v == true) {
+                                    _bookingSelection.add(bid);
+                                  } else {
+                                    _bookingSelection.remove(bid);
+                                  }
+                                }),
+                              ),
+                            )
+                          else
+                            Container(
+                              width: 38,
+                              height: 38,
+                              margin: const EdgeInsets.only(top: 2),
+                              decoration: BoxDecoration(
+                                color: pal.accentSoft,
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                              alignment: Alignment.center,
+                              child: Icon(
+                                Icons.event_available_rounded,
+                                size: 19,
+                                color: pal.accent,
+                              ),
                             ),
-                            alignment: Alignment.center,
-                            child: Icon(
-                              Icons.event_available_rounded,
-                              size: 19,
-                              color: pal.accent,
-                            ),
-                          ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(

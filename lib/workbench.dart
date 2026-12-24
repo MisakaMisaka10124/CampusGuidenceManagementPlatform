@@ -1388,8 +1388,7 @@ extension WorkbenchAndTimetable on _Campus {
     final candidates = <(RowData room, int freeUntil, int freeMinutes)>[];
     if (!slotAlreadyPast) {
       for (final r in rooms) {
-        // Strictly exclude dorm rooms and outdoor sports fields from classroom finder (F-31)
-        if (const ['房间', '场地'].contains(safeStr(r['kind']))) continue;
+        if (!isBookableRoom(r)) continue;
         if (finderBuilding.isNotEmpty && r['building'] != finderBuilding) {
           continue;
         }
@@ -1430,8 +1429,7 @@ extension WorkbenchAndTimetable on _Campus {
 
     final teachingBuildingIds = {
       for (final r in rooms)
-        if (!const ['房间', '场地'].contains(safeStr(r['kind'])))
-          safeStr(r['building']),
+        if (isBookableRoom(r)) safeStr(r['building']),
     };
 
     return SliverPadding(
@@ -1617,24 +1615,28 @@ extension WorkbenchAndTimetable on _Campus {
                                   borderRadius: BorderRadius.circular(12),
                                 ),
                                 alignment: Alignment.center,
-                                child: Text(
-                                  safeStr(r['name']),
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                    color: pal.freeColor,
+                                padding: const EdgeInsets.all(3),
+                                child: FittedBox(
+                                  child: Text(
+                                    safeStr(r['name']),
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: pal.freeColor,
+                                    ),
                                   ),
                                 ),
                               ),
-                              title: Row(
+                              title: label(
+                                '${safeStr(r['name'])} · ${safeStr(r['kind'])}',
+                                weight: FontWeight.w700,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Flexible(
-                                    child: label(
-                                      '${safeStr(r['name'])} · ${safeStr(r['kind'])}',
-                                      weight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
+                                  const SizedBox(height: 4),
                                   Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 8,
@@ -1655,12 +1657,13 @@ extension WorkbenchAndTimetable on _Campus {
                                       ),
                                     ),
                                   ),
+                                  const SizedBox(height: 4),
+                                  label(
+                                    '${safeInt(r['floor'])} 层 · ${safeInt(r['capacity'])} 座 · 设备：${safeStr(r['equipment'])}',
+                                    size: 13.5,
+                                    color: pal.muted,
+                                  ),
                                 ],
-                              ),
-                              subtitle: label(
-                                '${safeInt(r['floor'])} 层 · ${safeInt(r['capacity'])} 座 · 设备：${safeStr(r['equipment'])}',
-                                size: 13.5,
-                                color: pal.muted,
                               ),
                               trailing: GlassButton(
                                 compact: true,
@@ -1714,10 +1717,7 @@ extension WorkbenchAndTimetable on _Campus {
     final todayActiveCourses = rows('courses')
         .where((c) => isCourseActiveOnDate(c, today))
         .length;
-    // Exclude dorm rooms & outdoor sports fields from classroom utilization denominator (F-35)
-    final teachingRooms = rooms
-        .where((r) => !const ['房间', '场地'].contains(safeStr(r['kind'])))
-        .toList();
+    final teachingRooms = rooms.where(isTeachingRoom).toList();
     final busyRoomsNow = teachingRooms
         .where(
           (r) => const ['上课', '已预约'].contains(status(r, today, nowM, nowM + 1)),
@@ -1808,6 +1808,16 @@ extension WorkbenchAndTimetable on _Campus {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: GlassButton(
+            primary: true,
+            icon: Icons.calendar_month_rounded,
+            text: '全校课表',
+            onPressed: () => go(2),
+          ),
+        ),
+        const SizedBox(height: 14),
         ntpStandardClockBanner(showAdminActions: true),
         section(
           '全校运行态势工作台',
@@ -4235,9 +4245,7 @@ extension WorkbenchAndTimetable on _Campus {
 
   // --- D1 / T-AI4: 4-Way Course Conflict Detection & Human-Confirmed Reschedule Assistant ---
   Future<void> openConflictAssistantModal() async {
-    final teachingRooms = rooms
-        .where((r) => !const ['房间', '场地'].contains(safeStr(r['kind'])))
-        .toList();
+    final teachingRooms = rooms.where(isTeachingRoom).toList();
     if (teachingRooms.isEmpty || classes.isEmpty || rows('teachers').isEmpty) {
       message('缺少可用教室、班级或教师数据，无法运行排课冲突检测');
       return;
@@ -5478,6 +5486,9 @@ extension WorkbenchAndTimetable on _Campus {
     final llmEpCtrl = TextEditingController();
     final llmModelCtrl = TextEditingController();
     final llmKeyCtrl = TextEditingController();
+    final weatherCityCtrl = TextEditingController();
+    final weatherLatCtrl = TextEditingController();
+    final weatherLonCtrl = TextEditingController();
     bool llmEnabled = false;
     String keySource = '';
     bool loading = true;
@@ -5499,6 +5510,9 @@ extension WorkbenchAndTimetable on _Campus {
                 aiRateCtrl.text = '${safeInt(res['aiRatePerMin'], 20)}';
                 llmEpCtrl.text = safeStr(res['llmEndpoint']);
                 llmModelCtrl.text = safeStr(res['llmModel']);
+                weatherCityCtrl.text = safeStr(res['weatherCity']);
+                weatherLatCtrl.text = safeStr(res['weatherLat']);
+                weatherLonCtrl.text = safeStr(res['weatherLon']);
                 setModalState(() {
                   llmEnabled = res['llmEnabled'] == true;
                   keySource = safeStr(res['llmKeySource']);
@@ -5568,6 +5582,33 @@ extension WorkbenchAndTimetable on _Campus {
                           keyboardType: TextInputType.number,
                           decoration: const InputDecoration(labelText: '智能问答每分钟限流次数'),
                         ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: weatherCityCtrl,
+                                decoration: const InputDecoration(labelText: '天气城市'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: weatherLatCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                                decoration: const InputDecoration(labelText: '纬度'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: weatherLonCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                                decoration: const InputDecoration(labelText: '经度'),
+                              ),
+                            ),
+                          ],
+                        ),
                         const SizedBox(height: 12),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
@@ -5627,8 +5668,15 @@ extension WorkbenchAndTimetable on _Campus {
                   onPressed: busy || loading
                       ? null
                       : () async {
+                          final lat = double.tryParse(weatherLatCtrl.text.trim());
+                          final lon = double.tryParse(weatherLonCtrl.text.trim());
                           setModalState(() => busy = true);
                           final ok = await submit(ApiPaths.adminConfig, {
+                            if (lat != null && lon != null) ...{
+                              'weatherLat': lat,
+                              'weatherLon': lon,
+                            },
+                            'weatherCity': weatherCityCtrl.text.trim(),
                             'bookingAdvanceDays': int.tryParse(advCtrl.text.trim()),
                             'maxPendingBookings': int.tryParse(quotaCtrl.text.trim()),
                             'pendingExpireHours': int.tryParse(expCtrl.text.trim()),
@@ -5644,7 +5692,8 @@ extension WorkbenchAndTimetable on _Campus {
                           setModalState(() => busy = false);
                           if (ok) {
                             Navigator.of(c).pop();
-                            message('运营规则与 AI 配置已生效');
+                            message('运营规则已保存');
+                            _loadWeather();
                           }
                         },
                 ),
@@ -5662,6 +5711,9 @@ extension WorkbenchAndTimetable on _Campus {
       llmEpCtrl.dispose();
       llmModelCtrl.dispose();
       llmKeyCtrl.dispose();
+      weatherCityCtrl.dispose();
+      weatherLatCtrl.dispose();
+      weatherLonCtrl.dispose();
     }
   }
 }

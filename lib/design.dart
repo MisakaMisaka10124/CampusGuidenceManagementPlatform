@@ -795,31 +795,31 @@ class GlassButton extends StatelessWidget {
         child: InkWell(
           onTap: onPressed,
           borderRadius: radius,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            padding: pad,
-            decoration: BoxDecoration(
-              color: onPressed == null ? bg.withValues(alpha: 0.45) : bg,
-              borderRadius: radius,
-              border: primary
-                  ? Border.all(
-                      color: p.dark
-                          ? Colors.white.withValues(alpha: 0.42)
-                          : Colors.white.withValues(alpha: 0.14),
-                    )
-                  : null,
-            ),
-            // 次要按钮用与玻璃面板一致的高光渐变描边，主按钮保持实心强调
-            child: primary
-                ? label
-                : CustomPaint(
-                    foregroundPainter: _GlassRimPainter(
-                      radius: HigTokens.rControl,
-                      dark: p.dark,
-                      width: 1.0,
-                    ),
-                    child: label,
+          // 次要按钮的高光描边要包住整个按钮（含内边距），不能只包住文字
+          child: CustomPaint(
+            foregroundPainter: primary
+                ? null
+                : _GlassRimPainter(
+                    radius: HigTokens.rControl,
+                    dark: p.dark,
+                    width: 1.0,
                   ),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              padding: pad,
+              decoration: BoxDecoration(
+                color: onPressed == null ? bg.withValues(alpha: 0.45) : bg,
+                borderRadius: radius,
+                border: primary
+                    ? Border.all(
+                        color: p.dark
+                            ? Colors.white.withValues(alpha: 0.42)
+                            : Colors.white.withValues(alpha: 0.14),
+                      )
+                    : null,
+              ),
+              child: label,
+            ),
           ),
         ),
       ),

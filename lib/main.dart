@@ -339,6 +339,16 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   Map<String, List<RowData>> _rowsCache = const {};
   Map<String, RowData> _buildingById = const {};
   Map<String, RowData> _roomById = const {};
+
+  /// 教学用房：课表、利用率和考试周规则只看这几类。
+  static const teachingRoomKinds = {'教室', '多媒体教室', '研讨室', '自习室'};
+  bool isTeachingRoom(RowData r) =>
+      teachingRoomKinds.contains(safeStr(r['kind']));
+
+  /// 只有教学楼里的教室、研讨室、自习室开放预约，与后端 IsBookableRoom 一致。
+  bool isBookableRoom(RowData r) =>
+      isTeachingRoom(r) &&
+      safeStr(_buildingById[safeStr(r['building'])]?['kind']) == '教学';
   Map<String, RowData> _classById = const {};
   Map<String, List<RowData>> _coursesByRoom = const {};
   Map<String, List<RowData>> _busyByRoom = const {};
@@ -540,9 +550,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   void _syncBookingTemplatesWithRooms() {
     if (bookingTemplates.isNotEmpty || !_templatesSeedAllowed) return;
-    final teaching = rooms
-        .where((r) => !const ['房间', '场地'].contains(safeStr(r['kind'])))
-        .toList();
+    final teaching = rooms.where(isBookableRoom).toList();
     if (teaching.isEmpty) return;
     final first = teaching.first;
     final second = teaching.length > 1 ? teaching[1] : teaching.first;
@@ -1514,10 +1522,38 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
   }
 
-  void go(int p, {Offset? from, bool fromPortraitSettings = false}) {
+  /// 预约审核页勾选的待审核申请。
+  final Set<String> _bookingSelection = {};
+
+  /// 二级页之间跳转的历史，返回时逐层回退；回到场景时清空。
+  final List<int> _pageHistory = [];
+
+  /// 返回上一层：先回到之前的二级页，没有历史时回到场景（从「更多」进来的会重新打开「更多」）。
+  void goBack() {
+    while (_pageHistory.isNotEmpty) {
+      final prev = _pageHistory.removeLast();
+      if (prev != page && prev != 0) {
+        go(prev, pushHistory: false);
+        return;
+      }
+    }
+    go(0);
+  }
+
+  void go(
+    int p, {
+    Offset? from,
+    bool fromPortraitSettings = false,
+    bool pushHistory = true,
+  }) {
     if (from != null) revealCenter = from;
     if (p != 0) {
-      _returnToPortraitSettings = fromPortraitSettings;
+      if (page == 0 || _targetPage == 0) {
+        _pageHistory.clear();
+        _returnToPortraitSettings = fromPortraitSettings;
+      } else if (pushHistory && p != _targetPage) {
+        _pageHistory.add(_targetPage);
+      }
       collapseGlobalSearch(clearText: false);
       closeNavPopover();
       closeProfilePopover();
@@ -1527,6 +1563,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     if (p == _targetPage && (p != 0 || !reveal.isAnimating)) return;
     _targetPage = p;
     if (p == 0) {
+      _pageHistory.clear();
       final shouldRestoreSettings = _returnToPortraitSettings;
       _returnToPortraitSettings = false;
       reveal.reverse().whenComplete(() {
@@ -1852,7 +1889,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     } else if (miniKind.isNotEmpty) {
       closeMiniWindow();
     } else if (page != 0) {
-      go(0);
+      goBack();
     }
   }
 
@@ -1994,9 +2031,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         builder: (c, setModalState) {
           final temp = weatherInfo?['tempC'];
           final apiLabel = safeStr(weatherInfo?['label'], '晴朗');
+          final city = safeStr(weatherInfo?['city']);
           return GlassDialog(
             maxWidth: 460,
-            title: '昼夜光影与实时气象',
+            title: '天气',
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2017,7 +2055,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             label(
-                              '$apiLabel${temp != null ? ' · $temp°C' : ''}',
+                              '${city.isNotEmpty ? '$city · ' : ''}$apiLabel${temp != null ? ' · $temp°C' : ''}',
                               size: 14.5,
                               weight: FontWeight.w700,
                               tabularFigures: true,
@@ -2100,9 +2138,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     final topSafe = MediaQuery.paddingOf(context).top;
     final bottomSafe = MediaQuery.paddingOf(context).bottom;
     final portraitPopupBottom = 94.0 + bottomSafe;
+    // 「更多」、个人资料或小窗打开时，左上角搜索和右上角通知铃让位，不压在面板上
+    final overlayPanelOpen = settingsOpen || profileOpen || miniKind.isNotEmpty;
     final maxPopoverHeight = math.max(
       220.0,
-      screenSize.height - (narrow ? portraitPopupBottom + 78 : 56),
+      screenSize.height -
+          (narrow ? portraitPopupBottom + topSafe + 16 : 56),
     );
 
     final showSearchResults =
@@ -2290,8 +2331,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
         // 4 + 5. 右上角：导航中的胶囊 + 通知铃（仅场景首页）。两者放进同一个玻璃组：
         //    iOS 上共用一个原生容器，相邻时由系统融合，铃铛为原生玻璃按钮
-        if ((navigating && !navOpen && !(narrow && searchExpanded)) ||
-            page == 0)
+        if (!overlayPanelOpen &&
+            ((navigating && !navOpen && !(narrow && searchExpanded)) ||
+                page == 0))
           Positioned(
             key: const ValueKey('overlay-top-right-cluster'),
             top: topSafe + 12,
@@ -2361,7 +2403,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           ),
 
         // 6. PORTRAIT TOP-LEFT MORPHING GLOBAL SEARCH (Circular Frosted Button -> Expands horizontally into Frosted Search Bar!)
-        if (narrow)
+        if (narrow && !overlayPanelOpen)
           Positioned(
             key: const ValueKey('overlay-portrait-top-left-search'),
             top: topSafe + 12,
@@ -3486,6 +3528,14 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               ),
               const SizedBox(height: 10),
 
+              featureTile(
+                icon: Icons.calendar_month_rounded,
+                title: pageTitle(1),
+                active: page == 2,
+                onTapDown: (d) => revealCenter = d.globalPosition,
+                onTap: () => go(2, fromPortraitSettings: true),
+              ),
+              const SizedBox(height: 9),
               if (admin) ...[
                 featureTile(
                   icon: Icons.space_dashboard_rounded,
@@ -3894,9 +3944,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   }
 
   Widget contentPage(bool narrow, double pageAlpha) {
-    final backText = _returnToPortraitSettings ? '返回更多' : '返回场景';
+    final backText = _pageHistory.isNotEmpty
+        ? '返回上一页'
+        : (_returnToPortraitSettings ? '返回更多' : '返回场景');
     return EdgeSwipeBack(
-      onBack: () => go(0),
+      onBack: goBack,
       child: ColoredBox(
       color: pal.solidPageBg.withValues(alpha: pageAlpha),
       child: SafeArea(
@@ -3917,7 +3969,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     excludeSemantics: true,
                     child: InkWell(
                       borderRadius: BorderRadius.circular(HigTokens.rBadge),
-                      onTap: () => go(0),
+                      onTap: goBack,
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(minHeight: 44),
                         child: Padding(
@@ -3984,8 +4036,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                 24,
                               ),
                               children: [
-                                if (page == 2 || page == 7 || syncStale)
-                                  dataVersionBar(),
+                                if (page == 7 || syncStale) dataVersionBar(),
                                 switch (page) {
                                   1 => buildingPanel(),
                                   2 => timetablePage(),
@@ -3994,6 +4045,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                   7 => adminWorkbenchPage(),
                                   _ => announcementsPage(),
                                 },
+                                // 课表页：表格在最上面，同步状态放到页面底部
+                                if (page == 2 && !syncStale) ...[
+                                  const SizedBox(height: 12),
+                                  dataVersionBar(),
+                                ],
                               ],
                             ),
                     ),
@@ -4011,17 +4067,28 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: label(
-                title,
-                size: HigTokens.title2,
-                weight: FontWeight.w700,
-              ),
-            ),
-            ?action,
-          ],
+        LayoutBuilder(
+          builder: (context, box) {
+            final heading = label(
+              title,
+              size: HigTokens.title2,
+              weight: FontWeight.w700,
+            );
+            if (action == null) return heading;
+            // 窄屏时按钮组换到标题下方，避免标题被挤成竖排
+            if (box.maxWidth < 560) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [heading, const SizedBox(height: 10), action],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: heading),
+                Flexible(child: action),
+              ],
+            );
+          },
         ),
         const SizedBox(height: 14),
         child,
@@ -4193,19 +4260,19 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   /// Top-Right Notification Center Modal (uses exact same `showGlassModal` + `GlassDialog` frosted transition!).
   Future<void> openNotificationsModal() async {
-    bool onlyUnread = false;
+    bool showHistory = false;
     await showGlassModal<void>(
       builder: (modalCtx) => ValueListenableBuilder<int>(
         valueListenable: dataRevision,
         builder: (modalCtx, _, __) => StatefulBuilder(
           builder: (c, setModalState) {
             final allItems = rows('notifications');
-          final unreadCnt = allItems
-              .where((n) => safeInt(n['isRead']) == 0)
-              .length;
-          final filtered = onlyUnread
-              ? allItems.where((n) => safeInt(n['isRead']) == 0).toList()
-              : allItems;
+          bool isCurrent(RowData n) =>
+              safeInt(n['isRead']) == 0 && n['expired'] != true;
+          final currentItems = allItems.where(isCurrent).toList();
+          final historyItems = allItems.where((n) => !isCurrent(n)).toList();
+          final unreadCnt = currentItems.length;
+          final filtered = showHistory ? historyItems : currentItems;
           final publicAnnouncements = rows('announcements');
 
           IconData kindIcon(String k) => switch (k) {
@@ -4350,40 +4417,40 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       GlassSegmentedControl<bool>(
-                        value: onlyUnread,
+                        value: showHistory,
                         segments: [
                           (
                             false,
-                            '全部通知',
-                            Icons.inbox_rounded,
+                            '当前',
+                            Icons.mark_email_unread_outlined,
                           ),
                           (
                             true,
-                            '未读',
-                            Icons.mark_email_unread_outlined,
+                            '历史',
+                            Icons.inbox_rounded,
                           ),
                         ],
-                        onChanged: (v) => setModalState(() => onlyUnread = v),
+                        onChanged: (v) => setModalState(() => showHistory = v),
                       ),
                       const SizedBox(height: 12),
                       if (filtered.isEmpty)
                         GlassEmptyState(
-                          icon: onlyUnread
-                              ? Icons.task_alt_rounded
-                              : Icons.notifications_paused_outlined,
-                          title: onlyUnread ? '太棒了，所有通知均已读' : '暂无站内通知',
-                          actionText: onlyUnread && allItems.isNotEmpty
+                          icon: showHistory
+                              ? Icons.notifications_paused_outlined
+                              : Icons.task_alt_rounded,
+                          title: showHistory ? '暂无历史通知' : '没有新的通知',
+                          actionText: !showHistory && historyItems.isNotEmpty
                               ? '查看历史通知'
                               : null,
-                          onAction: onlyUnread && allItems.isNotEmpty
-                              ? () => setModalState(() => onlyUnread = false)
+                          onAction: !showHistory && historyItems.isNotEmpty
+                              ? () => setModalState(() => showHistory = true)
                               : null,
                         )
                       else
                         for (final n in filtered)
                           Builder(
                             builder: (_) {
-                              final unread = safeInt(n['isRead']) == 0;
+                              final unread = isCurrent(n);
                               final kind = safeStr(n['kind']);
                               final kCol = kindColor(kind);
                               final targetP = kind == 'announce'
@@ -4541,7 +4608,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               mainAxisSize: MainAxisSize.min,
               children: [
                 label('用途：${safeStr(liveB['kind'])} · 共 ${safeInt(liveB['floors'])} 层'),
-                if (st.isNotEmpty) ...[
+                if (st.isNotEmpty && safeStr(liveB['kind']) == '教学') ...[
                   const SizedBox(height: 6),
                   label(
                     '当前房间占用：$st · 使用中 ${occ['busyRooms']} 间 · 空闲 ${occ['freeRooms']} 间'
@@ -4620,15 +4687,16 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   },
                 ),
               ],
-              GlassButton(
-                primary: true,
-                text: '查看教室',
-                onPressed: () {
-                  Navigator.pop(c);
-                  resetRoomFilters(building: bid, query: '', finder: false);
-                  go(3);
-                },
-              ),
+              if (admin || safeStr(liveB['kind']) == '教学')
+                GlassButton(
+                  primary: true,
+                  text: '查看教室',
+                  onPressed: () {
+                    Navigator.pop(c);
+                    resetRoomFilters(building: bid, query: '', finder: false);
+                    go(3);
+                  },
+                ),
             ],
           );
         },
