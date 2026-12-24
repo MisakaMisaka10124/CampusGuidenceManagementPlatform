@@ -73,19 +73,19 @@ android {
             isDefault = true
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-dev"
-            resValue("string", "app_name", "校园图景 Dev")
+            resValue("string", "app_name", "校园数字孪生管理系统 Dev")
             resValue("string", "campus_env", "dev")
         }
         create("staging") {
             dimension = "version"
             applicationIdSuffix = ".staging"
             versionNameSuffix = "-beta"
-            resValue("string", "app_name", "校园图景 Beta")
+            resValue("string", "app_name", "校园数字孪生管理系统 Beta")
             resValue("string", "campus_env", "staging")
         }
         create("prod") {
             dimension = "version"
-            resValue("string", "app_name", "校园图景")
+            resValue("string", "app_name", "校园数字孪生管理系统")
             resValue("string", "campus_env", "prod")
         }
     }

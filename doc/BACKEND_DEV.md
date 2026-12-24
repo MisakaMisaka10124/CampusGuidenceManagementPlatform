@@ -1,4 +1,4 @@
-# 校园图景（CampusGuidenceManagementPlatform）后端开发文档
+# 校园数字孪生管理系统（CampusGuidenceManagementPlatform）后端开发文档
 
 > 适用范围：ASP.NET Core 10 Minimal API 后端服务、编译期双数据库引擎（SQLite / MySQL）与独立 NTP 授时服务  
 > 技术栈：.NET 10（C#）+ ASP.NET Core Minimal APIs + Cookie Authentication + DataProtection + SQLite（P/Invoke） / MySqlConnector

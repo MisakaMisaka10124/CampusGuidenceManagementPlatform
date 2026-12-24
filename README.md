@@ -1,4 +1,4 @@
-# 校园图景
+# 校园数字孪生管理系统
 
 Flutter Web、ASP.NET Core 10 与 SQLite / MySQL 实现的校园数字孪生课设。Web 前端由后端同源托管。
 

@@ -343,7 +343,7 @@ app.MapPost(ApiRoutes.Register, async (RegisterInput f, HttpContext c) => {
         created = created with { ClassId = cls!.Id };
         s.Users.Add(created);
         var classCourseCount = s.Courses.Count(x => string.Equals(x.ClassId, cls.Id, StringComparison.OrdinalIgnoreCase));
-        s.TryNotifyUser(created.Name, "system", "欢迎加入校园图景", $"您的学生账号已开通并绑定 {cls.Name}，系统已自动为您分发本班 {classCourseCount} 门课程至个人周课表。", "timetable", cls.Id);
+        s.TryNotifyUser(created.Name, "system", "欢迎加入校园数字孪生管理系统", $"您的学生账号已开通并绑定 {cls.Name}，系统已自动为您分发本班 {classCourseCount} 门课程至个人周课表。", "timetable", cls.Id);
         registered = created;
     });
 
@@ -4302,7 +4302,7 @@ class Store : IDisposable {
         state.Classes = StandardClasses.Select(c => new SchoolClass(c.Id, c.Name, c.Grade, c.Dept)).ToList();
         SeedSemesterAndCalendar(state);
 
-        state.Announcements.Add(new(Guid.NewGuid(), "欢迎使用校园图景数字孪生平台", "系统已接入 NTP 标准授时与教学周校历引擎：支持按起止周与单双周查看周课表网格、智能找空教室及候补自动递补。", "admin", CampusClock.Now, 1, "admin"));
+        state.Announcements.Add(new(Guid.NewGuid(), "欢迎使用校园数字孪生管理系统", "系统已接入 NTP 标准授时与教学周校历引擎：支持按起止周与单双周查看周课表网格、智能找空教室及候补自动递补。", "admin", CampusClock.Now, 1, "admin"));
         state.Buildings = [.. CanonicalBuildings];
 
         var rawCourseSlots = new List<(string Id, string RoomId, int Day, int SlotIdx, int Start, int End, string Subject)>();
@@ -4348,7 +4348,7 @@ class Store : IDisposable {
         }
 
         foreach (var acc in new[] { "admin", "teacher01", "student01" }) {
-            state.TryNotifyUser(acc, "announce", "欢迎使用校园图景数字孪生平台", "NTP 标准授时、学期周次校历、周课表网格与空教室智能找房已全面启用。", "announcements");
+            state.TryNotifyUser(acc, "announce", "欢迎使用校园数字孪生管理系统", "NTP 标准授时、学期周次校历、周课表网格与空教室智能找房已全面启用。", "announcements");
         }
         state.SetMeta("seed.initialized", "1");
         state.SetMeta("seed.calendarInitialized", "1");

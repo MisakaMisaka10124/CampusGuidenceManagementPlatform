@@ -14,7 +14,7 @@ class BuildConfig {
   /// Display title per build variant.
   static const String appName = String.fromEnvironment(
     'CAMPUS_APP_NAME',
-    defaultValue: '校园图景',
+    defaultValue: '校园数字孪生管理系统',
   );
 
   /// Verbose network/diagnostic logging flag (enabled in dev/staging by default).

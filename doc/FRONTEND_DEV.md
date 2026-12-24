@@ -1,4 +1,4 @@
-# 校园图景（CampusGuidenceManagementPlatform）前端开发文档
+# 校园数字孪生管理系统（CampusGuidenceManagementPlatform）前端开发文档
 
 > 适用范围：Flutter Web / macOS / iOS / Android 多端前端与 WebGL 2 三维校园渲染引擎  
 > 技术栈：Flutter（Dart SDK `^3.13.0`）+ `material_ui` + `http` + `pointer_interceptor` + 自研 WebGL 2 场景引擎（`scene.js`）
