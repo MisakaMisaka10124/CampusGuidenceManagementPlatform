@@ -150,7 +150,6 @@ class CampusTimeSync extends ChangeNotifier {
       _warning = '网络授时与后端时间服务暂不可达，当前使用本地回退时钟';
       if (_lastCalibratedUtc == null) {
         _source = '本地标准时钟（离线回退）';
-        _lastCalibratedUtc = DateTime.now().toUtc();
       }
       return false;
     } finally {
@@ -177,6 +176,8 @@ class CampusTimeSync extends ChangeNotifier {
     final driftFromServerMs = (remoteMs - currentCalibratedMs).abs();
     final isOffline = _lastCalibratedUtc == null || _source.contains('离线');
     final serverWarn = (backendWarning ?? '').trim();
+    // A backend running on its own offline clock must not override a direct NTP result.
+    if (_source.startsWith('NTP(') && (backendSource ?? '').contains('Offline')) return;
 
     if (isOffline || driftFromServerMs > _backendCorrectionDriftThresholdMs) {
       _offsetMs = remoteMs - localMs;

@@ -77,7 +77,7 @@ extension Resources on _Campus {
                                 : TextInputType.text,
                             decoration: InputDecoration(
                               labelText: f.readOnly
-                                  ? '${f.label}（不可修改）'
+                                  ? f.label
                                   : f.label,
                               counterText: f.maxLength > 300 ? null : '',
                             ),
@@ -194,7 +194,7 @@ extension Resources on _Campus {
         ),
         _Field(
           'newPassword',
-          '新密码（8 至 128 位）',
+          '新密码',
           hidden: true,
           preserveWhitespace: true,
           minLength: 8,
@@ -248,16 +248,16 @@ extension Resources on _Campus {
 
   Future<void> createManagedUser() async {
     final classOpts = {
-      '': '不分配（教师/管理员）',
+      '': '不分配',
       for (final c in classes) safeStr(c['id']): safeStr(c['name']),
     };
     final f = await form(
-      '创建校园账号（教师/学生/管理员）',
+      '创建校园账号',
       [
-        const _Field('name', '登录账号（2-32位）', minLength: 2, maxLength: 32),
+        const _Field('name', '登录账号', minLength: 2, maxLength: 32),
         const _Field(
           'password',
-          '初始密码（至少8位，首次登录强制改密）',
+          '初始密码',
           hidden: true,
           preserveWhitespace: true,
           minLength: 8,
@@ -270,7 +270,7 @@ extension Resources on _Campus {
           options: {'teacher': '教师', 'student': '学生', 'admin': '管理员'},
         ),
         const _Field('realName', '真实姓名', maxLength: 64),
-        const _Field('code', '工号 / 学号（唯一）', minLength: 2, maxLength: 64),
+        const _Field('code', '工号 / 学号', minLength: 2, maxLength: 64),
         _Field(
           'classId',
           '学生所属班级',
@@ -296,7 +296,7 @@ extension Resources on _Campus {
     final users = rows('accounts');
     final chosen = await showGlassModal<RowData>(
       builder: (c) => GlassDialog(
-        title: '用户与权限管理（共 ${users.length} 人）',
+        title: '用户与权限管理',
         maxWidth: 520,
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -326,7 +326,7 @@ extension Resources on _Campus {
         actions: [
           GlassButton(
             icon: Icons.group_add_rounded,
-            text: '批量注册师生 (CSV)',
+            text: '批量注册师生',
             onPressed: () {
               Navigator.pop(c);
               openBatchUserImportModal();
@@ -348,7 +348,7 @@ extension Resources on _Campus {
     final targetName = safeStr(chosen['name']);
     final isSelf = targetName.toLowerCase() == safeStr(data?['user']).toLowerCase();
     final classOpts = {
-      '': '不分配（教师/管理员/专员）',
+      '': '不分配',
       for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
     };
     final currentClassId = safeStr(chosen['classId']);
@@ -359,28 +359,28 @@ extension Resources on _Campus {
         initial: 'role',
         options: {
           'role': '调整角色、班级归属或启停状态',
-          'permissions': '配置细粒度模块权限（E3 RBAC）',
-          'reset_password': '重置登录密码（生成一次性强随机临时密码）',
-          if (!isSelf) 'delete': '永久删除该账号（自动校验无关联课程/预约）',
+          'permissions': '配置细粒度模块权限',
+          'reset_password': '重置登录密码',
+          if (!isSelf) 'delete': '永久删除该账号',
         },
       ),
       _Field(
         'role',
-        '目标角色与状态（选择调整角色时生效）',
+        '目标角色与状态',
         initial: safeStr(chosen['role']),
         options: const {
           'student': '学生',
           'teacher': '教师',
-          'dept_admin': '院系管理员（排课/审预约/看报表）',
-          'maintainer': '维修专员（接单维修/看报表）',
-          'observer': '只读观察员（统计报表/审计日志）',
-          'admin': '系统管理员（全权限）',
-          'disabled': '停用账号（立即吊销会话）',
+          'dept_admin': '院系管理员',
+          'maintainer': '维修专员',
+          'observer': '只读观察员',
+          'admin': '系统管理员',
+          'disabled': '停用账号',
         },
       ),
       _Field(
         'classId',
-        '学生所属班级（目标角色为学生时必填）',
+        '学生所属班级',
         initial: classOpts.containsKey(currentClassId) ? currentClassId : '',
         options: classOpts,
         optional: true,
@@ -487,13 +487,13 @@ extension Resources on _Campus {
 
   Future<void> _editUserPermissionsModal(RowData user) async {
     const allPermLabels = <String, String>{
-      'course:write': '排课与调课管理 (course:write)',
-      'booking:approve': '教室预约审批 (booking:approve)',
-      'repair:manage': '报修工单接单与完工 (repair:manage)',
-      'announce:write': '校园公告发布与管理 (announce:write)',
-      'analytics:read': '统计分析报表与导出 (analytics:read)',
-      'audit:read': '系统与 AI 审计日志查看 (audit:read)',
-      'evac:run': '应急疏散沙盘推演 (evac:run)',
+      'course:write': '排课与调课管理',
+      'booking:approve': '教室预约审批',
+      'repair:manage': '报修工单接单与完工',
+      'announce:write': '校园公告发布与管理',
+      'analytics:read': '统计分析报表与导出',
+      'audit:read': '系统与 AI 审计日志查看',
+      'evac:run': '应急疏散沙盘推演',
     };
     final targetName = safeStr(user['name']);
     String pickedRole = safeStr(user['role'], 'student');
@@ -513,12 +513,6 @@ extension Resources on _Campus {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              label(
-                '角色模板提供默认权限集，下方勾选的附加权限将与角色模板合并生效，保存后会刷新该用户会话版本。',
-                size: 12.5,
-                color: pal.muted,
-              ),
-              const SizedBox(height: 10),
               GlassSelectField(
                 title: '基础角色模板',
                 value: pickedRole,
@@ -530,7 +524,7 @@ extension Resources on _Campus {
                   'dept_admin': '院系管理员',
                   'maintainer': '维修专员',
                   'observer': '只读观察员',
-                  'admin': '系统管理员（全权限）',
+                  'admin': '系统管理员',
                   'disabled': '停用账号',
                 },
                 onChanged: (v) => setModalState(() => pickedRole = v),
@@ -591,7 +585,7 @@ extension Resources on _Campus {
   Future<void> manageClasses() async {
     final action = await showGlassModal<String>(
       builder: (c) => GlassDialog(
-        title: '班级管理（共 ${classes.length} 个）',
+        title: '班级管理',
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -632,7 +626,7 @@ extension Resources on _Campus {
     if (action == null) return;
     if (action == '__add__') {
       final f = await form('添加班级', const [
-        _Field('id', '班级编号（创建后不可改）', minLength: 2, maxLength: 32),
+        _Field('id', '班级编号', minLength: 2, maxLength: 32),
         _Field('name', '班级名称', maxLength: 128),
         _Field('grade', '年级', maxLength: 64),
         _Field('department', '院系', maxLength: 128),
@@ -670,7 +664,7 @@ extension Resources on _Campus {
         initial: 'save',
         options: {
           'save': '保存班级修改',
-          'delete': '删除此班级（仅当无归属学生与排课时允许）',
+          'delete': '删除此班级',
         },
       ),
     ]);
@@ -706,7 +700,6 @@ extension Resources on _Campus {
             GlassEmptyState(
               icon: Icons.calendar_month_rounded,
               title: '登录查看个人专属周课表网格',
-              subtitle: '学生登录后自动加载所属班级周次课表（含起止周、单双周与假期停课），教师自动关联本人授课安排',
               actionText: '登录 / 学生注册',
               actionIcon: Icons.login_rounded,
               onAction: account,
@@ -762,7 +755,7 @@ extension Resources on _Campus {
         children: [
           ntpStandardClockBanner(showAdminActions: true),
           buildWeeklyTimetableSection(
-            title: '全校周次课表总览（点击课表块可三维定位或直接编辑/删除）',
+            title: '全校周次课表总览',
             allMatchedCourses: filtered,
             showClass: mode != 'class',
             showTeacher: mode != 'teacher',
@@ -952,7 +945,6 @@ extension Resources on _Campus {
             GlassEmptyState(
               icon: Icons.campaign_outlined,
               title: '暂无校园公告',
-              subtitle: '教务通知、活动安排及场馆开放动态将在此发布',
               actionText: (admin || teacher) ? '发布首条公告' : null,
               actionIcon: Icons.add_rounded,
               onAction: (admin || teacher) ? postAnnouncement : null,
@@ -1203,7 +1195,7 @@ extension Resources on _Campus {
         builder: (c) => StatefulBuilder(
           builder: (c, setModalState) => GlassDialog(
             maxWidth: 540,
-            title: isEdit ? '编辑校园公告' : '发布校园公告（支持定向与定时）',
+            title: isEdit ? '编辑校园公告' : '发布校园公告',
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1239,7 +1231,7 @@ extension Resources on _Campus {
                   title: '投放范围',
                   value: scope,
                   choices: const {
-                    'all': '全校师生（公开可见）',
+                    'all': '全校师生',
                     'grade': '按年级定向投放',
                     'class': '按班级定向投放',
                   },
@@ -1253,7 +1245,7 @@ extension Resources on _Campus {
                     controller: gradeCtrl,
                     maxLength: 16,
                     decoration: const InputDecoration(
-                      labelText: '目标年级（例如 2023 或 2024）',
+                      labelText: '目标年级',
                       hintText: '输入年级数字',
                       counterText: '',
                     ),
@@ -1276,7 +1268,7 @@ extension Resources on _Campus {
                       child: TextField(
                         controller: pubCtrl,
                         decoration: const InputDecoration(
-                          labelText: '定时发布（可选）',
+                          labelText: '定时发布',
                           hintText: 'YYYY-MM-DD HH:mm',
                         ),
                       ),
@@ -1286,7 +1278,7 @@ extension Resources on _Campus {
                       child: TextField(
                         controller: expCtrl,
                         decoration: const InputDecoration(
-                          labelText: '自动下架（可选）',
+                          labelText: '自动下架',
                           hintText: 'YYYY-MM-DD HH:mm',
                         ),
                       ),
@@ -1379,7 +1371,7 @@ extension Resources on _Campus {
     final f = await form(
       '新增校园建筑',
       const [
-        _Field('id', '建筑编码（英文/数字，如 lab_north）', maxLength: 48),
+        _Field('id', '建筑编码', maxLength: 48),
         _Field('name', '建筑名称', maxLength: 128),
         _Field(
           'kind',
@@ -1394,8 +1386,8 @@ extension Resources on _Campus {
           },
         ),
         _Field('floors', '楼层数', initial: '4', numeric: true),
-        _Field('x', '校园 X 坐标（可选，默认 0）', initial: '0', optional: true),
-        _Field('z', '校园 Z 坐标（可选，默认 0）', initial: '0', optional: true),
+        _Field('x', '校园 X 坐标', initial: '0', optional: true),
+        _Field('z', '校园 Z 坐标', initial: '0', optional: true),
       ],
       action: '创建建筑',
     );
@@ -1527,7 +1519,7 @@ extension Resources on _Campus {
       ),
       _Field(
         'teacherId',
-        '任课教师（按账号关联）',
+        '任课教师',
         initial: initialTeacherId,
         options: teacherOptions,
       ),
@@ -1578,8 +1570,8 @@ extension Resources on _Campus {
         initial: '${safeInt(course?['weekType'], 0)}',
         options: const {
           '0': '每周上课',
-          '1': '仅单周上课（如 1, 3, 5… 周）',
-          '2': '仅双周上课（如 2, 4, 6… 周）',
+          '1': '仅单周上课',
+          '2': '仅双周上课',
         },
       ),
     ]);
@@ -1644,7 +1636,7 @@ extension Resources on _Campus {
                     const SizedBox(width: 8),
                     Expanded(
                       child: label(
-                        '第 ${item['weekIndex'] ?? ''} 周（${safeStr(item['date'])}）：${safeStr(item['message']).isNotEmpty ? safeStr(item['message']) : (item['ok'] == true ? '已提交待审核' : '提交失败')}',
+                        '第 ${item['weekIndex'] ?? ''} 周 · ${safeStr(item['date'])}：${safeStr(item['message']).isNotEmpty ? safeStr(item['message']) : (item['ok'] == true ? '已提交待审核' : '提交失败')}',
                         size: 13.5,
                         color: item['ok'] == true ? pal.ink : pal.busyColor,
                         tabularFigures: true,
@@ -1689,7 +1681,7 @@ extension Resources on _Campus {
         day(snapDate.add(Duration(days: (weeks - 1) * 7)));
 
     final f = await form(
-      '预约 ${roomName(snapRoomId)}（${day(snapDate)} ${clock(snapStart)}-${clock(snapEnd)}）',
+      '预约 ${roomName(snapRoomId)} · ${day(snapDate)} ${clock(snapStart)}-${clock(snapEnd)}',
       [
         _Field('purpose', '预约用途', initial: initialPurpose, maxLength: 260, maxLines: 3),
         _Field(
@@ -1697,10 +1689,10 @@ extension Resources on _Campus {
           '预约周期',
           initial: '1',
           options: {
-            '1': '单次预约（仅 ${day(snapDate)}）',
-            '2': '周期预约：连续 2 周（至 ${repeatEndStr(2)}）',
-            '4': '周期预约：连续 4 周（至 ${repeatEndStr(4)}）',
-            '8': '周期预约：连续 8 周（至 ${repeatEndStr(8)}）',
+            '1': '单次预约',
+            '2': '周期预约：连续 2 周',
+            '4': '周期预约：连续 4 周',
+            '8': '周期预约：连续 8 周',
           },
         ),
         const _Field(
@@ -1709,7 +1701,7 @@ extension Resources on _Campus {
           initial: '0',
           options: {
             '0': '仅提交本次申请',
-            '1': '提交并保存为我的常用预约模板（持久化）',
+            '1': '提交并保存为我的常用预约模板',
           },
         ),
       ],
@@ -1753,7 +1745,7 @@ extension Resources on _Campus {
         final okCnt = safeInt(res['succeeded'], results.length);
         final failCnt = safeInt(res['failed']);
         await _showRepeatBookingResultsModal(
-          '周期预约逐周结果（${day(snapDate)} 至 ${repeatEndStr(rep)}）',
+          '周期预约逐周结果 · ${day(snapDate)} 至 ${repeatEndStr(rep)}',
           '共 $rep 周：成功 $okCnt 周，冲突/失败 $failCnt 周${synced ? '' : '（数据同步失败，请手动刷新）'}',
           results,
         );
@@ -1770,7 +1762,7 @@ extension Resources on _Campus {
       );
       if (rep > 1 && results.isNotEmpty) {
         await _showRepeatBookingResultsModal(
-          '周期预约未通过（${day(snapDate)} 至 ${repeatEndStr(rep)}）',
+          '周期预约未通过 · ${day(snapDate)} 至 ${repeatEndStr(rep)}',
           e.message,
           results,
         );
@@ -1802,11 +1794,11 @@ extension Resources on _Campus {
       return;
     }
     final f = await form(
-      '加入候补 · ${roomName(snapRoomId)}（${day(snapDate)} ${clock(snapStart)}-${clock(snapEnd)}）',
+      '加入候补 · ${roomName(snapRoomId)} · ${day(snapDate)} ${clock(snapStart)}-${clock(snapEnd)}',
       const [
         _Field(
           'purpose',
-          '候补借用用途（原预约取消或释放时将自动为您递补）',
+          '候补借用用途',
           maxLength: 300,
         ),
       ],
@@ -1897,8 +1889,8 @@ extension Resources on _Campus {
                       final wInfo = hol != null
                           ? '【${safeStr(hol['title'])}·停课】'
                           : (wNum >= 1 && wNum <= totalSemesterWeeks
-                                ? '（第 $wNum 周 · ${wNum.isOdd ? '单周' : '双周'}）'
-                                : '（假期/非教学周）');
+                                ? '· 第 $wNum 周 · ${wNum.isOdd ? '单周' : '双周'}'
+                                : '· 非教学周');
                       return label(
                         '${day(d)} $wInfo',
                         weight: FontWeight.w700,
@@ -1970,7 +1962,7 @@ extension Resources on _Campus {
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4),
                       child: label(
-                        '已预约（${safeStr(x['status'])}）· ${clock(safeInt(x['start']))} — ${clock(safeInt(x['end']))}',
+                        '已预约 · ${safeStr(x['status'])} · ${clock(safeInt(x['start']))} — ${clock(safeInt(x['end']))}',
                         size: 14,
                         color: pal.warnColor,
                         tabularFigures: true,
@@ -2074,7 +2066,7 @@ extension Resources on _Campus {
                 GlassButton(
                   primary: true,
                   icon: Icons.notifications_active_outlined,
-                  text: '加入候补（释放即通知）',
+                  text: '加入候补',
                   onPressed: () {
                     Navigator.pop(c);
                     joinWaitlist(r);
@@ -2128,7 +2120,7 @@ extension Resources on _Campus {
                   value: roomFinderMode,
                   segments: [
                     (true, '智能找房 & 空闲实时榜', Icons.bolt_rounded),
-                    (false, '全校教室目录 (${rooms.length})', Icons.list_alt_rounded),
+                    (false, '全校教室目录', Icons.list_alt_rounded),
                   ],
                   onChanged: (v) => updateView(() => roomFinderMode = v),
                 ),
@@ -2211,7 +2203,7 @@ extension Resources on _Campus {
                           children: [
                             Expanded(
                               child: label(
-                                '教室目录（${matches.length} 间）',
+                                '教室目录',
                                 size: HigTokens.title2,
                                 weight: FontWeight.w700,
                               ),
@@ -2342,7 +2334,6 @@ extension Resources on _Campus {
                   child: GlassEmptyState(
                     icon: Icons.meeting_room_outlined,
                     title: '当前筛选条件下暂无匹配教室',
-                    subtitle: '可以放宽楼层、容量或设备要求，或切换至其他时段查询空教室',
                     actionText: '重置筛选条件',
                     actionIcon: Icons.filter_alt_off_rounded,
                     onAction: () => resetRoomFilters(resetDate: true),
@@ -2485,7 +2476,7 @@ extension Resources on _Campus {
       children: [
         if (signed && !admin && bookingTemplates.isNotEmpty) ...[
           section(
-            '常用预约模板（一键复用快速申请）',
+            '常用预约模板',
             Wrap(
               spacing: 10,
               runSpacing: 10,
@@ -2569,7 +2560,7 @@ extension Resources on _Campus {
         ],
         if (signed && waitlists.isNotEmpty) ...[
           section(
-            admin ? '全校教室候补队列（${waitlists.length}）' : '我的候补队列（释放立即递补通知）',
+            admin ? '全校教室候补队列' : '我的候补队列',
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -2630,7 +2621,7 @@ extension Resources on _Campus {
           const SizedBox(height: 16),
         ],
         section(
-          admin ? '预约审核与记录' : '我的预约（支持周期预约、取消释放与再次预约）',
+          admin ? '预约审核与记录' : '我的预约',
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -2638,7 +2629,6 @@ extension Resources on _Campus {
                 GlassEmptyState(
                   icon: Icons.event_available_rounded,
                   title: '登录后可申请与管理教室预约',
-                  subtitle: '支持智能找房、周期预约、满员候补递补提醒及一键再次预约',
                   actionText: '登录 / 学生注册',
                   actionIcon: Icons.login_rounded,
                   onAction: account,
@@ -2647,9 +2637,6 @@ extension Resources on _Campus {
                 GlassEmptyState(
                   icon: Icons.event_note_rounded,
                   title: admin ? '当前暂无待审核或历史预约' : '您还没有教室预约记录',
-                  subtitle: admin
-                      ? '师生提交的研讨室、多媒体教室借用申请将在此集中审核'
-                      : '可使用智能找房筛选连续空闲教室发起单次或按周周期预约',
                   actionText: '智能找空教室',
                   actionIcon: Icons.bolt_rounded,
                   onAction: () {
@@ -3094,7 +3081,7 @@ extension Resources on _Campus {
                       GlassButton(
                         compact: true,
                         icon: Icons.add_a_photo_outlined,
-                        text: photoData.isEmpty ? '上传现场照片（可选）' : '更换照片',
+                        text: photoData.isEmpty ? '上传现场照片' : '更换照片',
                         onPressed: busy
                             ? null
                             : () async {
@@ -3213,7 +3200,7 @@ extension Resources on _Campus {
                   maxLength: 500,
                   maxLines: 3,
                   decoration: const InputDecoration(
-                    labelText: '评价说明（可选）',
+                    labelText: '评价说明',
                     hintText: '欢迎反馈维修响应速度或修复质量',
                   ),
                 ),
@@ -3259,7 +3246,7 @@ extension Resources on _Campus {
         '${day(dt)}T${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:00+08:00';
     final opts = <String, String>{
       fmt(now.add(const Duration(hours: 2))): '约 2 小时后恢复',
-      fmt(now.add(const Duration(hours: 4))): '约 4 小时后恢复（默认）',
+      fmt(now.add(const Duration(hours: 4))): '约 4 小时后恢复',
       fmt(now.add(const Duration(hours: 8))): '约 8 小时后恢复',
       fmt(now.add(const Duration(hours: 24))): '约 24 小时后恢复',
     };
@@ -3268,7 +3255,7 @@ extension Resources on _Campus {
       [
         _Field(
           'expectedEnd',
-          '预计恢复时间（恢复后未来时段可正常预约）',
+          '预计恢复时间',
           initial: opts.keys.elementAt(1),
           options: opts,
         ),
@@ -3295,7 +3282,6 @@ extension Resources on _Campus {
             GlassEmptyState(
               icon: Icons.handyman_rounded,
               title: '登录后可提交设施报修工单',
-              subtitle: '投影仪、白板、照明或公共区域故障报修后将联动更新三维建筑维护状态',
               actionText: '立即登录',
               actionIcon: Icons.login_rounded,
               onAction: account,
@@ -3304,7 +3290,6 @@ extension Resources on _Campus {
             GlassEmptyState(
               icon: Icons.verified_rounded,
               title: '当前暂无报修工单',
-              subtitle: '校园各建筑与多媒体教室设施运行状态良好',
               actionText: '新建设施报修',
               actionIcon: Icons.add_rounded,
               onAction: newRepair,
@@ -3409,7 +3394,7 @@ extension Resources on _Campus {
                             const SizedBox(height: 5),
                             label(
                               '$locText · $st'
-                              '${st == '处理中' && exp.isNotEmpty ? '（预计恢复：$exp）' : ''}'
+                              '${st == '处理中' && exp.isNotEmpty ? ' · 预计恢复 $exp' : ''}'
                               ' · ${formatTimestamp(r['created'])} · $owner',
                               size: 13,
                               color: pal.muted,
@@ -3561,13 +3546,18 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
 
   int _submitSeq = 0;
 
+  String get _effectiveClassId {
+    final ids = [for (final c in widget.campus.classes) safeStr(c['id'])];
+    return ids.contains(classId) ? classId : (ids.isNotEmpty ? ids.first : '');
+  }
+
   Future<void> _handleSubmit() async {
     if (!_formKey.currentState!.validate() || submitting) return;
     if (loadingCaptcha || captchaId.isEmpty) {
       setState(() => errorText = '验证码尚未加载完成，请稍候或点击图片刷新');
       return;
     }
-    if (isRegister && classId.isEmpty) {
+    if (isRegister && _effectiveClassId.isEmpty) {
       setState(() => errorText = '当前暂无可选班级，请联系管理员');
       return;
     }
@@ -3593,7 +3583,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
           'realName': realName,
           'code': code,
           'phone': phone,
-          'classId': classId,
+          'classId': _effectiveClassId,
           'captchaId': captchaId,
           'captchaCode': _captchaCtrl.text.trim(),
         });
@@ -3639,9 +3629,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
       for (final c in widget.campus.classes)
         safeStr(c['id']): safeStr(c['name']),
     };
-    final effectiveClassId = classMap.containsKey(classId)
-        ? classId
-        : (classMap.isNotEmpty ? classMap.keys.first : '');
+    final effectiveClassId = _effectiveClassId;
 
     return PopScope(
       canPop: !submitting,
@@ -3701,7 +3689,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                 enabled: !submitting,
                 obscureText: true,
                 decoration: const InputDecoration(
-                  labelText: '密码（8 至 128 位）',
+                  labelText: '密码',
                   prefixIcon: Icon(Icons.lock_outline_rounded),
                 ),
                 onChanged: (v) => password = v,
@@ -3725,7 +3713,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                 const SizedBox(height: 12),
                 TextFormField(
                   enabled: !submitting,
-                  decoration: const InputDecoration(labelText: '学号（唯一）'),
+                  decoration: const InputDecoration(labelText: '学号'),
                   onChanged: (v) => code = v.trim(),
                   validator: (v) =>
                       (v == null || v.trim().length < 2) ? '请填写有效学号' : null,
@@ -3779,7 +3767,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                   ),
                   const SizedBox(width: 10),
                   Tooltip(
-                    message: '点击更换图形验证码（旧码立即作废）',
+                    message: '点击更换图形验证码',
                     child: InkWell(
                       borderRadius: BorderRadius.circular(12),
                       onTap: submitting

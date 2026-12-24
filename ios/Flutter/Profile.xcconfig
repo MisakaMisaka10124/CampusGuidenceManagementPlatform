@@ -1,0 +1,7 @@
+#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.profile.xcconfig"
+#include "Generated.xcconfig"
+
+// Profile builds are for local performance analysis, so they default to the dev environment.
+#include "Dev.xcconfig"
+#include? "ActiveEnv.xcconfig"
+#include? "LocalSigning.xcconfig"
