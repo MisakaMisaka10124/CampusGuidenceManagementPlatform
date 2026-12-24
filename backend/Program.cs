@@ -4302,9 +4302,9 @@ class Store : IDisposable {
     public bool SupportsFileSnapshot => db.SupportsFileSnapshot;
 
     static readonly Building[] CanonicalBuildings = [
-        new("main", "A座教学楼", "教学", 8, -23, -155),
-        new("east", "B座教学楼", "教学", 5, 68, -121),
-        new("west", "C座教学楼", "教学", 5, -108, -195),
+        new("main", "A座教学楼", "教学", 10, -23, -155),
+        new("east", "B座教学楼", "教学", 7, 68, -121),
+        new("west", "C座教学楼", "教学", 7, -108, -195),
         new("home", "一公寓", "生活", 6, -66, 189),
         new("dorm2", "二公寓", "生活", 6, 28, 216),
         new("home3", "三公寓", "生活", 6, -51, 365),
@@ -4404,6 +4404,7 @@ class Store : IDisposable {
         db = new SqliteDatabase(Path.Combine(dir, "campus.db"));
 #endif
         db.EnsureSchema();
+        BackupBeforeRoomsMigration();
         db.Transaction(true, () => {
             var existing = Load();
             if (existing.Users.Count == 0) {
@@ -4419,6 +4420,35 @@ class Store : IDisposable {
             }
             return true;
         });
+    }
+
+    /// 重建教学楼房间会删除旧房间上的课程和预约：执行前先做数据库快照，并把将被删除的记录另存一份 JSON（MySQL 没有文件快照时也能找回）。
+    void BackupBeforeRoomsMigration() {
+        var pending = db.Transaction(false, () => {
+            var st = Load();
+            return st.Users.Count > 0 && st.GetMeta(CampusRooms.MigrationKey) != "1" ? st : null;
+        });
+        if (pending == null) return;
+        var snap = TryCreateAutoSnapshot("pre-rooms-v2");
+        Console.WriteLine(snap != null
+            ? $"[迁移] 重建教学楼房间前已自动快照：{snap}"
+            : "[迁移] 当前数据库不支持文件快照，重建教学楼房间前请确认已有数据库备份");
+        var targets = CampusRooms.Floors.Keys.ToHashSet(StringComparer.Ordinal);
+        var oldRoomIds = pending.Rooms.Where(r => targets.Contains(r.Building)).Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var removed = new {
+            rooms = pending.Rooms.Where(r => oldRoomIds.Contains(r.Id)),
+            courses = pending.Courses.Where(c => oldRoomIds.Contains(c.Room)),
+            bookings = pending.Bookings.Where(b => oldRoomIds.Contains(b.Room)),
+            waitlists = pending.Waitlists.Where(w => oldRoomIds.Contains(w.Room)),
+            repairs = pending.Repairs.Where(r => oldRoomIds.Contains(r.Room)).Select(r => r with { PhotoData = "" })
+        };
+        try {
+            var path = Path.Combine(snapshotsDir, $"rooms-v2-removed-{CampusClock.Now:yyyyMMdd-HHmmss}.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(removed, new JsonSerializerOptions { WriteIndented = true }));
+            Console.WriteLine($"[迁移] 将被删除的旧房间、课程、预约、候补和报修已另存：{path}");
+        } catch (Exception ex) {
+            Console.Error.WriteLine($"[迁移警告] 另存旧数据失败：{ex.Message}");
+        }
     }
 
     public static string GenerateStrongPassword() {
@@ -4522,22 +4552,19 @@ class Store : IDisposable {
         state.Announcements.Add(new(Guid.NewGuid(), "欢迎使用校园数字孪生管理系统", "系统已接入 NTP 标准授时与教学周校历引擎：支持按起止周与单双周查看周课表网格、智能找空教室及候补自动递补。", "admin", CampusClock.Now, 1, "admin"));
         state.Buildings = [.. CanonicalBuildings];
 
-        var rawCourseSlots = new List<(string Id, string RoomId, int Day, int SlotIdx, int Start, int End, string Subject)>();
-        var subjects = new[] { "高等数学", "大学英语", "大学物理", "设计基础", "数据结构", "操作系统", "计算机网络", "软件工程" };
-
+        var scheduledRooms = new List<Room>();
         foreach (var b in state.Buildings) {
-            if (b.Kind is "教学" or "文体") {
+            if (CampusRooms.Floors.ContainsKey(b.Id)) {
+                var real = CampusRooms.All.Where(r => r.Building == b.Id).ToList();
+                state.Rooms.AddRange(real);
+                scheduledRooms.AddRange(real.Where(r => r.Kind == "教室"));
+            } else if (b.Kind is "教学" or "文体") {
                 for (int f = 1; f <= b.Floors; f++) {
                     for (int i = 1; i <= 6; i++) {
                         var n = $"{f}0{i}";
-                        var id = b.Id + n;
-                        state.Rooms.Add(new(id, b.Id, f, n, 24 + 12 * (i % 4), i % 4 == 3 ? "研讨室" : "多媒体教室", i % 2 == 0 ? "投影仪、白板" : "白板"));
-                        for (int d = 1; d <= 5; d++) {
-                            var slotIdx = (f + i + d) % 5;
-                            var h = 8 + slotIdx * 2;
-                            var subj = subjects[(f + i + d - 1) % subjects.Length];
-                            rawCourseSlots.Add(($"{id}-{d}", id, d, slotIdx, h * 60, h * 60 + 90, subj));
-                        }
+                        var room = new Room(b.Id + n, b.Id, f, n, 24 + 12 * (i % 4), i % 4 == 3 ? "研讨室" : "多媒体教室", i % 2 == 0 ? "投影仪、白板" : "白板");
+                        state.Rooms.Add(room);
+                        scheduledRooms.Add(room);
                     }
                 }
             } else if (b.Floors > 1) {
@@ -4552,17 +4579,8 @@ class Store : IDisposable {
             }
         }
 
-        int seq = 0;
-        foreach (var grp in rawCourseSlots.GroupBy(x => (x.Day, x.SlotIdx))) {
-            var items = grp.ToList();
-            for (int j = 0; j < items.Count; j++) {
-                var item = items[j];
-                var cls = state.Classes[(j + item.Day * 3 + item.SlotIdx * 7) % StandardClasses.Length];
-                var tea = StandardTeachers[(j + item.Day * 5 + item.SlotIdx * 11) % StandardTeachers.Length];
-                var (sw, ew, wt) = SeedWeekPattern(seq++);
-                state.Courses.Add(new(item.Id, item.RoomId, item.Day, item.Start, item.End, item.Subject, cls.Id, tea.Account, tea.RealName, sw, ew, wt));
-            }
-        }
+        CampusRooms.GenerateDemoCourses(state, scheduledRooms, SeedWeekPattern);
+        state.SetMeta(CampusRooms.MigrationKey, "1");
 
         foreach (var acc in new[] { "admin", "teacher01", "student01" }) {
             state.TryNotifyUser(acc, "announce", "欢迎使用校园数字孪生管理系统", "NTP 标准授时、学期周次校历、周课表网格与空教室智能找房已全面启用。", "announcements");
@@ -4687,6 +4705,11 @@ class Store : IDisposable {
                     changed = true;
                 }
             }
+        }
+
+        if (CampusRooms.ApplyMigration(state, SeedWeekPattern)) {
+            Console.WriteLine("[迁移] 已按实际门牌重建 A、B、C 座房间，并在新教室上重新生成演示课表");
+            changed = true;
         }
 
         int beforeMeta = state.Meta.Count, beforeCal = state.CalendarEvents.Count;

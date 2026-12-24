@@ -2753,7 +2753,7 @@ extension WorkbenchAndTimetable on _Campus {
         '# 课程名称,教室编号(如 main101),星期(1-7),开始时间,结束时间,班级(编号或班级名称),任课教师(账号或姓名),起始周,结束周,单双周(每周/单周/双周)\n'
         '编译原理,main101,6,08:00,09:30,计算机2301班,王老师,1,16,单周\n'
         '人工智能导论,main101,6,08:00,09:30,计算机2302班,李老师,2,16,双周\n'
-        '数字孪生实践,east202,6,14:00,15:30,软件2301班,teacher03,1,18,每周';
+        '数字孪生实践,west401,6,14:00,15:30,软件2301班,teacher03,1,18,每周';
 
     final semStartCtrl = TextEditingController(text: day(semesterStartMonday));
     // Default EMPTY to prevent accidental submission of fake sample courses (F-7)
