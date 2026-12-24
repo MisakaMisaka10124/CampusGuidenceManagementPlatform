@@ -4,6 +4,8 @@ import 'dart:js_interop';
 import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
 
+import 'glass_shapes.dart';
+
 bool get useAppleNativeLiquidGlass => false;
 bool get supportsBrowserFileUpload => true;
 
@@ -220,6 +222,13 @@ class AppleNativeGlassLayer extends StatelessWidget {
     this.interactive = false,
     this.tint,
   });
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
+
+class AppleNativeGlassGroupLayer extends StatelessWidget {
+  final GlassShapesController controller;
+  const AppleNativeGlassGroupLayer({super.key, required this.controller});
   @override
   Widget build(BuildContext context) => const SizedBox.shrink();
 }

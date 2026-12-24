@@ -4007,9 +4007,11 @@ extension WorkbenchAndTimetable on _Campus {
                               runSpacing: 4,
                               children: [
                                 label(
-                                  qaResult!['mode'] == 'llm'
-                                      ? '模式：只读知识库 + 大模型润色'
-                                      : '模式：只读本地规则引擎',
+                                  switch (qaResult!['mode']) {
+                                    'llm-cli' => '模式：大模型经只读命令查询',
+                                    'llm' => '模式：只读知识库 + 大模型润色',
+                                    _ => '模式：只读本地规则引擎',
+                                  },
                                   size: 11.5,
                                   color: pal.muted,
                                   weight: FontWeight.w600,

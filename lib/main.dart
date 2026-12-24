@@ -2288,61 +2288,73 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
           ),
 
-        // 4. Active navigation compact pill (positioned cleanly to the left of the top-right Notification Bell!)
-        if (navigating && !navOpen && !(narrow && searchExpanded))
+        // 4 + 5. 右上角：导航中的胶囊 + 通知铃（仅场景首页）。两者放进同一个玻璃组：
+        //    iOS 上共用一个原生容器，相邻时由系统融合，铃铛为原生玻璃按钮
+        if ((navigating && !navOpen && !(narrow && searchExpanded)) ||
+            page == 0)
           Positioned(
-            key: const ValueKey('overlay-nav-pill'),
-            top: topSafe + 12,
-            right: 16 + HigTokens.circleButtonSize + 10,
-            child: PointerInterceptor(
-              child: wrapUiPauseRegion(
-                Glass(
-                  radius: 23,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 8,
-                  ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.navigation_rounded, size: 17, color: pal.ink),
-                      const SizedBox(width: 7),
-                      GestureDetector(
-                        onTap: () => toggleNavPopover(),
-                        child: label(
-                          '${buildingName(routeA)} → ${buildingName(routeB)}',
-                          size: 14,
-                          weight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      GlassButton(
-                        compact: true,
-                        text: '结束',
-                        onPressed: stopNavigation,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-
-        // 5. TOP-RIGHT NOTIFICATION BELL (home scene only, both Landscape & Portrait)
-        if (page == 0)
-          Positioned(
-            key: const ValueKey('overlay-top-right-notifications'),
+            key: const ValueKey('overlay-top-right-cluster'),
             top: topSafe + 12,
             right: 16,
             child: PointerInterceptor(
               child: wrapUiPauseRegion(
-                GlassCircleButton(
-                  icon: unreadNotifications > 0
-                      ? Icons.notifications_active_rounded
-                      : Icons.notifications_none_rounded,
-                  tooltip: signed ? '通知中心' : '校园通知与公告动态',
-                  badgeCount: unreadNotifications,
-                  onTap: openNotificationsModal,
+                GlassGroup(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (navigating &&
+                          !navOpen &&
+                          !(narrow && searchExpanded)) ...[
+                        Glass(
+                          radius: 23,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.navigation_rounded,
+                                size: 17,
+                                color: pal.ink,
+                              ),
+                              const SizedBox(width: 7),
+                              GestureDetector(
+                                onTap: () => toggleNavPopover(),
+                                child: label(
+                                  '${buildingName(routeA)} → ${buildingName(routeB)}',
+                                  size: 14,
+                                  weight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              GlassButton(
+                                compact: true,
+                                text: '结束',
+                                onPressed: stopNavigation,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                      ],
+                      if (page == 0)
+                        GlassCircleButton(
+                          icon: unreadNotifications > 0
+                              ? Icons.notifications_active_rounded
+                              : Icons.notifications_none_rounded,
+                          sfSymbol: unreadNotifications > 0
+                              ? 'bell.badge'
+                              : 'bell',
+                          tooltip: signed ? '通知中心' : '校园通知与公告动态',
+                          badgeCount: unreadNotifications,
+                          onTap: openNotificationsModal,
+                        )
+                      else
+                        const SizedBox(width: HigTokens.circleButtonSize),
+                    ],
+                  ),
                 ),
               ),
             ),
