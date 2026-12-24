@@ -4,6 +4,8 @@
 #   CAMPUS_API=https://真实域名   覆盖 config/<env>.json 中的后端地址（staging/prod 的占位域名必须覆盖）
 #   CAMPUS_ALLOW_DEBUG_SIGNING=1  仅 staging：没有正式签名时允许 debug 签名做本地验证（prod 不受影响，始终要求正式签名）
 #   CAMPUS_DEV_HOST=127.0.0.1     dev 真机联调：先执行 `adb reverse tcp:5180 tcp:5180`，再用本机回环访问开发机后端
+#   CAMPUS_BUILD_NAME=1.2.3       覆盖 pubspec 中的版本名（发布流水线按 tag 传入）
+#   CAMPUS_BUILD_NUMBER=42        覆盖 pubspec 中的构建号（必须递增，否则无法覆盖升级）
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -49,6 +51,12 @@ fi
 ARGS=(--flavor "${FLAVOR}" "--dart-define-from-file=${EFFECTIVE}")
 if [[ "${FLAVOR}" == "dev" && -n "${CAMPUS_DEV_HOST:-}" ]]; then
   ARGS+=("--dart-define=CAMPUS_DEV_HOST=${CAMPUS_DEV_HOST}")
+fi
+if [[ -n "${CAMPUS_BUILD_NAME:-}" ]]; then
+  ARGS+=("--build-name=${CAMPUS_BUILD_NAME}")
+fi
+if [[ -n "${CAMPUS_BUILD_NUMBER:-}" ]]; then
+  ARGS+=("--build-number=${CAMPUS_BUILD_NUMBER}")
 fi
 if [[ "${FLAVOR}" == "prod" && ( "${MODE}" == "release" || "${MODE}" == "appbundle" ) ]]; then
   ARGS+=(--obfuscate --split-debug-info=build/symbols/android)

@@ -1,6 +1,6 @@
 {
   "CAMPUS_ENV": "prod",
   "CAMPUS_API": "https://campus.example.edu.cn",
-  "CAMPUS_APP_NAME": "校园图景",
+  "CAMPUS_APP_NAME": "校园数字孪生管理系统",
   "CAMPUS_ENABLE_LOG": false
 }

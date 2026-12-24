@@ -1,4 +1,4 @@
-# 校园图景 · Android 客户端（`androidbranch`）
+# 校园数字孪生管理系统 · Android 客户端（`androidbranch`）
 
 本分支仅包含 **Flutter 前端与 Android 原生工程**，与后端服务通过 HTTP/HTTPS 会话接口通信。
 
@@ -8,9 +8,9 @@
 
 | 版本 (`--flavor`) | 包名 (`applicationId`) | 应用名 | 默认接口 (`config/*.json`) | 明文 HTTP | Release 混淆/分包 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `dev` | `cn.campusatlas.campus_atlas.dev` | 校园图景 Dev | 不写，由 `lib/api_config.dart` 推导为 `http://10.0.2.2:5180` | 仅 127.0.0.1 / localhost / 10.0.2.2 | 关闭 |
-| `staging` | `cn.campusatlas.campus_atlas.staging` | 校园图景 Beta | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 禁止（仅 HTTPS） | R8 资源压缩 |
-| `prod` | `cn.campusatlas.campus_atlas` | 校园图景 | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 禁止（仅 HTTPS） | R8 + ABI 分包 + Dart 符号混淆 |
+| `dev` | `cn.campusatlas.campus_atlas.dev` | 校园数字孪生管理系统 Dev | 不写，由 `lib/api_config.dart` 推导为 `http://10.0.2.2:5180` | 仅 127.0.0.1 / localhost / 10.0.2.2 | 关闭 |
+| `staging` | `cn.campusatlas.campus_atlas.staging` | 校园数字孪生管理系统 Beta | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 禁止（仅 HTTPS） | R8 资源压缩 |
+| `prod` | `cn.campusatlas.campus_atlas` | 校园数字孪生管理系统 | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 禁止（仅 HTTPS） | R8 + ABI 分包 + Dart 符号混淆 |
 
 主机位与网络位统一在 `lib/api_config.dart`（`ApiHost` / `ApiPaths`）维护，本分支 `lib/` 由 main 的 `frontend/lib/` 镜像同步，不要在分支上单独改。
 

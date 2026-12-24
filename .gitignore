@@ -10,3 +10,6 @@ android/app/profile/
 android/app/release/
 android/local.properties
 *.iml
+android/key.properties
+*.jks
+*.keystore
