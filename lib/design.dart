@@ -1246,3 +1246,52 @@ class GlassSelectField extends StatelessWidget {
     );
   }
 }
+
+/// 二级页「从屏幕左缘向右滑」返回（iOS 习惯；Android 另有系统返回/预测性返回，由 PopScope 处理）。
+/// 只响应触摸、起点在左缘 [edge] 以内、以水平为主的滑动；用 Listener 旁观指针，不参与手势竞争，
+/// 因此不会影响内部列表滚动与按钮点击。
+class EdgeSwipeBack extends StatefulWidget {
+  final VoidCallback onBack;
+  final Widget child;
+  const EdgeSwipeBack({super.key, required this.onBack, required this.child});
+
+  @override
+  State<EdgeSwipeBack> createState() => _EdgeSwipeBackState();
+}
+
+class _EdgeSwipeBackState extends State<EdgeSwipeBack> {
+  static const double edge = 24;
+  static const double trigger = 72;
+  int? _pointer;
+  Offset _start = Offset.zero;
+  bool _fired = false;
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.translucent,
+    onPointerDown: (e) {
+      if (_pointer == null &&
+          e.kind == PointerDeviceKind.touch &&
+          e.localPosition.dx <= edge) {
+        _pointer = e.pointer;
+        _start = e.localPosition;
+        _fired = false;
+      }
+    },
+    onPointerMove: (e) {
+      if (e.pointer != _pointer || _fired) return;
+      final d = e.localPosition - _start;
+      if (d.dx >= trigger && d.dx > d.dy.abs() * 1.5) {
+        _fired = true;
+        widget.onBack();
+      }
+    },
+    onPointerUp: (e) {
+      if (e.pointer == _pointer) _pointer = null;
+    },
+    onPointerCancel: (e) {
+      if (e.pointer == _pointer) _pointer = null;
+    },
+    child: widget.child,
+  );
+}
