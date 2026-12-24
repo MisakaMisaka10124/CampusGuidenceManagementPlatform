@@ -315,7 +315,7 @@ extension Resources on _Campus {
     var roleFilter = '';
     final chosen = await showGlassModal<RowData>(
       builder: (c) => GlassDialog(
-        title: '用户与权限管理',
+        title: '用户管理',
         maxWidth: 520,
         content: StatefulBuilder(
           builder: (ctx, setList) {
@@ -563,7 +563,7 @@ extension Resources on _Campus {
       'booking:approve': '教室预约审批',
       'repair:manage': '报修工单接单与完工',
       'announce:write': '校园公告发布与管理',
-      'analytics:read': '统计分析报表与导出',
+      'analytics:read': '统计报表',
       'audit:read': '系统与 AI 审计日志查看',
       'evac:run': '应急疏散沙盘推演',
     };
@@ -580,7 +580,7 @@ extension Resources on _Campus {
       builder: (ctx) => StatefulBuilder(
         builder: (c, setModalState) => GlassDialog(
           maxWidth: 520,
-          title: '细粒度权限配置 · $targetName',
+          title: '权限配置 · $targetName',
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -771,7 +771,7 @@ extension Resources on _Campus {
             '我的课表',
             GlassEmptyState(
               icon: Icons.calendar_month_rounded,
-              title: '登录查看个人专属周课表网格',
+              title: '登录后查看我的课表',
               actionText: '登录 / 学生注册',
               actionIcon: Icons.login_rounded,
               onAction: account,
@@ -824,7 +824,7 @@ extension Resources on _Campus {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           buildWeeklyTimetableSection(
-            title: '全校周次课表总览',
+            title: '全校课表',
             allMatchedCourses: filtered,
             showClass: mode != 'class',
             showTeacher: mode != 'teacher',
@@ -898,7 +898,7 @@ extension Resources on _Campus {
               GlassButton(
                 compact: true,
                 icon: Icons.event_available_rounded,
-                text: '导出 .ics 日历',
+                text: '导出日历',
                 onPressed: () => exportTimetableIcs(
                   query: {
                     if (mode == 'class' && effClassId.isNotEmpty)
@@ -914,14 +914,14 @@ extension Resources on _Campus {
               GlassButton(
                 compact: true,
                 icon: Icons.fact_check_outlined,
-                text: '冲突检测与调课',
+                text: '排课冲突',
                 onPressed: openConflictAssistantModal,
               ),
               GlassButton(
                 compact: true,
                 primary: true,
                 icon: Icons.upload_file_rounded,
-                text: '批量导课表并分发',
+                text: '批量导入课表',
                 onPressed: openBatchCourseImportModal,
               ),
               GlassButton(
@@ -971,7 +971,7 @@ extension Resources on _Campus {
           child: GlassButton(
             compact: true,
             icon: Icons.event_available_rounded,
-            text: '导出 .ics 日历',
+            text: '导出日历',
             onPressed: () => exportTimetableIcs(
               fileName: 'campus-my-timetable.ics',
             ),
@@ -2233,8 +2233,8 @@ extension Resources on _Campus {
                 GlassSegmentedControl<bool>(
                   value: roomFinderMode,
                   segments: [
-                    (true, '智能找房 & 空闲实时榜', Icons.bolt_rounded),
-                    (false, '全校教室目录', Icons.list_alt_rounded),
+                    (true, '找空教室', Icons.bolt_rounded),
+                    (false, '教室目录', Icons.list_alt_rounded),
                   ],
                   onChanged: (v) => updateView(() => roomFinderMode = v),
                 ),
@@ -2810,7 +2810,7 @@ extension Resources on _Campus {
                 GlassEmptyState(
                   icon: Icons.event_note_rounded,
                   title: admin ? '当前暂无待审核或历史预约' : '您还没有教室预约记录',
-                  actionText: '智能找空教室',
+                  actionText: '找空教室',
                   actionIcon: Icons.bolt_rounded,
                   onAction: () {
                     roomFinderMode = true;
@@ -3098,7 +3098,7 @@ extension Resources on _Campus {
             compact: true,
             primary: true,
             icon: Icons.bolt_rounded,
-            text: '智能找空教室',
+            text: '找空教室',
             onPressed: () {
               roomFinderMode = true;
               go(3);
@@ -3254,7 +3254,7 @@ extension Resources on _Campus {
 
             return GlassDialog(
               maxWidth: 520,
-              title: '提交设施报修工单',
+              title: '报修',
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
