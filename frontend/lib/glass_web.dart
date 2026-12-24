@@ -210,11 +210,15 @@ class AppleNativeGlassLayer extends StatelessWidget {
   final double radius;
   final bool dark;
   final double? alpha;
+  final bool interactive;
+  final Color? tint;
   const AppleNativeGlassLayer({
     super.key,
     required this.radius,
     required this.dark,
     this.alpha,
+    this.interactive = false,
+    this.tint,
   });
   @override
   Widget build(BuildContext context) => const SizedBox.shrink();

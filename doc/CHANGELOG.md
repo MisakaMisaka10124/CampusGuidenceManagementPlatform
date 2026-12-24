@@ -4,6 +4,20 @@
 
 ---
 
+## [Stage 11 / 任务单阶段 4：液态玻璃与应用图标] 2026-12-24
+
+### 玻璃（Web / Android / iOS 共用 `design.dart`）
+- 非原生路径（Web、Android）：玻璃底色不透明度回到半透明区间；用「左上亮、右下暗」的高光渐变描边取代整圈同色描边；卡片 `panel()` 顶部加一层高光渐变，与玻璃同一套语言。
+- 按钮：`GlassButton` / `GlassCircleButton` 加按压收缩回弹（所有平台一致）；次要按钮使用玻璃高光描边。
+- iOS：`Glass` / `AppleNativeGlassLayer` 新增 `interactive`、`tint` 参数并传给原生 `UIGlassEffect`（iOS 26 以下仍是 `UIBlurEffect` 回退）；主按钮在 iOS 上使用着色原生玻璃。该原生层不接收触摸（交给 Flutter 手势），所以系统自带的按压形变由 Dart 侧 `_PressScale` 提供，`isInteractive` 仅作保留。
+- 内容页底色终值透明度 0.90 → 0.76，三维场景可隐约透出；正文都在自带底色的卡片内，对比度不依赖该层。
+- 如实说明的限制：Web 的 iframe / 移动端 WebView 里的三维场景无法被 Flutter 的 `BackdropFilter` 采样，压在场景上的玻璃只有半透明 + 高光近似，没有真实背景模糊；多个独立 PlatformView 之间也无法像系统 `UIGlassContainerEffect` 那样融合（F-92 的「每卡片一个 PlatformView」开销未合并）。
+
+### 应用图标
+- 三个平台图标统一为与 `web/favicon.svg` 同源的「叠层」图形（`scripts/make_app_icon.py` 生成）。
+- iOS 26：新增分层图标 `Runner/AppIcon.icon`（渐变背景 + 前景层，系统渲染 Liquid Glass 高光）；iOS 15–25 保留 `AppIcon.appiconset` 平面 PNG 回退（构建产物里两者都在）。
+- Android：自适应图标（`mipmap-anydpi-v26`，含 Android 13 主题图标 monochrome 层）+ 24/25 旧版 PNG；TODO 中「Android 自适应图标」已勾选。
+
 ## [Stage 10 / 任务单阶段 3：现有功能补全与假成功链] 2026-12-24
 
 ### 后端（AI 规则引擎，F-68/F-69）

@@ -136,11 +136,15 @@ class AppleNativeGlassLayer extends StatelessWidget {
   final double radius;
   final bool dark;
   final double? alpha;
+  final bool interactive;
+  final Color? tint;
   const AppleNativeGlassLayer({
     super.key,
     required this.radius,
     required this.dark,
     this.alpha,
+    this.interactive = false,
+    this.tint,
   });
 
   @override
@@ -149,13 +153,15 @@ class AppleNativeGlassLayer extends StatelessWidget {
     return IgnorePointer(
       child: UiKitView(
         key: ValueKey(
-          'ios-glass-$dark-${radius.round()}-${alpha?.toStringAsFixed(2)}',
+          'ios-glass-$dark-${radius.round()}-${alpha?.toStringAsFixed(2)}-$interactive-${tint?.toARGB32()}',
         ),
         viewType: 'cn.campusatlas/liquid_glass',
         creationParams: <String, dynamic>{
           'radius': radius,
           'dark': dark,
           'alpha': ?alpha,
+          'interactive': interactive,
+          'tint': ?tint?.toARGB32(),
         },
         creationParamsCodec: const StandardMessageCodec(),
       ),

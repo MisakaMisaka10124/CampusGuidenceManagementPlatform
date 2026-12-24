@@ -74,12 +74,13 @@ class CampusPalette {
       dark ? const Color(0xA626262B) : const Color(0xD9F2F2F7);
 
   // Apple Liquid Glass 3-stop translucent refractive stops & specular rim
+  // 不透明度保持在 0.54–0.62 的半透明区间；文字对比度由卡片自己的底色（cardFill / inputFill）保证。
   Color get glassTop =>
-      dark ? const Color(0xBD2A2A30) : const Color(0xCCFFFFFF);
+      dark ? const Color(0x9E2A2A30) : const Color(0x99FFFFFF);
   Color get glassMid =>
-      dark ? const Color(0xAB1F1F24) : const Color(0xB8F8F8FC);
+      dark ? const Color(0x8F1F1F24) : const Color(0x8AF8F8FC);
   Color get glassBottom =>
-      dark ? const Color(0xBA18181D) : const Color(0xC4EFEFF5);
+      dark ? const Color(0x9918181D) : const Color(0x94EFEFF5);
   Color get glassBorder =>
       dark ? const Color(0x3DFFFFFF) : const Color(0xEBFFFFFF);
 
@@ -159,8 +160,23 @@ BoxDecoration panel(
   double radius = HigTokens.rPanel,
 }) {
   final p = CampusPalette.of(context);
+  final base = color ?? p.cardFill;
   return BoxDecoration(
-    color: color ?? p.cardFill,
+    color: color,
+    // 默认卡片：顶部略亮的高光渐变（同一套玻璃语言）；显式传入 color 的保持纯色
+    gradient: color == null
+        ? LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Color.alphaBlend(
+                (p.dark ? const Color(0x14FFFFFF) : const Color(0x33FFFFFF)),
+                base,
+              ),
+              base,
+            ],
+          )
+        : null,
     borderRadius: BorderRadius.circular(radius),
     border: Border.all(color: p.glassBorder, width: 1.05),
     boxShadow: [
@@ -175,8 +191,74 @@ BoxDecoration panel(
 
 /// Platform-Adaptive Apple Liquid Glass Surface:
 /// - iOS: OS-level `UIGlassEffect` / `UIVisualEffectView`
-/// - Web & Android: Gaussian `BackdropFilter` + 3-stop refractive sheen + crisp specular rim + ambient float shadow.
+/// - Web & Android: Gaussian `BackdropFilter` + 3-stop refractive sheen + 高光渐变描边 + ambient float shadow.
+///
+/// 已知限制（如实说明，不宣称真模糊）：Web 的三维场景在 iframe 里、Android/iOS 的场景在 WebView 平台视图里，
+/// Flutter 的 `BackdropFilter` 采样不到这些外部纹理，所以压在场景上的玻璃只有「半透明底色 + 高光」近似，
+/// 没有真正的背景模糊；压在 Flutter 自己绘制内容上的玻璃（弹窗、列表卡片）才是真模糊。
 bool _warnedIosSigma = false;
+
+/// 玻璃边缘的高光渐变描边：左上亮、右下暗，模拟光线折射的边缘。
+class _GlassRimPainter extends CustomPainter {
+  final double radius;
+  final bool dark;
+  final double width;
+  const _GlassRimPainter({required this.radius, required this.dark, this.width = 1.2});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = (Offset.zero & size).deflate(width / 2);
+    final rrect = RRect.fromRectAndRadius(rect, Radius.circular(radius));
+    final hi = dark ? const Color(0x59FFFFFF) : const Color(0xF2FFFFFF);
+    final lo = dark ? const Color(0x14FFFFFF) : const Color(0x40FFFFFF);
+    final tail = dark ? const Color(0x29FFFFFF) : const Color(0x9CFFFFFF);
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = width
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [hi, lo, lo, tail],
+        stops: const [0.0, 0.35, 0.65, 1.0],
+      ).createShader(Offset.zero & size);
+    canvas.drawRRect(rrect, paint);
+  }
+
+  @override
+  bool shouldRepaint(_GlassRimPainter old) =>
+      old.radius != radius || old.dark != dark || old.width != width;
+}
+
+/// 按压形变：按下时轻微收缩，松开回弹（所有平台一致；iOS 原生的 `isInteractive` 只在视图能接触摸时才有效）。
+class _PressScale extends StatefulWidget {
+  final Widget child;
+  const _PressScale({required this.child});
+
+  @override
+  State<_PressScale> createState() => _PressScaleState();
+}
+
+class _PressScaleState extends State<_PressScale> {
+  bool _down = false;
+
+  void _set(bool v) {
+    if (_down != v) setState(() => _down = v);
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.translucent,
+    onPointerDown: (_) => _set(true),
+    onPointerUp: (_) => _set(false),
+    onPointerCancel: (_) => _set(false),
+    child: AnimatedScale(
+      scale: _down ? 0.96 : 1.0,
+      duration: const Duration(milliseconds: 120),
+      curve: Curves.easeOut,
+      child: widget.child,
+    ),
+  );
+}
 
 class Glass extends StatelessWidget {
   final Widget child;
@@ -186,6 +268,10 @@ class Glass extends StatelessWidget {
   final EdgeInsets? padding;
   final bool nativeIosGlass;
   final double sigma;
+  /// iOS 原生玻璃是否带系统的按压交互效果（`UIGlassEffect.isInteractive`）。
+  final bool interactive;
+  /// iOS 原生玻璃的着色（选中态/主按钮），优先于 [alpha] 的白/灰着色。
+  final Color? tint;
 
   const Glass(
     this.child, {
@@ -196,6 +282,8 @@ class Glass extends StatelessWidget {
     this.padding,
     this.nativeIosGlass = true,
     this.sigma = 22,
+    this.interactive = false,
+    this.tint,
   });
 
   @override
@@ -237,6 +325,8 @@ class Glass extends StatelessWidget {
                     radius: radius,
                     dark: p.dark,
                     alpha: alpha,
+                    interactive: interactive,
+                    tint: tint,
                   ),
                 ),
                 DecoratedBox(
@@ -275,9 +365,11 @@ class Glass extends StatelessWidget {
           colors: [topCol, midCol, botCol],
         ),
         borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: p.glassBorder, width: 1.15),
       ),
-      child: padded,
+      child: CustomPaint(
+        foregroundPainter: _GlassRimPainter(radius: radius, dark: p.dark),
+        child: padded,
+      ),
     );
 
     return RepaintBoundary(
@@ -338,8 +430,10 @@ class GlassCircleButton extends StatelessWidget {
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            Glass(
+            _PressScale(child: Glass(
               radius: size / 2,
+              interactive: true,
+              tint: active ? p.accentSoft : null,
               SizedBox(
                 width: size,
                 height: size,
@@ -358,7 +452,7 @@ class GlassCircleButton extends StatelessWidget {
                   ),
                 ),
               ),
-            ),
+            )),
             if (badgeCount > 0)
               Positioned(
                 top: -3,
@@ -428,45 +522,80 @@ class GlassButton extends StatelessWidget {
     final fg = primary
         ? (p.dark ? const Color(0xFF141416) : Colors.white)
         : p.ink;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onPressed,
-        borderRadius: BorderRadius.circular(HigTokens.rControl),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          padding: EdgeInsets.symmetric(
-            horizontal: compact ? 13 : 17,
-            vertical: compact ? 8.5 : 11,
+    // iOS 上主按钮走原生着色玻璃（prominent glass）：底色透明，由 UIGlassEffect 按 [bg] 着色
+    final nativePrimary = primary && useAppleNativeLiquidGlass && onPressed != null;
+    final label = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (icon != null) ...[
+          Icon(icon, size: compact ? 17 : 18, color: fg),
+          const SizedBox(width: 6),
+        ],
+        Text(
+          text,
+          style: TextStyle(
+            fontSize: compact ? HigTokens.subhead : HigTokens.body,
+            fontWeight: FontWeight.w600,
+            color: fg,
           ),
-          decoration: BoxDecoration(
-            color: onPressed == null ? bg.withValues(alpha: 0.45) : bg,
-            borderRadius: BorderRadius.circular(HigTokens.rControl),
-            border: Border.all(
-              color: primary
-                  ? (p.dark
-                        ? Colors.white.withValues(alpha: 0.42)
-                        : Colors.white.withValues(alpha: 0.14))
-                  : p.glassBorder,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (icon != null) ...[
-                Icon(icon, size: compact ? 17 : 18, color: fg),
-                const SizedBox(width: 6),
-              ],
-              Text(
-                text,
-                style: TextStyle(
-                  fontSize: compact ? HigTokens.subhead : HigTokens.body,
-                  fontWeight: FontWeight.w600,
-                  color: fg,
+        ),
+      ],
+    );
+    final pad = EdgeInsets.symmetric(
+      horizontal: compact ? 13 : 17,
+      vertical: compact ? 8.5 : 11,
+    );
+    final radius = BorderRadius.circular(HigTokens.rControl);
+    return _PressScale(
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: radius,
+          child: nativePrimary
+              ? ClipRRect(
+                  borderRadius: radius,
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: AppleNativeGlassLayer(
+                          radius: HigTokens.rControl,
+                          dark: p.dark,
+                          interactive: true,
+                          tint: bg.withValues(alpha: 0.86),
+                        ),
+                      ),
+                      Padding(padding: pad, child: label),
+                    ],
+                  ),
+                )
+              : AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  padding: pad,
+                  decoration: BoxDecoration(
+                    color: onPressed == null ? bg.withValues(alpha: 0.45) : bg,
+                    borderRadius: radius,
+                    border: primary
+                        ? Border.all(
+                            color: p.dark
+                                ? Colors.white.withValues(alpha: 0.42)
+                                : Colors.white.withValues(alpha: 0.14),
+                          )
+                        : null,
+                  ),
+                  // 次要按钮用与玻璃面板一致的高光渐变描边，主按钮保持实心强调
+                  foregroundDecoration: null,
+                  child: primary
+                      ? label
+                      : CustomPaint(
+                          foregroundPainter: _GlassRimPainter(
+                            radius: HigTokens.rControl,
+                            dark: p.dark,
+                            width: 1.0,
+                          ),
+                          child: label,
+                        ),
                 ),
-              ),
-            ],
-          ),
         ),
       ),
     );

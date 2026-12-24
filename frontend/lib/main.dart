@@ -1887,9 +1887,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                       final radiusT = Curves.easeOutCubic.transform(raw);
                       final opacityT =
                           Curves.easeOut.transform((raw * 1.3).clamp(0.0, 1.0));
+                      // 终值 0.76（原 0.90 近乎实底）：场景能隐约透出；正文都在自带底色的卡片里，对比度不依赖此层
                       final pageAlpha = lerpDouble(
                         0.24,
-                        0.90,
+                        0.76,
                         Curves.easeInOutCubic.transform(raw),
                       )!;
                       return Stack(

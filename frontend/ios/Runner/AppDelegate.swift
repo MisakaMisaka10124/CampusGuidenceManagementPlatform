@@ -61,6 +61,8 @@ final class AppleLiquidGlassPlatformView: NSObject, FlutterPlatformView {
   private let effectView: UIVisualEffectView
   private let isDark: Bool
   private let alpha: CGFloat?
+  private let explicitTint: UIColor?
+  private let interactive: Bool
   private var observers: [NSObjectProtocol] = []
 
   init(frame: CGRect, viewId: Int64, args: Any?, messenger: FlutterBinaryMessenger) {
@@ -73,6 +75,16 @@ final class AppleLiquidGlassPlatformView: NSObject, FlutterPlatformView {
     // 深浅色以 Flutter 侧的明暗设置为唯一来源，原生层不另读系统外观
     isDark = (params?["dark"] as? Bool) ?? false
     alpha = (params?["alpha"] as? NSNumber).map { CGFloat(truncating: $0) }
+    interactive = (params?["interactive"] as? Bool) ?? false
+    // Dart 侧 Color.toARGB32()：0xAARRGGBB（NSNumber 可能为 Int64/UInt32，统一按位取）
+    explicitTint = (params?["tint"] as? NSNumber).map { n in
+      let v = UInt32(truncatingIfNeeded: n.int64Value)
+      return UIColor(
+        red: CGFloat((v >> 16) & 0xFF) / 255,
+        green: CGFloat((v >> 8) & 0xFF) / 255,
+        blue: CGFloat(v & 0xFF) / 255,
+        alpha: CGFloat((v >> 24) & 0xFF) / 255)
+    }
 
     effectView = UIVisualEffectView(effect: nil)
     effectView.frame = container.bounds
@@ -95,6 +107,7 @@ final class AppleLiquidGlassPlatformView: NSObject, FlutterPlatformView {
   }
 
   private var tint: UIColor? {
+    if let t = explicitTint { return t }
     guard let a = alpha else { return nil }
     return (isDark ? UIColor(white: 0.16, alpha: 1) : UIColor.white).withAlphaComponent(min(max(a, 0), 1))
   }
@@ -110,6 +123,9 @@ final class AppleLiquidGlassPlatformView: NSObject, FlutterPlatformView {
       if #available(iOS 26.0, *) {
         let glass = UIGlassEffect()
         glass.tintColor = tint
+        // 该视图本身不接收触摸（交由 Flutter 手势处理），按压形变由 Dart 侧 _PressScale 提供；
+        // 此属性仅在将来该层可交互时生效，保留以便与系统交互玻璃一致。
+        glass.isInteractive = interactive
         effectView.effect = glass
         effectView.contentView.backgroundColor = .clear
       } else {
