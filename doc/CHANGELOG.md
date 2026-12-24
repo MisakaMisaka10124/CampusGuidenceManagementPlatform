@@ -4,6 +4,13 @@
 
 ---
 
+## [Stage 13 / 任务单阶段 6：移动端适配与二级页返回] 2026-12-24
+- 二级页新增「从屏幕左缘向右滑」返回（`EdgeSwipeBack`，仅触摸、起点在左缘 24px 内、水平为主；用 Listener 旁观，不影响列表滚动与按钮点击）。Android 的系统返回 / 预测性返回早已由 `PopScope` + `enableOnBackInvokedCallback` 接入，本次未改。新增 4 个组件测试。
+- 移动端适配（Dart，三端共用）：系统字体放大封顶 1.3 倍（下限 0.85），避免固定高度的卡片溢出；状态栏/导航栏透明（Android 15+ 强制边到边），图标明暗跟随应用深浅色。
+- iOS：UI 玻璃由 `UIGlassEffect` 原生渲染（阶段 4 已带 tint/interactive 参数）；`Info.plist` 未设置 `UIDesignRequiresCompatibility`，所以在 iOS 26 下系统控件（键盘、系统弹窗等）自动采用 Liquid Glass。没有新增独立的原生 UIKit 控件：现有 Flutter 控件整体换成原生控件会改变全部交互与布局，不在「只修现有功能」范围内。
+- Android：`targetSdk 36`、预测性返回、自适应/主题图标、仅 arm64 的 prod 包均已就绪；没有新增原生改动。
+- 以上均只做代码级验证（analyze / 单测 / 构建），未做真机验证。
+
 ## [Stage 12 / 任务单阶段 5：分支同步与原生壳归属] 2026-12-24
 - 最后一次把 main 的原生壳（阶段 1–4 的签名/flavor/64 位/图标/玻璃修复）连同共享 Dart 一并同步到 `androidbranch` / `iosbranch`，逐文件哈希比对一致，两分支 `flutter analyze` 0 问题、Android dev debug 与 iOS no-codesign debug 构建通过。
 - `sync_branches.sh` / `verify_branch_sync.sh` 不再读取、覆盖、清理原生壳；此后原生改动直接在各自分支上做，共享 Dart 仍在 main 改后同步。
