@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# 三分支文件映射同步（F-48 / F-50）：把 main 的 frontend/ 共享代码与原生壳安全修复同步到
+# 三分支文件映射同步（F-48 / F-50）：把 main 的 frontend/ 共享 Dart 代码、web 资源与 pubspec 同步到
 # 平铺结构的移动分支 androidbranch / iosbranch。三分支目录结构不同，永远不要 git merge。
+# 原生壳（android/、ios/）自阶段 5 起归各分支所有：分支可直接修改，本脚本不再读取、覆盖或清理它们。
 #
 # 用法：
 #   scripts/sync_branches.sh [android|ios|all]            # 默认 dry-run，只列出将要变化的文件
@@ -9,10 +10,8 @@
 # 规则：
 # - 只在 main 上、且 main 工作区干净时运行；目标分支在独立 worktree（../<仓库名>-sync/<分支>）中改动，
 #   不切换当前工作区，不会把 main 的未提交改动带过去。
-# - 完全共享的目录（lib、web、fonts）做镜像同步；原生壳按 main 上 git 跟踪的 frontend/android|ios
-#   文件逐个覆盖，绝不整目录删除，分支独有的 config/、build_*.sh、README、.gitignore 不会被触碰；
-#   受管文件所在目录中 main 已删除的文件会作为孤立文件一并删除。
-# - 受管原生目录（android/、ios/）按整棵子树清理：分支已跟踪、main 已不再跟踪的文件都会被删除。
+# - 完全共享的目录（lib、web、fonts）与 pubspec.yaml/pubspec.lock 做镜像同步；
+#   分支独有的 android/、ios/、config/、build_*.sh、README、.gitignore 不会被触碰。
 # - 运行前先 git fetch：main 必须与 origin/main 一致，目标分支不得落后于 origin/<分支>，
 #   --apply 时任何一项不满足都拒绝写入（dry-run 只告警），避免把过期内容覆盖到远端更新的分支上。
 # - --apply 写入后自动调用 verify_branch_sync.sh 逐文件比对哈希，不一致以非 0 退出。
@@ -64,18 +63,6 @@ fi
 MIRROR_DIRS=(lib web fonts)
 SHARED_FILES=(pubspec.yaml pubspec.lock)
 
-native_files() {
-  git -C "$REPO_ROOT" ls-files -- "frontend/$1" | sed 's#^frontend/##'
-}
-ANDROID_FILES=()
-while IFS= read -r f; do ANDROID_FILES+=("$f"); done < <(native_files android)
-IOS_FILES=()
-while IFS= read -r f; do IOS_FILES+=("$f"); done < <(native_files ios)
-if [[ ${#ANDROID_FILES[@]} -eq 0 || ${#IOS_FILES[@]} -eq 0 ]]; then
-  echo "错误：main 上没有找到 frontend/android 或 frontend/ios 的跟踪文件。" >&2
-  exit 1
-fi
-
 RSYNC_EXCLUDES=(--exclude .DS_Store --exclude '._*')
 FAILED=0
 TMP_DIRS=()
@@ -85,23 +72,8 @@ cleanup_tmp() {
 }
 trap cleanup_tmp EXIT
 
-# 删除受管原生目录（android/ 或 ios/）整棵子树中、分支已跟踪但 main 已不再跟踪的文件；
-# 只看 git 跟踪的文件，构建产物与分支根目录下的独有文件（config/、build_*.sh 等）不动。
-clean_orphans() {
-  local branch="$1" wt="$2" platform="$3"; shift 3
-  local f
-  while IFS= read -r f; do
-    [[ -n "$f" ]] || continue
-    echo "  [孤立删除] $f"
-    if [[ "$APPLY" == "true" ]]; then rm -f "$wt/$f"; fi
-  done < <(comm -23 \
-    <(git ls-tree -r --name-only "$branch" -- "$platform" | sort -u) \
-    <(printf '%s\n' "$@" | sort -u))
-}
-
 sync_branch() {
-  local branch="$1" platform="$2"; shift 2
-  local files=("$@")
+  local branch="$1" platform="$2"
   local src="$REPO_ROOT/frontend"
 
   if ! git show-ref --verify --quiet "refs/heads/$branch"; then
@@ -157,7 +129,7 @@ sync_branch() {
   for d in "${MIRROR_DIRS[@]}"; do
     rsync "${flag[@]}" --delete "$src/$d/" "$wt/$d/" | sed "s#^#  [$d] #"
   done
-  for f in "${SHARED_FILES[@]}" "${files[@]}"; do
+  for f in "${SHARED_FILES[@]}"; do
     if [[ ! -f "$src/$f" ]]; then
       echo "  [缺失] main 上不存在 frontend/${f}" >&2
       FAILED=1
@@ -170,8 +142,6 @@ sync_branch() {
       cp "$src/$f" "$wt/$f"
     fi
   done
-
-  clean_orphans "$branch" "$wt" "$platform" "${files[@]}"
 
   if [[ "$APPLY" == "true" ]]; then
     echo "  已写入 ${wt}，逐文件哈希比对："
@@ -187,11 +157,11 @@ sync_branch() {
 }
 
 case "$TARGET" in
-  android) sync_branch androidbranch android "${ANDROID_FILES[@]}" ;;
-  ios)     sync_branch iosbranch ios "${IOS_FILES[@]}" ;;
+  android) sync_branch androidbranch android ;;
+  ios)     sync_branch iosbranch ios ;;
   all)
-    sync_branch androidbranch android "${ANDROID_FILES[@]}"
-    sync_branch iosbranch ios "${IOS_FILES[@]}"
+    sync_branch androidbranch android
+    sync_branch iosbranch ios
     ;;
 esac
 
