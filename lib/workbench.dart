@@ -1547,6 +1547,8 @@ extension WorkbenchAndTimetable on _Campus {
                   actionText: '放宽找房条件',
                   actionIcon: Icons.refresh_rounded,
                   onAction: () => updateView(() {
+                    date = campusToday;
+                    _applyCurrentSlot();
                     finderMinSeats = 0;
                     finderDurationMin = 90;
                     finderNeedProjector = false;
@@ -1672,7 +1674,14 @@ extension WorkbenchAndTimetable on _Campus {
                                   reserve(r);
                                 },
                               ),
-                              onTap: () => schedule(r),
+                              onTap: () {
+                                // 列表上显示与判定的是 checkStart，打开房间时也用同一个时段
+                                updateView(() {
+                                  start = checkStart;
+                                  end = reqEnd;
+                                });
+                                schedule(r);
+                              },
                             );
                           },
                         ),
@@ -2030,10 +2039,13 @@ extension WorkbenchAndTimetable on _Campus {
       message('一次性初始密码导出凭证已使用或已过期，如需发放请通过「用户管理 → 重置密码」单独重置');
       return false;
     }
+    final epoch = _authEpoch;
     try {
       final csv = await api.getText(
         ApiPaths.adminImportUsersExport(lastUserImportExportToken),
       );
+      // 等待期间账号已切换/登出：这份初始密码不属于现在的使用者，丢弃且不写剪贴板
+      if (epoch != _authEpoch) return false;
       updateView(() {
         lastUserImportCsvCache = csv;
         lastUserImportExportToken = '';
@@ -2498,6 +2510,7 @@ extension WorkbenchAndTimetable on _Campus {
                             lastUserImportCsvCache = '';
                             lastUserImportExportToken = '';
                           });
+                          final epoch = _authEpoch;
                           try {
                             final res = await api.send(ApiPaths.adminImportUsers, {
                               'users': users,
@@ -2509,6 +2522,11 @@ extension WorkbenchAndTimetable on _Campus {
                             );
                             final tok = safeStr(res['exportToken']);
                             final synced = await refresh();
+                            if (epoch != _authEpoch) {
+                              // 导入期间账号已切换：结果与一次性凭证不再展示给新的使用者
+                              if (c.mounted) setModalState(() => busy = false);
+                              return;
+                            }
                             final sumText = (tok.isNotEmpty
                                     ? '批量注册完成：成功 ${res['succeeded'] ?? 0} 人，失败 ${res['failed'] ?? 0} 人（请点击「获取一次性初始密码 CSV」保存初始密码，10 分钟内有效）'
                                     : '批量注册完成：成功 ${res['succeeded'] ?? 0} 人，失败 ${res['failed'] ?? 0} 人') +
@@ -2536,7 +2554,7 @@ extension WorkbenchAndTimetable on _Campus {
                             final errSum = rowsList.isNotEmpty
                                 ? '${e.message}（成功 ${e.data['succeeded'] ?? 0} 人，失败 ${e.data['failed'] ?? rowsList.length} 人）'
                                 : e.message;
-                            if (rowsList.isNotEmpty) {
+                            if (rowsList.isNotEmpty && epoch == _authEpoch) {
                               updateView(() {
                                 lastUserImportSummary = errSum;
                                 lastUserImportRows = rowsList;
@@ -4419,7 +4437,7 @@ extension WorkbenchAndTimetable on _Campus {
                         children: [
                           label(
                             conflicts.isEmpty
-                                ? '校验通过：教室 / 教师 / 班级 / 设备四维零冲突！'
+                                ? '校验通过：教室 / 教师 / 班级 / 设备 / 预约 / 维护均无冲突！'
                                 : '检出 ${conflicts.length} 项排课冲突：',
                             size: 13.5,
                             weight: FontWeight.w700,
@@ -4877,13 +4895,16 @@ extension WorkbenchAndTimetable on _Campus {
     bool busy = false;
     String err = '';
 
+    int fetchSeq = 0;
     Future<void> fetch(void Function(VoidCallback) setM) async {
+      final seq = ++fetchSeq;
       setM(() {
         loading = true;
         err = '';
       });
       try {
         final res = await api.getJson(ApiPaths.adminBackups);
+        if (seq != fetchSeq) return;
         setM(() {
           supports = res['supportsSnapshot'] == true;
           note = safeStr(res['note']);
@@ -4893,6 +4914,7 @@ extension WorkbenchAndTimetable on _Campus {
           loading = false;
         });
       } catch (e) {
+        if (seq != fetchSeq) return;
         setM(() {
           err = e.toString().replaceFirst('Exception: ', '');
           loading = false;
@@ -5067,10 +5089,13 @@ extension WorkbenchAndTimetable on _Campus {
     bool busy = false;
     List<RowData> archives = const [];
 
+    int fetchSeq = 0;
     Future<void> fetch(void Function(VoidCallback) setM) async {
+      final seq = ++fetchSeq;
       setM(() => loading = true);
       try {
         final res = await api.getJson(ApiPaths.adminArchives);
+        if (seq != fetchSeq) return;
         setM(() {
           archives = (res['items'] as List? ?? const [])
               .map((e) => Map<String, dynamic>.from(e as Map))
@@ -5078,6 +5103,7 @@ extension WorkbenchAndTimetable on _Campus {
           loading = false;
         });
       } catch (_) {
+        if (seq != fetchSeq) return;
         setM(() => loading = false);
       }
     }
@@ -5216,11 +5242,14 @@ extension WorkbenchAndTimetable on _Campus {
     bool loading = true;
     bool busy = false;
 
+    int fetchSeq = 0;
     Future<void> fetch(void Function(VoidCallback) setM) async {
+      final seq = ++fetchSeq;
       setM(() => loading = true);
       try {
         final kRes = await api.getJson(ApiPaths.adminApiKeys);
         final sRes = await api.getJson(ApiPaths.ssoStatus);
+        if (seq != fetchSeq) return;
         setM(() {
           keys = (kRes['items'] as List? ?? const [])
               .map((e) => Map<String, dynamic>.from(e as Map))
@@ -5229,6 +5258,7 @@ extension WorkbenchAndTimetable on _Campus {
           loading = false;
         });
       } catch (_) {
+        if (seq != fetchSeq) return;
         setM(() => loading = false);
       }
     }

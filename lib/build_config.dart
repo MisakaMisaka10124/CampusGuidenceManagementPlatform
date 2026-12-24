@@ -1,5 +1,6 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/services.dart' show MethodChannel, appFlavor;
+import 'package:flutter/foundation.dart' show kIsWeb, kReleaseMode;
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, appFlavor;
 
 /// Compile-time build configuration controlled via `--dart-define` or `--dart-define-from-file`.
 class BuildConfig {
@@ -44,7 +45,12 @@ class BuildConfig {
     String? nativeEnv;
     try {
       nativeEnv = await _buildChannel.invokeMethod<String>('buildEnv');
+    } on MissingPluginException {
+      // 没有原生实现的平台（桌面、测试）无从校验
+      return;
     } catch (_) {
+      // 原生端存在却读取失败：发布包不能带着未验证的身份继续运行
+      if (kReleaseMode) rethrow;
       return;
     }
     if (nativeEnv != null && nativeEnv.isNotEmpty && nativeEnv != env) {

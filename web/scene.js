@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id), canvas=$('gl')||document.querySelector('canvas'), fxCanvas=$('fx'), fxCtx=fxCanvas?fxCanvas.getContext('2d'):null, fallbackImg=$('fallback');
 const gl=canvas.getContext('webgl2',{antialias:true,alpha:false})||canvas.getContext('webgl2');
-const ASSET_VER='?v=16';
+const ASSET_VER='?v=17';
 const FOV_Y=48*Math.PI/180;
 const MIN_DIST=28, MAX_DIST=430;
 const MIN_PITCH=0.16, MAX_PITCH=1.10;
@@ -1017,7 +1017,8 @@ window.receiveCampusConfig=function(raw){
 
 onmessage=e=>{
  if(e.source!==parent)return;
- if(window.location.origin&&window.location.origin!=='null'&&e.origin!==window.location.origin)return;
+ // 自身是 opaque origin（null）时无法确认发送方，不接收；与上面对外发送的策略一致
+ if(!safeTargetOrigin||e.origin!==safeTargetOrigin)return;
  try{window.receiveCampusConfig(e.data);}catch(_){}
 };
 

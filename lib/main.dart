@@ -9,7 +9,9 @@ import 'package:flutter/services.dart'
 import 'package:material_ui/material_ui.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
+import 'announcement_scope.dart';
 import 'api.dart';
+import 'booking_template_store.dart';
 import 'build_config.dart';
 import 'design.dart';
 import 'navigation.dart';
@@ -304,6 +306,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   int evacFocusCount = 0;
   RowData? weatherInfo;
   List<List<List<double>>> evacRoutes = const [];
+  String _buildingsSignature = '';
   List<_BookingTemplate> bookingTemplates = const [];
   final ValueNotifier<int> dataRevision = ValueNotifier<int>(0);
   final ValueNotifier<int> clockRevision = ValueNotifier<int>(0);
@@ -359,6 +362,26 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   );
 
   Offset revealCenter = Offset.zero;
+
+  /// 建筑坐标/名称变了：清掉通道缓存，并让正在进行的推演按新数据重新算通道，而不是继续画旧线。
+  void _refreshEvacRoutesIfBuildingsChanged() {
+    final sig = jsonEncode(rows('buildings'));
+    if (sig == _buildingsSignature) return;
+    final first = _buildingsSignature.isEmpty;
+    _buildingsSignature = sig;
+    if (first) return;
+    CampusNavigator.clearCache();
+    if (!evacActive) return;
+    final target = _buildingById[evacIncidentId];
+    if (target == null) return;
+    evacRoutes = CampusNavigator.buildEvacuationRoutes(
+      incidentBuilding: target,
+      assemblyPointId: evacAssemblyId,
+      blockRadius: evacBlockRadius,
+      buildings: rows('buildings'),
+    );
+    evacFocusCount++;
+  }
 
   void _rebuildDataIndexes(RowData? fresh) {
     if (fresh == null) {
@@ -437,19 +460,26 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   // Templates are stored per account in one JSON object so accounts sharing a device never see each other's.
   String _templatesOwner = '';
+  bool _templatesSeedAllowed = true;
 
   Map<String, dynamic> _templatesByOwner() {
-    try {
-      final decoded = jsonDecode(loadSavedBookingTemplates().trim());
-      if (decoded is Map) return Map<String, dynamic>.from(decoded);
-    } catch (_) {}
-    return <String, dynamic>{};
+    final result = decodeBookingTemplateStore(
+      loadSavedBookingTemplates(),
+      _templatesOwner,
+    );
+    if (result.migrated) saveBookingTemplates(jsonEncode(result.store));
+    return result.store;
   }
 
   void _loadPersistedBookingTemplates() {
     bookingTemplates = const [];
     try {
-      final decoded = _templatesByOwner()[_templatesOwner];
+      final store = _templatesByOwner();
+      _templatesSeedAllowed = shouldSeedDefaultTemplates(
+        store,
+        _templatesOwner,
+      );
+      final decoded = store[_templatesOwner];
       if (decoded is List) {
         final loaded = <_BookingTemplate>[];
         for (final item in decoded) {
@@ -478,7 +508,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   }
 
   void _syncBookingTemplatesWithRooms() {
-    if (bookingTemplates.isNotEmpty) return;
+    if (bookingTemplates.isNotEmpty || !_templatesSeedAllowed) return;
     final teaching = rooms
         .where((r) => !const ['房间', '场地'].contains(safeStr(r['kind'])))
         .toList();
@@ -506,6 +536,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   void persistBookingTemplates(List<_BookingTemplate> next) {
     bookingTemplates = next.take(6).toList();
+    _templatesSeedAllowed = false;
     final all = _templatesByOwner()
       ..[_templatesOwner] = [
         for (final t in bookingTemplates)
@@ -537,8 +568,18 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       onlyFree = false;
       if (resetDate) {
         date = campusToday;
+        _applyCurrentSlot();
       }
     });
+  }
+
+  /// 把时段回到校园标准时间的下一个半点（并视为用户没有手动选过时段）。
+  void _applyCurrentSlot() {
+    final now = campusNow;
+    final nextStart = (((now.hour * 60 + now.minute + 29) ~/ 30) * 30).clamp(480, 1350);
+    start = nextStart;
+    end = (nextStart + 90).clamp(30, 1440);
+    _userPickedSlot = false;
   }
 
   List<RowData> rows(String k) => _rowsCache[k] ?? const [];
@@ -579,7 +620,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       safeInt(_semesterMap['totalWeeks'], 20).clamp(4, 30);
 
   int get examStartWeek =>
-      safeInt(_semesterMap['examStartWeek'], 19).clamp(1, totalSemesterWeeks);
+      safeInt(_semesterMap['examStartWeek'], 19).clamp(1, totalSemesterWeeks + 1);
 
   int weekOfDate(DateTime d) => timeSync.weekNumberOf(d, semesterStartMonday);
 
@@ -819,10 +860,14 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
   }
 
+  int _weatherSeq = 0;
+
   Future<void> _loadWeather({bool showNotice = false}) async {
+    final seq = ++_weatherSeq;
     try {
       final w = await api.weather();
-      if (mounted) {
+      // 定时刷新的慢响应不能盖掉之后手动「立即同步」拿到的新数据
+      if (mounted && seq == _weatherSeq) {
         setState(() => weatherInfo = w);
         if (showNotice) {
           message('已同步气象：${safeStr(w['label'], '晴朗')} ${w['tempC'] ?? '--'}°C');
@@ -950,7 +995,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   Future<bool> _refreshOnce(int version) async {
     try {
-      await api.flushPendingLogout();
+      // 待吊销的登出请求失败（5xx/限流）不能挡住数据刷新
+      try {
+        await api.flushPendingLogout();
+      } catch (_) {}
       final fresh = await api.state();
       if (mounted && version == requestVersion) {
         final prevUser = safeStr(data?['user']);
@@ -962,6 +1010,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             cal['epochMs'],
             cal['source'] as String?,
             cal['warning'] as String?,
+            cal['calibrated'] as bool?,
           );
         }
         final needsForcedPwd =
@@ -969,6 +1018,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         setState(() {
           data = fresh;
           _rebuildDataIndexes(fresh);
+          _refreshEvacRoutesIfBuildingsChanged();
           error = '';
           syncStale = false;
           if (!needsForcedPwd) _promptedForcePassword = false;
@@ -1016,7 +1066,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   /// Drops everything that belongs to the previous account, including the one-time initial
   /// password CSV and import reports, so a different user on this device can never see them.
+  /// 每次清理账号私有缓存（切换/登出）加一；跨 await 的一次性流程用它判断「结果是否还属于当前使用者」。
+  int _authEpoch = 0;
+
   void _clearPrivateCaches() {
+    _authEpoch++;
     lastUserImportSummary = '';
     lastUserImportExportToken = '';
     lastUserImportCsvCache = '';
@@ -1271,7 +1325,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             onSelect: () {
               collapseGlobalSearch();
               choose(bId, locate: true);
-              resetRoomFilters(building: bId, query: rName, finder: false);
+              // 徽标按「现在」判定，弹窗也要落在现在的时段，两者才一致
+              resetRoomFilters(building: bId, query: rName, finder: false, resetDate: true);
               go(3);
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (mounted) schedule(r);
@@ -1832,9 +1887,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                       final radiusT = Curves.easeOutCubic.transform(raw);
                       final opacityT =
                           Curves.easeOut.transform((raw * 1.3).clamp(0.0, 1.0));
+                      // 终值 0.76（原 0.90 近乎实底）：场景能隐约透出；正文都在自带底色的卡片里，对比度不依赖此层
                       final pageAlpha = lerpDouble(
                         0.24,
-                        0.90,
+                        0.76,
                         Curves.easeInOutCubic.transform(raw),
                       )!;
                       return Stack(
@@ -2336,7 +2392,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     );
     return Glass(
       radius: HigTokens.circleButtonSize / 2,
-      nativeIosGlass: false,
       AnimatedContainer(
         duration: Duration(milliseconds: searchExpanded ? 340 : 250),
         curve: searchExpanded ? Curves.easeOutBack : Curves.easeInOutCubic,
@@ -3811,13 +3866,38 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               ),
               child: Row(
                 children: [
-                  GlassButton(
-                    compact: true,
-                    icon: Icons.arrow_back_rounded,
-                    text: backText,
-                    onPressed: () => go(0),
+                  Semantics(
+                    button: true,
+                    label: backText,
+                    excludeSemantics: true,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(HigTokens.rBadge),
+                      onTap: () => go(0),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 44),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.arrow_back_ios_new_rounded,
+                                size: 17,
+                                color: pal.accent,
+                              ),
+                              const SizedBox(width: 3),
+                              label(
+                                '返回',
+                                size: HigTokens.headline,
+                                color: pal.accent,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  const SizedBox(width: 14),
+                  const SizedBox(width: 10),
                   Icon(icons[page - 1], color: pal.accent),
                   const SizedBox(width: 10),
                   Expanded(

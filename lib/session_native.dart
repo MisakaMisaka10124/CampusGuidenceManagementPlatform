@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'api_config.dart';
+import 'cookie_merge.dart';
 
 const String _sessionStorageKey = 'campus_atlas_session_cookie_v2';
 
@@ -82,9 +83,17 @@ Future<bool> hasStoredSessionCookie() async {
   }
 }
 
+/// 删除失败不能让旧 Cookie 在下次启动时复活：重试一次，仍失败就写入空值墓碑
+/// （加载逻辑把空值视为无会话）。
 Future<void> _deleteStoredSessionQuietly() async {
+  for (var attempt = 0; attempt < 2; attempt++) {
+    try {
+      await _secureStorage.delete(key: _sessionStorageKey);
+      return;
+    } catch (_) {}
+  }
   try {
-    await _secureStorage.delete(key: _sessionStorageKey);
+    await _secureStorage.write(key: _sessionStorageKey, value: '');
   } catch (_) {}
 }
 
@@ -146,6 +155,8 @@ class MobileSession extends http.BaseClient {
   Future<void>? _loadFuture;
   Future<void> _writeChain = Future<void>.value();
   int _generation = 0;
+  int _requestSeq = 0;
+  Map<String, int> _cookieStamps = {};
   bool _persistFailed = false;
   String? _pendingLogoutCookie;
   String? _pendingLogoutOrigin;
@@ -162,6 +173,7 @@ class MobileSession extends http.BaseClient {
     _generation++;
     _session = null;
     _sessionOrigin = null;
+    _cookieStamps = {};
     _persistFailed = false;
   }
 
@@ -192,9 +204,9 @@ class MobileSession extends http.BaseClient {
             _session = cookie;
             _sessionOrigin = origin;
           }
-        } else if (!saved.endsWith('=')) {
-          // Legacy value without an origin: kept until the next response rebinds it.
-          _session = saved;
+        } else {
+          // 没有绑定来源的旧版明文 Cookie 无法确认该发给谁：直接丢弃，重新登录一次即可。
+          await _deleteStoredSessionQuietly();
         }
       }
     } catch (_) {
@@ -288,6 +300,7 @@ class MobileSession extends http.BaseClient {
     final trusted = isTrustedOrigin?.call(request.url) ?? false;
     final origin = _originOf(request.url);
     final generation = _generation;
+    final requestSeq = ++_requestSeq;
     final sameIssuer = _sessionOrigin == null || _sessionOrigin == origin;
     if (trusted && sameIssuer && _session != null && _session!.isNotEmpty) {
       request.headers['Cookie'] = _session!;
@@ -303,17 +316,20 @@ class MobileSession extends http.BaseClient {
         generation == _generation &&
         rawSetCookie != null &&
         rawSetCookie.isNotEmpty) {
-      // Preserve campus.session and campus.cid cookies across native HTTP requests
-      final cookies = <String, String>{};
-      if (sameIssuer && _session != null && _session!.isNotEmpty) {
+      // Preserve campus.session and campus.cid cookies across native HTTP requests.
+      // 发出请求后会话可能已被其他响应改写或换了签发方，必须按此刻的状态判定。
+      final issuerNow = _sessionOrigin == null || _sessionOrigin == origin;
+      final current = <String, String>{};
+      if (issuerNow && _session != null && _session!.isNotEmpty) {
         for (final part in _session!.split(';')) {
           final kv = part.trim();
           final eq = kv.indexOf('=');
           if (eq > 0) {
-            cookies[kv.substring(0, eq).trim()] = kv.substring(eq + 1).trim();
+            current[kv.substring(0, eq).trim()] = kv.substring(eq + 1).trim();
           }
         }
       }
+      final updates = <String, String?>{};
       for (final headerSegment in rawSetCookie.split(
         RegExp(r',(?=\s*[A-Za-z0-9_.-]+=)'),
       )) {
@@ -323,13 +339,17 @@ class MobileSession extends http.BaseClient {
         final k = pair.substring(0, eqIdx).trim();
         final v = pair.substring(eqIdx + 1).trim();
         if (!_persistedCookieNames.contains(k)) continue;
-        if (_isExpiredSetCookie(headerSegment, v)) {
-          cookies.remove(k);
-        } else {
-          cookies[k] = v;
-        }
+        updates[k] = _isExpiredSetCookie(headerSegment, v) ? null : v;
       }
-      cookies.removeWhere((k, _) => !_persistedCookieNames.contains(k));
+      final merged = mergeSetCookies(
+        current: current,
+        stamps: issuerNow ? _cookieStamps : const {},
+        requestSeq: requestSeq,
+        updates: updates,
+      );
+      _cookieStamps = merged.stamps;
+      final cookies = merged.cookies
+        ..removeWhere((k, _) => !_persistedCookieNames.contains(k));
       if (cookies.isEmpty) {
         await _persist(null, origin);
       } else {
