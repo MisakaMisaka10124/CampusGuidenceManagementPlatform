@@ -63,11 +63,13 @@ if [[ "${FLAVOR}" == "prod" && ( "${MODE}" == "release" || "${MODE}" == "appbund
 fi
 
 flutter pub get
+# 正式包（APK 与 AAB）只出 64 位 arm64-v8a，文件名里不带 ABI，避免误下 32 位的 armeabi-v7a 拆分包
+if [[ "${FLAVOR}" == "prod" && ( "${MODE}" == "release" || "${MODE}" == "appbundle" ) ]]; then
+  ARGS+=(--target-platform android-arm64)
+fi
+
 if [[ "${MODE}" == "appbundle" ]]; then
   flutter build appbundle --release "${ARGS[@]}"
 else
-  if [[ "${FLAVOR}" == "prod" && "${MODE}" == "release" ]]; then
-    ARGS+=(--split-per-abi)
-  fi
   flutter build apk "--${MODE}" "${ARGS[@]}"
 fi

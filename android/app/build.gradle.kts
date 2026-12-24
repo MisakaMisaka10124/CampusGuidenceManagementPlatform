@@ -87,6 +87,11 @@ android {
             dimension = "version"
             resValue("string", "app_name", "校园数字孪生管理系统")
             resValue("string", "campus_env", "prod")
+            // 正式包只带 64 位（arm64-v8a）：Dart/引擎库由 --target-platform 限定，
+            // 插件自带的其他 ABI 残留库由 androidComponents 在打包时排除
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
         }
     }
 
@@ -109,6 +114,13 @@ android {
                 "proguard-rules.pro"
             )
         }
+    }
+}
+
+// prod 变体打包时排除 32 位与 x86 的原生库，避免 32 位设备装上后因缺少 libflutter.so 直接崩溃
+androidComponents {
+    onVariants(selector().withFlavor("version" to "prod")) { variant ->
+        variant.packaging.jniLibs.excludes.addAll("lib/armeabi-v7a/**", "lib/x86/**", "lib/x86_64/**")
     }
 }
 
