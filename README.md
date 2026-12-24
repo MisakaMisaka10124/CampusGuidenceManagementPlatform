@@ -10,7 +10,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `dev` | `cn.campusatlas.campus_atlas.dev` | 校园数字孪生管理系统 Dev | 不写，由 `lib/api_config.dart` 推导为 `http://10.0.2.2:5180` | 仅 127.0.0.1 / localhost / 10.0.2.2 | 关闭 |
 | `staging` | `cn.campusatlas.campus_atlas.staging` | 校园数字孪生管理系统 Beta | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 禁止（仅 HTTPS） | R8 资源压缩 |
-| `prod` | `cn.campusatlas.campus_atlas` | 校园数字孪生管理系统 | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 禁止（仅 HTTPS） | R8 + ABI 分包 + Dart 符号混淆 |
+| `prod` | `cn.campusatlas.campus_atlas` | 校园数字孪生管理系统 | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 禁止（仅 HTTPS） | R8 + 仅 arm64-v8a + Dart 符号混淆 |
 
 主机位与网络位统一在 `lib/api_config.dart`（`ApiHost` / `ApiPaths`）维护，本分支 `lib/` 由 main 的 `frontend/lib/` 镜像同步，不要在分支上单独改。
 
@@ -29,14 +29,16 @@ CAMPUS_DEV_HOST=127.0.0.1 ./build_android.sh dev debug
 # 2. 预发布测试版 Release APK
 CAMPUS_API=https://staging.真实域名 ./build_android.sh staging release
 
-# 3. 正式上线版 Release APK（自动按 ABI 分包并开启 Dart 代码混淆）
+# 3. 正式上线版 Release APK（只出 arm64-v8a 并开启 Dart 代码混淆）
 CAMPUS_API=https://真实域名 ./build_android.sh prod release
 
 # 4. 正式上线版 Google Play AppBundle (.aab)
 CAMPUS_API=https://真实域名 ./build_android.sh prod appbundle
 ```
 
-正式签名：在 `android/key.properties` 写入 `storeFile` / `storePassword` / `keyAlias` / `keyPassword`（该文件与 keystore 均已 gitignore）。缺少时 staging 回退 debug 签名并告警，prod 直接拒绝构建。
+正式签名：在 `android/key.properties` 写入 `storeFile` / `storePassword` / `keyAlias` / `keyPassword`（该文件与 keystore 均已 gitignore）。缺少时两者都拒绝构建；staging 本地验证可设 `CAMPUS_ALLOW_DEBUG_SIGNING=1` 改用 debug 签名，prod 始终要求正式签名。
+
+原生部分：Android 12+ 系统启动页样式在 `android/app/src/main/res/values-v31`、`values-night-v31`（图标用自适应图标前景）；预测性返回已在 Manifest 开启。
 
 也可直接调用 `flutter` CLI：
 
