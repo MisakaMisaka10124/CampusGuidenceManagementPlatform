@@ -722,6 +722,29 @@ class _GlassSkeletonViewState extends State<GlassSkeletonView>
   }
 }
 
+/// 让 [GlassDialog] 以锚定小窗形式嵌入浮层：不居中、不加外边距，关闭按钮走 [onClose]。
+class GlassMiniWindowScope extends InheritedWidget {
+  final VoidCallback onClose;
+  final double maxHeight;
+
+  const GlassMiniWindowScope({
+    super.key,
+    required this.onClose,
+    required this.maxHeight,
+    required super.child,
+  });
+
+  static GlassMiniWindowScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<GlassMiniWindowScope>();
+
+  static bool isActive(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<GlassMiniWindowScope>() != null;
+
+  @override
+  bool updateShouldNotify(GlassMiniWindowScope old) =>
+      old.maxHeight != maxHeight || old.onClose != onClose;
+}
+
 class GlassDialog extends StatelessWidget {
   final String title;
   final Widget? titleTrailing;
@@ -745,15 +768,9 @@ class GlassDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = CampusPalette.of(context);
-    return Center(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: maxWidth,
-          maxHeight: MediaQuery.sizeOf(context).height * 0.86,
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18),
-          child: Material(
+    final mini = GlassMiniWindowScope.maybeOf(context);
+    final close = onClose ?? mini?.onClose;
+    final body = Material(
             color: Colors.transparent,
             child: Glass(
               radius: HigTokens.rModal,
@@ -782,7 +799,7 @@ class GlassDialog extends StatelessWidget {
                         IconButton(
                           visualDensity: VisualDensity.compact,
                           tooltip: '关闭',
-                          onPressed: onClose ?? () => Navigator.of(context).maybePop(),
+                          onPressed: close ?? () => Navigator.of(context).maybePop(),
                           icon: Icon(Icons.close_rounded, color: p.muted, size: 21),
                         ),
                     ],
@@ -801,7 +818,22 @@ class GlassDialog extends StatelessWidget {
                 ],
               ),
             ),
-          ),
+          );
+    if (mini != null) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: mini.maxHeight),
+        child: body,
+      );
+    }
+    return Center(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: maxWidth,
+          maxHeight: MediaQuery.sizeOf(context).height * 0.86,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          child: body,
         ),
       ),
     );

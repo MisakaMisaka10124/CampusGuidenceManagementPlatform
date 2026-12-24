@@ -11,7 +11,7 @@
 frontend/
 ├── pubspec.yaml                  # 依赖声明、字体（Campus Sans）及三维资产打包配置
 ├── lib/
-│   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含 RBAC hasPermission、O(1) 索引缓存与局部刷新）、首页疏散 HUD 浮层、全局搜索、通知中心、建筑目录
+│   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含 RBAC hasPermission、O(1) 索引缓存与局部刷新）、锚定小窗（天气/问答/疏散，`showMiniWindow` 与导航等浮层互斥）、全局搜索、通知中心、建筑目录
 │   ├── design.dart               # Apple HIG Liquid Glass 设计系统（HigTokens、CampusPalette、Glass、GlassCircleButton、GlassButton、GlassSelectField、GlassSegmentedControl、GlassDialog、GlassSkeletonView、GlassEmptyState）
 │   ├── glass_web.dart            # Web 端深色偏好/预约模板持久化、文本导出(.ics/.csv)、压缩图片上传与深链 URL 读写
 │   ├── glass_native.dart         # 原生端应用私有支持目录偏好/预约模板持久化、文本读取与深链辅助
@@ -60,7 +60,7 @@ frontend/
 | :--- | :--- | :--- |
 | **全局搜索** | 置顶于左侧展开导航栏最上方（收起时为顶部搜索图标），支持 `⌘K` / `Ctrl+K` 快捷键 | 左上角 46×46 磨砂圆钮，点按以弹簧动画横向弹开为长条磨砂搜索框 |
 | **通知中心** | 仅首页右上角磨砂铃铛（带未读红点角标），点按打开 `showGlassModal`；二级页面不显示 | 同横屏，仅首页右上角显示 |
-| **主导航** | 左侧磨砂玻璃列表（支持折叠为 68px 紧凑图标栏）；管理员置顶「管理工作台」；页面入口后依次为校园导航、天气、智能问答；明暗切换在侧栏顶部 | 底部 4 入口磨砂胶囊（`课表 / 导航 / 问答 / 更多`）；预约管理、天气、其余模块、账户与深浅色主题收纳进「更多」二级磨砂菜单 |
+| **主导航** | 左侧磨砂玻璃列表（支持折叠为 68px 紧凑图标栏）；管理员置顶「管理工作台」；页面入口后依次为校园导航、天气、智能问答、疏散（需 `evac:run`），后三者从入口旁弹出锚定小窗；明暗切换在侧栏顶部 | 底部 4 入口磨砂胶囊（`课表 / 导航 / 问答 / 更多`）；预约管理、天气、疏散、其余模块、账户与深浅色主题收纳进「更多」二级磨砂菜单 |
 | **系统返回** | `Esc` 关闭搜索 | `PopScope` 按「收起搜索 → 关二级菜单/浮窗 → 返回 3D 场景 → 退出」顺序响应 |
 | **3D 互操作** | 所有浮层与弹窗均包裹 `PointerInterceptor` 防止穿透至 WebGL iframe；动画/悬停期间自动暂停场景重绘省电 | 底部悬浮窗叠加 `SafeArea` 与 `maxHeight` 滚动约束 |
 

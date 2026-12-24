@@ -129,7 +129,7 @@ backend/
 | `POST` | `/api/repair` / `/api/repair/rate` | 任意已登录 / 提交人或管理员 | 设施报修（分类/紧急度/压缩照片/重复提醒）与完工 1–5 星满意度评价 |
 | `GET` | `/api/repair/photo?id=` | 提交人 / `repair:manage` / `analytics:read` | 按需读取报修现场照片（`/api/state` 只下发 `hasPhoto`，不再携带 `PhotoData`；无权或不存在均返回 404） |
 | `POST` | `/api/notification/read` | 任意已登录 | 站内通知单条/一键已读 |
-| `POST` | `/api/announce` / `/update` / `/delete` | teacher / admin（或作者） | 校园公告分级定向投放、定时上下架、置顶编辑与删除 |
+| `POST` | `/api/announce` / `/update` / `/delete` | teacher / admin（或作者） | 校园公告分级定向投放、定时上下架、置顶编辑与删除；教师只能投放到本人授课的班级 |
 | `POST` | `/api/evacuation/plan` / `/delete` | teacher / admin | 应急疏散演练预案增改删 |
 
 ### 管理与企业级运维接口（`/api/admin/*`）

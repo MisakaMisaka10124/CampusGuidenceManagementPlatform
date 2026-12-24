@@ -318,6 +318,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   int _lastAcademicWeek = 0;
   DateTime? _lastCampusDay;
   double navButtonY = 230;
+  String miniKind = '';
+  double miniAnchorY = 230;
+  WidgetBuilder? _miniBuilder;
+  Completer<void>? _miniDone;
+  bool _miniRequested = false;
   Timer? syncTimer;
   Timer? weatherTimer;
   int requestVersion = 0;
@@ -346,6 +351,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     vsync: this,
     duration: const Duration(milliseconds: 280),
     reverseDuration: const Duration(milliseconds: 200),
+  );
+  late final AnimationController miniCtrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 300),
+    reverseDuration: const Duration(milliseconds: 220),
   );
 
   Offset revealCenter = Offset.zero;
@@ -696,6 +706,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       isFullPageCoveringScene ||
       reveal.isAnimating ||
       navCtrl.isAnimating ||
+      miniCtrl.isAnimating ||
       settingsCtrl.isAnimating ||
       uiHovering;
 
@@ -760,7 +771,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     _loadPersistedBookingTemplates();
-    for (final ctrl in [reveal, navCtrl, settingsCtrl]) {
+    for (final ctrl in [reveal, navCtrl, settingsCtrl, miniCtrl]) {
       ctrl.addStatusListener((_) {
         if (mounted) setState(() {});
       });
@@ -919,6 +930,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     navCtrl.dispose();
     profileCtrl.dispose();
     settingsCtrl.dispose();
+    miniCtrl.dispose();
     api.client.close();
     super.dispose();
   }
@@ -1396,6 +1408,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       collapseGlobalSearch(clearText: false);
       closeNavPopover();
       closeProfilePopover();
+      closeMiniWindow();
       if (page != 0) go(0);
       setState(() => settingsOpen = true);
       settingsCtrl.forward(from: 0);
@@ -1423,6 +1436,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       closeNavPopover();
       closeProfilePopover();
       closeSettingsPopover();
+      closeMiniWindow();
     }
     if (p == _targetPage && (p != 0 || !reveal.isAnimating)) return;
     _targetPage = p;
@@ -1458,6 +1472,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       collapseGlobalSearch(clearText: false);
       closeProfilePopover();
       closeSettingsPopover();
+      closeMiniWindow();
       if (page != 0) go(0);
       setState(() => navOpen = true);
       navCtrl.forward(from: 0);
@@ -1475,6 +1490,76 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     } else {
       setState(() => navOpen = false);
     }
+  }
+
+  /// 侧栏 / 底栏入口的锚定小窗（天气、智能问答、疏散），与其他浮层互斥；关闭后 Future 才完成。
+  Future<void> showMiniWindow(String kind, {required WidgetBuilder builder}) {
+    collapseGlobalSearch(clearText: false);
+    closeNavPopover();
+    closeProfilePopover();
+    closeSettingsPopover();
+    if (page != 0) go(0);
+    final prev = _miniDone;
+    final done = Completer<void>();
+    setState(() {
+      miniKind = kind;
+      _miniBuilder = builder;
+      _miniDone = done;
+    });
+    if (prev != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => prev.complete());
+    }
+    miniCtrl.forward(from: prev != null ? 0.6 : 0);
+    return done.future;
+  }
+
+  void closeMiniWindow() {
+    final done = _miniDone;
+    if (done == null) return;
+    void finish() {
+      if (!mounted || _miniDone != done) return;
+      setState(() {
+        miniKind = '';
+        _miniBuilder = null;
+        _miniDone = null;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => done.complete());
+    }
+
+    if (miniCtrl.value > 0) {
+      miniCtrl.reverse().whenComplete(finish);
+    } else {
+      finish();
+    }
+  }
+
+  /// 场景页内以锚定小窗呈现；从二级页（如工作台）调起时仍用居中弹窗。
+  Future<void> showFloatingPanel(String kind, WidgetBuilder builder) {
+    final anchored = _miniRequested || (page == 0 && _targetPage == 0);
+    _miniRequested = false;
+    return anchored
+        ? showMiniWindow(kind, builder: builder)
+        : showGlassModal<void>(builder: builder);
+  }
+
+  void closeFloating(BuildContext c) {
+    if (GlassMiniWindowScope.isActive(c)) {
+      closeMiniWindow();
+    } else {
+      Navigator.of(c).pop();
+    }
+  }
+
+  /// 再次点同一入口时收起，否则打开对应小窗。
+  void toggleMini(String kind, VoidCallback open, {double? anchorY}) {
+    if (miniKind == kind) {
+      closeMiniWindow();
+      return;
+    }
+    if (anchorY != null) miniAnchorY = anchorY;
+    _miniRequested = true;
+    open();
+    _miniRequested = false;
   }
 
   void startNavigation() {
@@ -1512,6 +1597,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       collapseGlobalSearch(clearText: false);
       closeNavPopover();
       closeSettingsPopover();
+      closeMiniWindow();
       setState(() => profileOpen = true);
       profileCtrl.forward(from: 0);
     }
@@ -1665,7 +1751,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       !searchExpanded &&
       !settingsOpen &&
       !profileOpen &&
-      !navOpen;
+      !navOpen &&
+      miniKind.isEmpty;
 
   void _handleSystemBack() {
     if (searchExpanded || globalSearchFocus.hasFocus) {
@@ -1676,6 +1763,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       closeProfilePopover();
     } else if (navOpen) {
       closeNavPopover();
+    } else if (miniKind.isNotEmpty) {
+      closeMiniWindow();
     } else if (page != 0) {
       go(0);
     }
@@ -1711,6 +1800,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               globalSearchFocus.hasFocus ||
               globalSearchQuery.isNotEmpty) {
             collapseGlobalSearch();
+          } else if (miniKind.isNotEmpty) {
+            closeMiniWindow();
           }
         },
       },
@@ -1810,8 +1901,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   );
 
   Future<void> openAtmosphereModal() async {
-    await showGlassModal(
-      builder: (c) => StatefulBuilder(
+    await showFloatingPanel(
+      'weather',
+      (c) => StatefulBuilder(
         builder: (c, setModalState) {
           final temp = weatherInfo?['tempC'];
           final apiLabel = safeStr(weatherInfo?['label'], '晴朗');
@@ -1861,52 +1953,36 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 const SizedBox(height: 14),
                 label('昼夜光照时段', size: 13.5, weight: FontWeight.w700),
                 const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final p in const [
-                      ('auto', '自动同步'),
-                      ('dawn', '晨曦'),
-                      ('noon', '正午'),
-                      ('dusk', '黄昏'),
-                      ('night', '夜间'),
-                    ])
-                      ChoiceChip(
-                        label: Text(p.$2),
-                        selected: dayPhaseOverride == p.$1,
-                        showCheckmark: false,
-                        onSelected: (_) {
-                          setState(() => dayPhaseOverride = p.$1);
-                          setModalState(() {});
-                        },
-                      ),
+                GlassSegmentedControl<String>(
+                  value: dayPhaseOverride,
+                  segments: const [
+                    ('auto', '自动', null),
+                    ('dawn', '晨曦', null),
+                    ('noon', '正午', null),
+                    ('dusk', '黄昏', null),
+                    ('night', '夜间', null),
                   ],
+                  onChanged: (v) {
+                    setState(() => dayPhaseOverride = v);
+                    setModalState(() {});
+                  },
                 ),
                 const SizedBox(height: 14),
                 label('气象粒子效果', size: 13.5, weight: FontWeight.w700),
                 const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final w in const [
-                      ('auto', '自动同步'),
-                      ('clear', '晴朗'),
-                      ('rain', '降雨'),
-                      ('snow', '降雪'),
-                      ('fog', '轻雾'),
-                    ])
-                      ChoiceChip(
-                        label: Text(w.$2),
-                        selected: weatherOverride == w.$1,
-                        showCheckmark: false,
-                        onSelected: (_) {
-                          setState(() => weatherOverride = w.$1);
-                          setModalState(() {});
-                        },
-                      ),
+                GlassSegmentedControl<String>(
+                  value: weatherOverride,
+                  segments: const [
+                    ('auto', '自动', null),
+                    ('clear', '晴朗', null),
+                    ('rain', '降雨', null),
+                    ('snow', '降雪', null),
+                    ('fog', '轻雾', null),
                   ],
+                  onChanged: (v) {
+                    setState(() => weatherOverride = v);
+                    setModalState(() {});
+                  },
                 ),
               ],
             ),
@@ -1914,7 +1990,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               GlassButton(
                 primary: true,
                 text: '完成',
-                onPressed: () => Navigator.of(c).pop(),
+                onPressed: () => closeFloating(c),
               ),
             ],
           );
@@ -1922,8 +1998,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       ),
     );
   }
-
-  bool get showSceneHud => hasPermission('evac:run');
 
   IconData get weatherIcon => switch (effectiveWeather) {
     'rain' => Icons.water_drop_outlined,
@@ -1933,25 +2007,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         ? Icons.nights_stay_outlined
         : Icons.wb_sunny_outlined),
   };
-
-  Widget sceneHudBar() {
-    return Glass(
-      radius: 24,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          GlassButton(
-            compact: true,
-            primary: evacActive,
-            icon: Icons.emergency_share_rounded,
-            text: evacActive ? '疏散中' : '疏散',
-            onPressed: openEvacuationDrillModal,
-          ),
-        ],
-      ),
-    );
-  }
 
   Widget modelOverlay(bool narrow, Size screenSize) {
     final navW = sidebarOpen ? 268.0 : 68.0;
@@ -2024,6 +2079,67 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               ),
             ),
           ),
+
+        // 2. Anchored Mini-Window (天气 / 智能问答 / 疏散)
+        if (_miniBuilder != null) ...() {
+          final miniTop = narrow
+              ? 0.0
+              : (miniAnchorY - 36).clamp(
+                  16.0,
+                  math.max(
+                    16.0,
+                    screenSize.height - 16 - math.min(520.0, screenSize.height - 32),
+                  ),
+                ).toDouble();
+          final miniMaxH = narrow
+              ? maxPopoverHeight
+              : math.max(220.0, screenSize.height - miniTop - 16);
+          final miniW = math.min(
+            switch (miniKind) {
+              'weather' => 440.0,
+              'evac' => 600.0,
+              _ => 560.0,
+            },
+            math.max(300.0, screenSize.width - navW - 42),
+          );
+          return [
+            Positioned(
+              key: const ValueKey('overlay-mini-window'),
+              left: narrow ? 12 : navW + 26,
+              right: narrow ? 12 : null,
+              width: narrow ? null : miniW,
+              top: narrow ? null : miniTop,
+              bottom: narrow ? portraitPopupBottom : null,
+              child: FadeTransition(
+                opacity: CurvedAnimation(
+                  parent: miniCtrl,
+                  curve: Curves.easeOutCubic,
+                ),
+                child: ScaleTransition(
+                  alignment:
+                      narrow ? Alignment.bottomCenter : Alignment.topLeft,
+                  scale: CurvedAnimation(
+                    parent: miniCtrl,
+                    curve: Curves.easeOutBack,
+                    reverseCurve: Curves.easeInCubic,
+                  ),
+                  child: PointerInterceptor(
+                    child: wrapUiPauseRegion(
+                      GlassMiniWindowScope(
+                        onClose: closeMiniWindow,
+                        maxHeight: miniMaxH,
+                        child: KeyedSubtree(
+                          key: ValueKey('mini-$miniKind'),
+                          child: Builder(builder: _miniBuilder!),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ];
+        }(),
 
         // 3a. Portrait "More" Secondary Menu Sheet (integrates 建筑/教室/报修/公告/热力/运镜/账户/明暗设置)
         if (settingsOpen && narrow)
@@ -2170,17 +2286,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               child: wrapUiPauseRegion(
                 globalSearchResultsCard(searchHits, screenSize.height),
               ),
-            ),
-          ),
-
-        // 7b. Bottom-right Liquid Glass 3D Scene HUD (C6 Evacuation Drill)
-        if (page == 0 && showSceneHud && !settingsOpen && !(narrow && searchExpanded) && !(narrow && navOpen))
-          Positioned(
-            key: const ValueKey('overlay-scene-hud'),
-            right: 14,
-            bottom: narrow ? (portraitPopupBottom - 6) : (16 + bottomSafe),
-            child: PointerInterceptor(
-              child: wrapUiPauseRegion(sceneHudBar()),
             ),
           ),
 
@@ -2622,19 +2727,26 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                 ),
                               ),
                             ),
-                            IconButton(
-                              tooltip: '天气',
-                              onPressed: openAtmosphereModal,
-                              icon: Icon(weatherIcon, color: pal.muted),
+                            miniRailButton(
+                              'weather',
+                              '天气',
+                              weatherIcon,
+                              openAtmosphereModal,
                             ),
-                            IconButton(
-                              tooltip: '智能问答',
-                              onPressed: openAiAssistantModal,
-                              icon: Icon(
-                                Icons.auto_awesome_outlined,
-                                color: pal.muted,
+                            miniRailButton(
+                              'ai',
+                              '智能问答',
+                              Icons.auto_awesome_outlined,
+                              openAiAssistantModal,
+                            ),
+                            if (hasPermission('evac:run'))
+                              miniRailButton(
+                                'evac',
+                                evacActive ? '疏散中' : '疏散',
+                                Icons.emergency_share_rounded,
+                                openEvacuationDrillModal,
+                                highlight: evacActive,
                               ),
-                            ),
                           ],
                         ),
                       ),
@@ -2758,24 +2870,78 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 onTap: () => toggleNavPopover(),
               ),
             ),
-            _sidebarEntry(
-              icon: weatherIcon,
-              title: '天气',
-              active: false,
-              onTap: openAtmosphereModal,
+            miniSidebarEntry(
+              'weather',
+              '天气',
+              weatherIcon,
+              openAtmosphereModal,
             ),
-            _sidebarEntry(
-              icon: Icons.auto_awesome_outlined,
-              title: '智能问答',
-              active: false,
-              onTap: openAiAssistantModal,
+            miniSidebarEntry(
+              'ai',
+              '智能问答',
+              Icons.auto_awesome_outlined,
+              openAiAssistantModal,
             ),
+            if (hasPermission('evac:run'))
+              miniSidebarEntry(
+                'evac',
+                evacActive ? '疏散中' : '疏散',
+                Icons.emergency_share_rounded,
+                openEvacuationDrillModal,
+                highlight: evacActive,
+              ),
           ],
         ),
       ),
       Divider(height: 1, color: pal.line),
       sidebarAccountSection(),
     ],
+  );
+
+  Widget miniRailButton(
+    String kind,
+    String tooltip,
+    IconData icon,
+    VoidCallback open, {
+    bool highlight = false,
+  }) => Builder(
+    builder: (btnCtx) => IconButton(
+      tooltip: tooltip,
+      onPressed: () {
+        final box = btnCtx.findRenderObject() as RenderBox?;
+        toggleMini(
+          kind,
+          open,
+          anchorY: box?.localToGlobal(Offset.zero).dy ?? 220,
+        );
+      },
+      icon: Icon(
+        icon,
+        color: (miniKind == kind || highlight) ? pal.accent : pal.muted,
+      ),
+    ),
+  );
+
+  Widget miniSidebarEntry(
+    String kind,
+    String title,
+    IconData icon,
+    VoidCallback open, {
+    bool highlight = false,
+  }) => Builder(
+    builder: (btnCtx) => _sidebarEntry(
+      icon: icon,
+      title: title,
+      active: miniKind == kind || highlight,
+      onTap: () {
+        final box = btnCtx.findRenderObject() as RenderBox?;
+        toggleMini(
+          kind,
+          open,
+          anchorY: box?.localToGlobal(Offset.zero).dy ?? 220,
+        );
+      },
+    ),
   );
 
   Widget _sidebarEntry({
@@ -3092,8 +3258,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               child: _bottomNavItem(
                 icon: Icons.auto_awesome_outlined,
                 title: '问答',
-                active: false,
-                onTap: openAiAssistantModal,
+                active: miniKind == 'ai',
+                onTap: () => toggleMini('ai', openAiAssistantModal),
               ),
             ),
             Expanded(
@@ -3308,14 +3474,20 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     child: featureTile(
                       icon: weatherIcon,
                       title: '天气',
-                      onTap: () {
-                        closeSettingsPopover();
-                        openAtmosphereModal();
-                      },
+                      onTap: () => toggleMini('weather', openAtmosphereModal),
                     ),
                   ),
                 ],
               ),
+              if (hasPermission('evac:run')) ...[
+                const SizedBox(height: 9),
+                featureTile(
+                  icon: Icons.emergency_share_rounded,
+                  title: evacActive ? '疏散中' : '疏散',
+                  active: evacActive,
+                  onTap: () => toggleMini('evac', openEvacuationDrillModal),
+                ),
+              ],
               const SizedBox(height: 11),
 
               // 2. Account & Admin Management Card
@@ -4094,9 +4266,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                               final unread = safeInt(n['isRead']) == 0;
                               final kind = safeStr(n['kind']);
                               final kCol = kindColor(kind);
-                              final targetP = pageForTarget(
-                                safeStr(n['targetPage']),
-                              );
+                              final targetP = kind == 'announce'
+                                  ? 6
+                                  : pageForTarget(safeStr(n['targetPage']));
                               return Padding(
                                 padding: const EdgeInsets.only(bottom: 8),
                                 child: Material(

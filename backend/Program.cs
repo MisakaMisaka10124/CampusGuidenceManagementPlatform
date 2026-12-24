@@ -1062,6 +1062,16 @@ static (string Scope, string Value, string PubAt, string ExpAt) ValidateAnnounce
     return (scope, val, pubStr, expStr);
 }
 
+// 教师公告只能投放给本人有授课安排的班级；管理员与其他获授权角色不受此限制
+static void CheckTeacherAnnouncementScope(State s, Account? u, string scope, string classId) {
+    if (u == null || u.Role != "teacher") return;
+    Store.Check(scope == "class", "教师公告只能发布给本人授课的班级");
+    Store.Check(s.Courses.Any(x =>
+        string.Equals(x.TeacherId, u.Name, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(x.ClassId, classId, StringComparison.OrdinalIgnoreCase)),
+        "只能向本人授课的班级发布公告");
+}
+
 app.MapPost(ApiRoutes.Announce, (AnnounceInput f, HttpContext c) => db.Change(s => {
     var now = CampusClock.Now;
     var authorId = c.User.Identity!.Name!;
@@ -1070,6 +1080,7 @@ app.MapPost(ApiRoutes.Announce, (AnnounceInput f, HttpContext c) => db.Change(s 
     Store.Text(f.Title, max: 300, label: "公告标题");
     Store.Text(f.Body, max: s.AnnouncementMaxChars, label: "公告正文");
     var (scope, targetVal, pubStr, expStr) = ValidateAnnouncementTargeting(s, f.TargetScope, f.TargetValue, f.PublishAt, f.ExpiresAt);
+    CheckTeacherAnnouncementScope(s, authorUser, scope, targetVal);
     var authorDisplay = authorUser != null && !string.IsNullOrWhiteSpace(authorUser.RealName) ? authorUser.RealName : authorId;
     var annId = Guid.NewGuid();
     int pinned = f.Pinned != 0 ? 1 : 0;
@@ -1118,6 +1129,7 @@ app.MapPost(ApiRoutes.AnnounceUpdate, (AnnounceUpdateInput f, HttpContext c) => 
         f.TargetValue ?? cur.TargetValue,
         f.PublishAt ?? cur.PublishAt,
         f.ExpiresAt ?? cur.ExpiresAt);
+    CheckTeacherAnnouncementScope(s, callerUser, scope, targetVal);
     s.Announcements[i] = cur with {
         Title = nextTitle,
         Body = nextBody,
@@ -2569,16 +2581,11 @@ if (Directory.Exists(web) && File.Exists(indexHtmlPath)) {
         FileProvider = provider,
         ContentTypeProvider = types,
         OnPrepareResponse = c => {
-            var rel = c.Context.Request.Path.Value ?? "";
-            bool isEntry = rel == "/"
-                || rel.EndsWith(".html", StringComparison.OrdinalIgnoreCase)
-                || rel.EndsWith("flutter_bootstrap.js", StringComparison.OrdinalIgnoreCase)
-                || rel.EndsWith("flutter_service_worker.js", StringComparison.OrdinalIgnoreCase)
-                || rel.EndsWith("version.json", StringComparison.OrdinalIgnoreCase)
-                || rel.EndsWith("manifest.json", StringComparison.OrdinalIgnoreCase);
-            c.Context.Response.Headers.CacheControl = isEntry
-                ? "no-cache"
-                : "public, max-age=604800";
+            // Flutter Web 产物（main.dart.js、图标字体等）文件名不带哈希，只有带 ?v= 版本号的资源可长缓存，其余走 ETag 协商。
+            bool versioned = c.Context.Request.Query.ContainsKey("v");
+            c.Context.Response.Headers.CacheControl = versioned
+                ? "public, max-age=604800"
+                : "no-cache";
         }
     });
 
@@ -4341,7 +4348,7 @@ class Store : IDisposable {
         }
 
         foreach (var acc in new[] { "admin", "teacher01", "student01" }) {
-            state.TryNotifyUser(acc, "announce", "欢迎使用校园图景数字孪生平台", "NTP 标准授时、学期周次校历、周课表网格与空教室智能找房已全面启用。", "timetable");
+            state.TryNotifyUser(acc, "announce", "欢迎使用校园图景数字孪生平台", "NTP 标准授时、学期周次校历、周课表网格与空教室智能找房已全面启用。", "announcements");
         }
         state.SetMeta("seed.initialized", "1");
         state.SetMeta("seed.calendarInitialized", "1");
