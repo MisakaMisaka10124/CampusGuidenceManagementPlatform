@@ -1,6 +1,7 @@
 import 'dart:ui';
 
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
@@ -232,9 +233,11 @@ class _GlassRimPainter extends CustomPainter {
 }
 
 /// 按压形变：按下时轻微收缩，松开回弹（所有平台一致；iOS 原生的 `isInteractive` 只在视图能接触摸时才有效）。
+/// 触摸按下时给一次轻触感；禁用的按钮不形变也不振动。
 class _PressScale extends StatefulWidget {
   final Widget child;
-  const _PressScale({required this.child});
+  final bool enabled;
+  const _PressScale({required this.child, this.enabled = true});
 
   @override
   State<_PressScale> createState() => _PressScaleState();
@@ -250,7 +253,11 @@ class _PressScaleState extends State<_PressScale> {
   @override
   Widget build(BuildContext context) => Listener(
     behavior: HitTestBehavior.translucent,
-    onPointerDown: (_) => _set(true),
+    onPointerDown: (e) {
+      if (!widget.enabled) return;
+      _set(true);
+      if (e.kind == PointerDeviceKind.touch) HapticFeedback.selectionClick();
+    },
     onPointerUp: (_) => _set(false),
     onPointerCancel: (_) => _set(false),
     child: AnimatedScale(
@@ -782,6 +789,7 @@ class GlassButton extends StatelessWidget {
     );
     final radius = BorderRadius.circular(HigTokens.rControl);
     return _PressScale(
+      enabled: onPressed != null,
       child: Material(
         color: Colors.transparent,
         child: InkWell(
