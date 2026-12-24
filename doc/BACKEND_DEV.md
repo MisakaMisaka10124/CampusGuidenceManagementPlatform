@@ -89,8 +89,11 @@ backend/
   - `CAMPUS_WEATHER_LAT` / `CAMPUS_WEATHER_LON`：天气代理坐标覆盖。
 - **鉴权与物理隔离**：
   - `ReadOnlyKnowledgeService` 不持有 `Store` 或 `ICampusDatabase` 引用，仅接收脱敏后的 `CampusReadOnlySnapshot`（剥离密码盐/哈希、手机号、`SessionVersion`、`ApiKeys`、`PhotoData`），并对危险 SQL/写库指令实施前置拦截与全量审计。
-  - 首次初始化与旧库迁移自动轮换历史弱口令，标记 `MustChangePassword = 1`；自助注册仅允许 `student` 角色；`SessionVersion` 实现会话级即时吊销；图形验证码绑定 IP/Cookie/用途并全量限流。
-  - 开放同步接口 `/api/open/sync/snapshot` 使用 `X-API-Key` 请求头经 SHA-256 哈希与 `CryptographicOperations.FixedTimeEquals` 常量时间比对校验。
+  - 首次初始化与旧库迁移自动轮换历史弱口令，标记 `MustChangePassword = 1`；自助注册仅允许 `student` 角色；`SessionVersion` 实现会话级即时吊销；图形验证码绑定 IP/Cookie/用途并全量限流；登录先按 IP 限流、再校验验证码，同一账号 60 秒内失败 6 次返回 429；`MustChangePassword` 账号在改密前只能访问会话、状态、授时、验证码、天气等白名单接口（覆盖所有 HTTP 方法）。
+  - 用户鉴权（Cookie 校验、权限判断、改密闸门）只读取 Users 表，并在单次请求内缓存，不再整库加载。
+  - 访客只读快照中教师账号替换为别名，教师姓名为空时显示「任课教师」；问答对访客不做账号匹配。
+  - 天气外呼、LLM 端点等出站地址统一经 `IsPrivateAddress` 拦截内网、回环、链路本地、NAT64、组播与文档保留网段。
+  - 开放同步接口 `/api/open/sync/snapshot` 使用 `X-API-Key` 请求头经 SHA-256 哈希与 `CryptographicOperations.FixedTimeEquals` 常量时间比对校验，并按 IP 限流（60 秒 30 次），`LastUsed` 每 5 分钟最多写回一次。
   - 统一异常处理中间件将异常规范映射为 JSON `400/409/415/500`，全站注入安全响应头。
 
 ---
@@ -141,7 +144,7 @@ backend/
 | `POST` | `/api/admin/booking` / `/api/admin/repair` | `admin` / `booking:approve` 或 `repair:handle` | 预约审核（拒绝自动递补候补）与报修处置 |
 | `GET` | `/api/admin/analytics` / `/analytics/export` | `admin` / `analytics:read` | E1 多维统计报表 JSON 与 UTF-8 CSV 导出 |
 | `GET` | `/api/admin/audit` | `admin` / `audit:read` | E2 全链路操作与智能问答审计日志检索 |
-| `GET` / `POST` | `/api/admin/backups` / `/backup` / `/backup/download/{name}` / `/backup/restore` | `admin` | E4 SQLite 在线 WAL 安全热快照列表、创建、下载与事务级回滚（回滚前自动生成 `pre-restore` 保护快照） |
+| `GET` / `POST` | `/api/admin/backups` / `/backup` / `/backup/download/{name}` / `/backup/restore` | `admin` | E4 SQLite 在线 WAL 安全热快照列表、创建、下载与事务级回滚（回滚前自动生成 `pre-restore` 保护快照；快照先复制为临时文件再迁移加载，原快照文件不被改动） |
 | `GET` / `POST` | `/api/admin/archives` / `/semester/archive` | `admin` | E5 历史学期归档列表与一键封存/新学期初始化 |
 | `GET` / `POST` | `/api/admin/api-keys` / `/api-key` / `/api-key/delete` | `admin` | E6 开放同步只读 API 密钥管理（明文仅签发时返回一次） |
 | `GET` / `POST` | `/api/admin/config` | `admin` | E7 动态运营规则与只读 LLM 加密配置中心 |

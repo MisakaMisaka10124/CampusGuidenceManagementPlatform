@@ -17,7 +17,7 @@ frontend/
 │   ├── glass_native.dart         # 原生端应用私有支持目录偏好/预约模板持久化、文本读取与深链辅助
 │   ├── qr_code.dart              # 零依赖纯 Dart ISO/IEC 18004 二维码编码器与 Apple Liquid Glass 分享弹窗（A8）
 │   ├── resources.dart            # part of main.dart：课表页（含 .ics 导出与冲突检测调课入口）、教室资源目录、预约/候补、报修工单、定向定时公告、建筑增改删、用户与细粒度 RBAC 权限矩阵、班级管理
-│   ├── workbench.dart            # part of main.dart：NTP 标准时钟横幅、学期与校历管理、7天×5节周课表网格、空教室智能找房、应急疏散推演（C6）、智能问答/推荐/异常预警弹窗（D1/D4/D5/D6）、管理工作台与企业级运维中心（E1–E7）
+│   ├── workbench.dart            # part of main.dart：NTP 标准时钟横幅、学期与校历管理、7天×5节周课表网格、空教室智能找房、应急疏散推演（C6）、「校园智能问答助手」问答/推荐/异常预警弹窗（D1/D4/D5/D6）、管理工作台与企业级运维中心（E1–E7）
 │   ├── time_sync.dart            # 前端标准授时服务（CampusTimeSync：启动校准、每日 00:00 自动校准、教学周次与单双周推算）
 │   ├── time_sync_native.dart     # 原生端 RFC 5905 UDP 123 NTPv4 客户端（失败自动回退 /api/time RTT 校准）
 │   ├── time_sync_web.dart        # Web 端 Cristian RTT 半程延迟补偿授时器（受限于浏览器网络栈，对接后端 /api/time）
