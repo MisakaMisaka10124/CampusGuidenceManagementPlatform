@@ -1,4 +1,4 @@
-# 发布流水线：后端与 Web 前端取 main 的发布提交；Android 取 androidbranch，iOS 取 iosbranch。
+# 发布流水线：后端与 Web 前端取 main 的发布提交；Android 取 androidbranch。iOS 不在流水线中发布。
 # 触发方式：
 #   1. 在 main 上打 tag 并推送：git tag v1.2.3 && git push origin v1.2.3（固定按 prod 构建）
 #   2. Actions 页面手动运行 Release（只能选 main），填写版本号并选择 prod / staging
@@ -21,9 +21,6 @@ on:
       android_ref:
         description: 'Android 构建所用分支 / 提交'
         default: androidbranch
-      ios_ref:
-        description: 'iOS 构建所用分支 / 提交'
-        default: iosbranch
       draft:
         description: '先创建为草稿 Release'
         type: boolean
@@ -50,7 +47,6 @@ jobs:
       environment: ${{ steps.meta.outputs.environment }}
       build_number: ${{ steps.meta.outputs.build_number }}
       android_ref: ${{ steps.meta.outputs.android_ref }}
-      ios_ref: ${{ steps.meta.outputs.ios_ref }}
       draft: ${{ steps.meta.outputs.draft }}
     steps:
       - uses: actions/checkout@v4
@@ -61,7 +57,6 @@ jobs:
           IN_VERSION: ${{ inputs.version }}
           IN_ENV: ${{ inputs.environment }}
           IN_ANDROID_REF: ${{ inputs.android_ref }}
-          IN_IOS_REF: ${{ inputs.ios_ref }}
           IN_DRAFT: ${{ inputs.draft }}
         run: |
           set -euo pipefail
@@ -69,7 +64,6 @@ jobs:
             version="${GITHUB_REF_NAME#v}"
             env_name=prod
             android_ref=androidbranch
-            ios_ref=iosbranch
             draft=false
           else
             if [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
@@ -78,7 +72,6 @@ jobs:
             version="${IN_VERSION#v}"
             env_name="${IN_ENV}"
             android_ref="${IN_ANDROID_REF}"
-            ios_ref="${IN_IOS_REF}"
             draft="${IN_DRAFT}"
           fi
           if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
@@ -94,7 +87,6 @@ jobs:
             echo "environment=${env_name}"
             echo "build_number=${GITHUB_RUN_NUMBER}"
             echo "android_ref=${android_ref}"
-            echo "ios_ref=${ios_ref}"
             echo "draft=${draft}"
           } >> "${GITHUB_OUTPUT}"
 
@@ -252,126 +244,9 @@ jobs:
           name: release-android
           path: dist/*
 
-  ios:
-    name: iOS（${{ needs.meta.outputs.ios_ref }}）
-    needs: meta
-    runs-on: ${{ vars.IOS_RUNNER || 'macos-26' }}
-    outputs:
-      sha: ${{ steps.sha.outputs.sha }}
-      signed: ${{ steps.signing.outputs.signed }}
-    env:
-      CAMPUS_API: ${{ needs.meta.outputs.environment == 'prod' && vars.CAMPUS_API_PROD || vars.CAMPUS_API_STAGING }}
-      CAMPUS_BUILD_NAME: ${{ needs.meta.outputs.version }}
-      CAMPUS_BUILD_NUMBER: ${{ needs.meta.outputs.build_number }}
-      ENV_NAME: ${{ needs.meta.outputs.environment }}
-      VERSION: ${{ needs.meta.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.meta.outputs.ios_ref }}
-      - id: sha
-        run: echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
-      - name: Xcode 版本
-        run: xcodebuild -version
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-      - name: 导入签名证书与描述文件
-        id: signing
-        env:
-          P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
-          P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
-          PROFILE_BASE64: ${{ secrets.IOS_PROFILE_BASE64 }}
-          TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
-          EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'app-store-connect' }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${P12_BASE64}" || -z "${PROFILE_BASE64}" || -z "${TEAM_ID}" ]]; then
-            echo "::warning::未配置 iOS 签名 secrets，只产出未签名的 Runner.app（不能安装到真机或上架）"
-            echo "signed=false" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          KEYCHAIN="${RUNNER_TEMP}/campus-signing.keychain-db"
-          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
-          echo "${P12_BASE64}" | base64 -d > "${RUNNER_TEMP}/cert.p12"
-          echo "${PROFILE_BASE64}" | base64 -d > "${RUNNER_TEMP}/profile.mobileprovision"
-          security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}"
-          security set-keychain-settings -lut 21600 "${KEYCHAIN}"
-          security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}"
-          security import "${RUNNER_TEMP}/cert.p12" -P "${P12_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN}"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}" >/dev/null
-          security list-keychains -d user -s "${KEYCHAIN}" $(security list-keychains -d user | tr -d '"')
-          rm -f "${RUNNER_TEMP}/cert.p12"
-
-          security cms -D -i "${RUNNER_TEMP}/profile.mobileprovision" > "${RUNNER_TEMP}/profile.plist"
-          PROFILE_UUID="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "${RUNNER_TEMP}/profile.plist")"
-          PROFILE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :Name' "${RUNNER_TEMP}/profile.plist")"
-          APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "${RUNNER_TEMP}/profile.plist")"
-          BUNDLE_ID="${APP_ID#*.}"
-          for dir in "${HOME}/Library/MobileDevice/Provisioning Profiles" "${HOME}/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
-            mkdir -p "${dir}"
-            cp "${RUNNER_TEMP}/profile.mobileprovision" "${dir}/${PROFILE_UUID}.mobileprovision"
-          done
-
-          cat > ios/Flutter/LocalSigning.xcconfig <<EOF
-          DEVELOPMENT_TEAM = ${TEAM_ID}
-          CODE_SIGN_STYLE = Manual
-          CODE_SIGN_IDENTITY = Apple Distribution
-          CODE_SIGN_IDENTITY[sdk=iphoneos*] = Apple Distribution
-          PROVISIONING_PROFILE_SPECIFIER = ${PROFILE_NAME}
-          EOF
-          cat > "${RUNNER_TEMP}/ExportOptions.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key><string>${EXPORT_METHOD}</string>
-            <key>teamID</key><string>${TEAM_ID}</string>
-            <key>signingStyle</key><string>manual</string>
-            <key>provisioningProfiles</key>
-            <dict><key>${BUNDLE_ID}</key><string>${PROFILE_NAME}</string></dict>
-          </dict>
-          </plist>
-          EOF
-          echo "CAMPUS_IOS_EXPORT_OPTIONS=${RUNNER_TEMP}/ExportOptions.plist" >> "${GITHUB_ENV}"
-          echo "KEYCHAIN_PATH=${KEYCHAIN}" >> "${GITHUB_ENV}"
-          echo "signed=true" >> "${GITHUB_OUTPUT}"
-      - name: 分析与构建
-        env:
-          SIGNED: ${{ steps.signing.outputs.signed }}
-        run: |
-          set -euo pipefail
-          flutter pub get
-          flutter analyze
-          mkdir -p dist
-          if [[ "${SIGNED}" == "true" ]]; then
-            ./build_ios.sh "${ENV_NAME}" ipa
-            for f in build/ios/ipa/*.ipa; do
-              cp "$f" "dist/campus-ios-${VERSION}-${ENV_NAME}.ipa"
-            done
-          else
-            ./build_ios.sh "${ENV_NAME}" release
-            ditto -c -k --keepParent build/ios/iphoneos/Runner.app "dist/campus-ios-${VERSION}-${ENV_NAME}-unsigned.zip"
-          fi
-          if [[ -d build/symbols/ios ]]; then
-            (cd build/symbols && zip -qr "../../dist/campus-ios-${VERSION}-symbols.zip" ios)
-          fi
-          ls -l dist
-      - name: 清理签名
-        if: always()
-        run: |
-          rm -f ios/Flutter/LocalSigning.xcconfig "${RUNNER_TEMP}/profile.mobileprovision" "${RUNNER_TEMP}/profile.plist"
-          if [[ -n "${KEYCHAIN_PATH:-}" ]]; then security delete-keychain "${KEYCHAIN_PATH}" || true; fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-ios
-          path: dist/*
-
   release:
     name: 发布 GitHub Release
-    needs: [meta, web, backend, android, ios]
+    needs: [meta, web, backend, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -390,14 +265,10 @@ jobs:
           ENV_NAME: ${{ needs.meta.outputs.environment }}
           DRAFT: ${{ needs.meta.outputs.draft }}
           ANDROID_SHA: ${{ needs.android.outputs.sha }}
-          IOS_SHA: ${{ needs.ios.outputs.sha }}
-          IOS_SIGNED: ${{ needs.ios.outputs.signed }}
         run: |
           set -euo pipefail
           cd dist
           sha256sum * > SHA256SUMS.txt
-          ios_note="已签名 ipa"
-          [[ "${IOS_SIGNED}" == "true" ]] || ios_note="未签名 Runner.app（未配置签名，不能安装到真机）"
           cat > ../notes.md <<EOF
           环境：${ENV_NAME}
 
@@ -405,7 +276,6 @@ jobs:
           | --- | --- |
           | 后端（SQLite / MySQL，内置 Web 前端）、Web 前端 | main \`${GITHUB_SHA}\` |
           | Android | androidbranch \`${ANDROID_SHA}\` |
-          | iOS（${ios_note}） | iosbranch \`${IOS_SHA}\` |
 
           校验值见 SHA256SUMS.txt。
           EOF
