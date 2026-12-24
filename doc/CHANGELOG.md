@@ -28,6 +28,9 @@
 - Android：dart-defines 中的 `CAMPUS_ENV` 与 flavor 不一致时在 Gradle 阶段拦截；`gradlew`、`gradlew.bat`、`gradle-wrapper.jar` 入库；根 `.gitignore` 补充 `*.jks`、`*.keystore`、`**/key.properties`。
 - `.env.example` 补充 `CAMPUS_WEB_ROOT`。
 
+### 发布包 ABI（紧急修复）
+- v1.0.0 的 Android 正式 APK 用 `--split-per-abi` 拆成 arm64-v8a / armeabi-v7a（32 位）/ x86_64 三个文件，容易下错 32 位包。现在 prod 的 APK 与 AAB 只出 64 位 arm64-v8a，文件名不带 ABI；`build_android.sh` 传 `--target-platform android-arm64`，prod 变体打包时排除插件残留的 32 位/x86 库（`libdartjni.so`），避免 32 位设备装上后缺 `libflutter.so` 崩溃。dev/staging 不受影响。已发布的 v1.0.0 需要重新发布才能替换。
+
 ---
 
 ## [Stage 8 / 任务单阶段 1：未修项清零] 2026-12-24
