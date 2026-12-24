@@ -12,7 +12,9 @@
 | `staging` | `cn.campusatlas.campusAtlas.staging` | 校园数字孪生管理系统 Beta | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 公网强制 HTTPS | 关闭 |
 | `prod` | `cn.campusatlas.campusAtlas` | 校园数字孪生管理系统 | 占位域名，构建时必须用 `CAMPUS_API` 覆盖 | 公网强制 HTTPS | Dart 符号剥离与代码混淆 |
 
-Xcode 直接运行时 Debug 默认 dev、Release 默认 prod；`build_ios.sh` 会临时写入 `ios/Flutter/ActiveEnv.xcconfig` 切换环境并在结束后删除。签名团队写在 `ios/Flutter/LocalSigning.xcconfig`（参考 `.example`，已 gitignore）。
+Xcode 直接运行时 Debug 默认 dev、Release 默认 prod；`build_ios.sh` 会临时写入 `ios/Flutter/ActiveEnv.xcconfig` 切换环境并在结束后删除。签名团队写在 `ios/Flutter/LocalSigning.xcconfig`（参考 `.example`，已 gitignore）。构建阶段「Check CAMPUS_ENV & Strip Dev-only Plist Keys」会比对 Dart Defines 里的 `CAMPUS_ENV` 与当前 `ENV`，不一致直接报错拒绝构建。
+
+原生玻璃：`AppDelegate.swift` 注册了单块玻璃 `cn.campusatlas/liquid_glass` 与玻璃组 `cn.campusatlas/liquid_glass_group`（iOS 26 `UIGlassContainerEffect` + 原生 glass `UIButton`，低版本退回模糊材质，开启「降低透明度」时为实色）。
 
 主机位与网络位统一在 `lib/api_config.dart`（`ApiHost` / `ApiPaths`）维护，本分支 `lib/` 由 main 的 `frontend/lib/` 镜像同步，不要在分支上单独改。
 
