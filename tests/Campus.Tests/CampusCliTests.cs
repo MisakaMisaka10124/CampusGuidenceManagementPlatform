@@ -28,6 +28,8 @@ public sealed class CampusCliTests {
     [InlineData("bookings mine > out.txt")]
     [InlineData("select * from Users")]
     [InlineData("rooms free --date 2026-03-11 --start 10:00 --end 11:00 --sql 1")]
+    [InlineData("$ \"\"")]
+    [InlineData("\"\" \"\"")]
     public void ShellSyntaxAndUnknownInputAreRejected(string line) {
         Assert.StartsWith("error:", ReadOnlyKnowledgeService.ExecuteCli(Base().ToReadOnlySnapshot(null, Now), line));
     }
@@ -42,6 +44,18 @@ public sealed class CampusCliTests {
         Assert.Contains("没有符合条件", outText);
         var later = ReadOnlyKnowledgeService.ExecuteCli(snap, "rooms free --date 2026-03-11 --start 14:00 --end 15:00 --projector");
         Assert.Contains("b1101", later);
+    }
+
+    [Fact]
+    public void RoomsFreeBuildingOptionFilters() {
+        var s = Base();
+        s.Buildings.Add(new Building("b2", "第二教学楼", "教学", 3, 50, 0));
+        s.Rooms.Add(new Room("b2201", "b2", 2, "201", 60, "教室", "投影"));
+        var snap = s.ToReadOnlySnapshot(null, Now);
+        var outText = ReadOnlyKnowledgeService.ExecuteCli(snap, "rooms free --date 2026-03-11 --start 14:00 --end 15:00 --building b2");
+        Assert.Contains("b2201", outText);
+        Assert.DoesNotContain("b1101", outText);
+        Assert.DoesNotContain("b1102", outText);
     }
 
     [Fact]

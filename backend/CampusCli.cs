@@ -12,7 +12,7 @@ static partial class ReadOnlyKnowledgeService {
 可用只读命令（每行一条，以「$ 」开头；日期 YYYY-MM-DD 或 today/tomorrow，时间 HH:MM）：
 $ help
 $ calendar [--date D]                         某天的教学周、考试周、假期与校历事件
-$ rooms free --date D --start HH:MM --end HH:MM [--seats N] [--projector] [--board] [--equip 关键词] [--building 建筑ID]
+$ rooms free --date D --start HH:MM --end HH:MM [--seats N] [--projector] [--board] [--equip 关键词] [--building 建筑ID]（只列该楼）
 $ room schedule <教室ID或名称> [--date D]       某教室当天的课程、预约与维修
 $ teacher schedule <教师姓名或账号> [--date D]   不带日期时列出整学期周课表
 $ class schedule <班级ID或名称> [--date D]
@@ -64,6 +64,7 @@ $ stats utilization [--building 建筑ID]         教学周利用率（与分析
         }
         if (quoted) { error = "引号未闭合"; return false; }
         if (sb.Length > 0) tokens.Add(sb.ToString());
+        if (tokens.Count == 0) { error = "空命令"; return false; }
 
         var verb = tokens[0].ToLowerInvariant();
         if (!CliGrammar.TryGetValue(verb, out var g)) { error = $"未知命令「{tokens[0]}」，可用 help 查看"; return false; }
@@ -106,6 +107,8 @@ $ stats utilization [--building 建筑ID]         教学周利用率（与分析
             output = RunCli(snap, cmd.Verb, cmd.Sub, cmd.Args, cmd.Options);
         } catch (CliError e) {
             output = $"error: {e.Message}";
+        } catch (Exception e) when (e is not OperationCanceledException) {
+            output = "error: 命令执行失败";
         }
         return output.Length > CliMaxOutputChars ? output[..CliMaxOutputChars] + "\n…（输出已截断）" : output;
     }
@@ -181,7 +184,10 @@ $ stats utilization [--building 建筑ID]         教学周利用率（与分析
                 if (end <= start) throw new CliError("--end 必须晚于 --start");
                 o.TryGetValue("equip", out var equip);
                 o.TryGetValue("building", out var bid);
-                var items = RecommendRooms(snap, new RoomRecommendRequest(
+                var scope = string.IsNullOrEmpty(bid)
+                    ? snap
+                    : snap with { Rooms = snap.Rooms.Where(r => string.Equals(r.Building, bid, StringComparison.OrdinalIgnoreCase)).ToList() };
+                var items = RecommendRooms(scope, new RoomRecommendRequest(
                     d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), start, end,
                     CliInt(o, "seats", 0, 0, 500), o.ContainsKey("projector"), o.ContainsKey("board"),
                     bid, equip, 10), out var notice);

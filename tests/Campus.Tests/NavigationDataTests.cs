@@ -22,6 +22,8 @@ public sealed class NavigationDataTests {
     [InlineData("""{"entrances":{},"assemblyPoints":[]}""")]
     [InlineData("""{"entrances":{"main":[9999,0]},"assemblyPoints":[{"id":"a","name":"A","x":0,"z":0}]}""")]
     [InlineData("""{"entrances":{},"assemblyPoints":[{"id":"a","name":"A","x":0,"z":0},{"id":"a","name":"B","x":1,"z":1}]}""")]
+    [InlineData("""{"entrances":{},"assemblyPoints":[null]}""")]
+    [InlineData("""{"entrances":{"main":null},"assemblyPoints":[{"id":"a","name":"A","x":0,"z":0}]}""")]
     public void InvalidMetaIsRejected(string raw) {
         Assert.Null(CampusNavigationData.Parse(raw));
     }

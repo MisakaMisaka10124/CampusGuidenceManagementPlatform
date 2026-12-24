@@ -5229,7 +5229,7 @@ static class CampusNavigationData {
             var d = JsonSerializer.Deserialize<NavigationData>(raw, Json);
             if (d?.Entrances == null || d.AssemblyPoints == null || d.AssemblyPoints.Length == 0) return null;
             if (d.Entrances.Any(e => e.Key.Length is 0 or > 64 || e.Value is not { Length: 2 } || !InGrid(e.Value[0], e.Value[1]))) return null;
-            if (d.AssemblyPoints.Any(p => p.Id is not { Length: > 0 and <= 64 } || p.Name is not { Length: > 0 and <= 40 } || !InGrid(p.X, p.Z))) return null;
+            if (d.AssemblyPoints.Any(p => p is null || p.Id is not { Length: > 0 and <= 64 } || p.Name is not { Length: > 0 and <= 40 } || !InGrid(p.X, p.Z))) return null;
             if (d.AssemblyPoints.Select(p => p.Id).Distinct().Count() != d.AssemblyPoints.Length) return null;
             return d;
         } catch (JsonException) {
