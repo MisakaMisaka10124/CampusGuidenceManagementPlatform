@@ -1,9 +1,12 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'api_config.dart';
+import 'glass_shapes.dart';
 import 'session_native.dart' show resolveCampusAppSupportDir;
 
 /// On iOS, activates Apple's official OS-level UIGlassEffect (Liquid Glass) platform view.
@@ -165,6 +168,77 @@ class AppleNativeGlassLayer extends StatelessWidget {
         },
         creationParamsCodec: const StandardMessageCodec(),
       ),
+    );
+  }
+}
+
+/// 一个原生容器承载一组玻璃形状与原生玻璃按钮（iOS 26 `UIGlassContainerEffect`，相邻形状由系统融合）。
+/// 形状随 [controller] 变化整体下发；按钮点击经 MethodChannel 回到 Dart。
+class AppleNativeGlassGroupLayer extends StatefulWidget {
+  final GlassShapesController controller;
+  const AppleNativeGlassGroupLayer({super.key, required this.controller});
+
+  @override
+  State<AppleNativeGlassGroupLayer> createState() =>
+      _AppleNativeGlassGroupLayerState();
+}
+
+class _AppleNativeGlassGroupLayerState
+    extends State<AppleNativeGlassGroupLayer> {
+  MethodChannel? _channel;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_push);
+  }
+
+  @override
+  void didUpdateWidget(AppleNativeGlassGroupLayer old) {
+    super.didUpdateWidget(old);
+    if (old.controller != widget.controller) {
+      old.controller.removeListener(_push);
+      widget.controller.addListener(_push);
+      _push();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_push);
+    _channel?.setMethodCallHandler(null);
+    super.dispose();
+  }
+
+  void _push() {
+    _channel
+        ?.invokeMethod<void>('setShapes', widget.controller.serialize())
+        .catchError((Object _) {});
+  }
+
+  void _created(int id) {
+    final ch = MethodChannel('cn.campusatlas/liquid_glass_group/$id');
+    ch.setMethodCallHandler((call) async {
+      if (call.method == 'tap' && call.arguments is String) {
+        widget.controller.dispatchTap(call.arguments as String);
+      }
+    });
+    _channel = ch;
+    _push();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!Platform.isIOS) return const SizedBox.shrink();
+    return UiKitView(
+      viewType: 'cn.campusatlas/liquid_glass_group',
+      creationParams: const <String, dynamic>{},
+      creationParamsCodec: const StandardMessageCodec(),
+      onPlatformViewCreated: _created,
+      // 按钮按下要立刻交给原生，系统的按压形变才会即时出现；非按钮区域由外层 hitTest 过滤掉
+      gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+        Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new),
+      },
     );
   }
 }
