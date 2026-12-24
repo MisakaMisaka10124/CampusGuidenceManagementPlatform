@@ -503,8 +503,10 @@ final class AppleGlassGroupPlatformView: NSObject, FlutterPlatformView {
       }
       v.contentView.backgroundColor = .clear
     } else {
-      if !(v.effect is UIBlurEffect) {
+      // 面板按 key 复用，切换深浅色时必须换掉旧的材质
+      if !(v.effect is UIBlurEffect) || v.tag != (dark ? 2 : 1) {
         v.effect = UIBlurEffect(style: dark ? .systemThinMaterialDark : .systemUltraThinMaterialLight)
+        v.tag = dark ? 2 : 1
       }
       v.contentView.backgroundColor = fill ?? .clear
     }
