@@ -2686,7 +2686,10 @@ management.MapPost(ApiRoutes.AdminConfig, (OpsConfigInput f, HttpContext c) => d
     if (f.LlmEnabled.HasValue) {
         s.SetMeta("ops.llmEnabled", f.LlmEnabled.Value ? "1" : "0");
     }
-    if (f.WeatherLat.HasValue || f.WeatherLon.HasValue) {
+    if (f.ClearWeatherCoord == true && !f.WeatherLat.HasValue && !f.WeatherLon.HasValue) {
+        // 删除手动坐标，回到环境变量或默认坐标
+        s.Meta.RemoveAll(m => m.Key is "ops.weatherLat" or "ops.weatherLon");
+    } else if (f.WeatherLat.HasValue || f.WeatherLon.HasValue) {
         Store.Check(f.WeatherLat is >= -90 and <= 90 && f.WeatherLon is >= -180 and <= 180, "天气坐标须同时填写纬度（-90 至 90）和经度（-180 至 180）");
         s.SetMeta("ops.weatherLat", f.WeatherLat!.Value.ToString("0.####", CultureInfo.InvariantCulture));
         s.SetMeta("ops.weatherLon", f.WeatherLon!.Value.ToString("0.####", CultureInfo.InvariantCulture));
@@ -2829,7 +2832,8 @@ record OpsConfigInput(
     bool? ClearLlmKey = false,
     double? WeatherLat = null,
     double? WeatherLon = null,
-    string? WeatherCity = null);
+    string? WeatherCity = null,
+    bool? ClearWeatherCoord = false);
 record SsoCallbackInput(string? Provider = null, string? Ticket = null, string? State = null);
 
 record Account(string Name, string Role, string RealName, string Code, string ClassId, string Phone, string Salt, string Hash, int SessionVersion, int MustChangePassword, string Permissions = "") {

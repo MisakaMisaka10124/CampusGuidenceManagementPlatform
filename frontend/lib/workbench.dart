@@ -5963,7 +5963,8 @@ extension WorkbenchAndTimetable on _Campus {
                             if (hasCoord) ...{
                               'weatherLat': lat,
                               'weatherLon': lon,
-                            },
+                            } else
+                              'clearWeatherCoord': true,
                             'weatherCity': weatherCityCtrl.text.trim(),
                             'bookingAdvanceDays': adv,
                             'maxPendingBookings': quota,
