@@ -51,4 +51,30 @@ public class CaptchaBankTests {
         for (int i = 0; i < 10; i++) CaptchaBank.Issue("9.9.9.9", $"cid-crowd-{i}", "login", null);
         Assert.True(CaptchaBank.VerifyAndConsume(id, code, "9.9.9.9", "cid-first", "login"));
     }
+
+    [Fact]
+    public void RegisterTabDoesNotEvictLoginCaptcha() {
+        var (id, _) = CaptchaBank.Issue("8.8.8.8", "cid-tabs", "login", null);
+        var code = Solve(id);
+        for (int i = 0; i < 10; i++) CaptchaBank.Issue("8.8.8.8", "cid-tabs", "register", null);
+        Assert.True(CaptchaBank.VerifyAndConsume(id, code, "8.8.8.8", "cid-tabs", "login"));
+    }
+
+    [Fact]
+    public void MismatchedPurposeOrOwnerDoesNotConsume() {
+        var (id, _) = CaptchaBank.Issue("7.7.7.7", "cid-keep", "login", null);
+        var code = Solve(id);
+        Assert.False(CaptchaBank.VerifyAndConsume(id, code, "7.7.7.7", "cid-keep", "register"));
+        Assert.False(CaptchaBank.VerifyAndConsume(id, code, "7.7.7.7", "cid-stranger", "login"));
+        Assert.True(CaptchaBank.VerifyAndConsume(id, code, "7.7.7.7", "cid-keep", "login"));
+        Assert.False(CaptchaBank.VerifyAndConsume(id, code, "7.7.7.7", "cid-keep", "login"));
+    }
+
+    [Fact]
+    public void WrongCodeStillConsumes() {
+        var (id, _) = CaptchaBank.Issue("6.6.6.6", "cid-wrong", "login", null);
+        var code = Solve(id);
+        Assert.False(CaptchaBank.VerifyAndConsume(id, code == "AAAA" ? "BBBB" : "AAAA", "6.6.6.6", "cid-wrong", "login"));
+        Assert.False(CaptchaBank.VerifyAndConsume(id, code, "6.6.6.6", "cid-wrong", "login"));
+    }
 }

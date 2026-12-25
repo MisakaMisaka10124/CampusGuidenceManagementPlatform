@@ -293,22 +293,30 @@ app.MapPost(ApiRoutes.Login, async (Credentials f, HttpContext c) => {
     if (!RateGuard.Allow($"login:ip:{ip}", maxCount: 10, windowSeconds: 60)) {
         return Results.Json(new { error = "登录尝试过于频繁，请 1 分钟后再试" }, statusCode: 429);
     }
+    if (accKey.Length == 0 || string.IsNullOrEmpty(f.Password)) {
+        return Results.Json(new { error = "请填写账号和密码" }, statusCode: 400);
+    }
+    // 已锁定时直接拒绝，不消耗验证码
+    var accRate = $"login:acc:{accKey}";
+    if (RateGuard.Count(accRate, windowSeconds: 60) >= 6) {
+        return Results.Json(new { error = "登录尝试过于频繁，请 1 分钟后再试" }, statusCode: 429);
+    }
     var cid = AuthHelper.ReadClientCookie(c);
     if (!CaptchaBank.VerifyAndConsume(f.CaptchaId, f.CaptchaCode, ip, cid, "login")) {
         return Results.Json(new { error = "图形验证码错误、已过期或用途不匹配，请刷新重试" }, statusCode: 400);
     }
-    // 账号级锁定只统计通过验证码后的密码错误，避免他人用错误验证码刷满额度锁死账号
-    if (accKey.Length > 0 && RateGuard.Count($"login:acc:{accKey}", windowSeconds: 60) >= 6) {
+    // 账号级锁定只统计通过验证码后的尝试；先原子占位再校验密码，并发请求不能一起越过上限，成功后退还名额
+    if (!RateGuard.Allow(accRate, maxCount: 6, windowSeconds: 60)) {
         return Results.Json(new { error = "登录尝试过于频繁，请 1 分钟后再试" }, statusCode: 429);
     }
     var u = db.ReadUser(f.Name);
     bool verified = u != null
-        ? (u.Role != "disabled" && u.Verify(f.Password ?? ""))
-        : Account.Dummy.Verify(f.Password ?? "");
+        ? (u.Role != "disabled" && u.Verify(f.Password))
+        : Account.Dummy.Verify(f.Password);
     if (!verified || u == null) {
-        if (accKey.Length > 0) RateGuard.Allow($"login:acc:{accKey}", maxCount: int.MaxValue, windowSeconds: 60);
         return Results.Json(new { error = "账号或密码有误" }, statusCode: 401);
     }
+    RateGuard.Release(accRate);
     await AuthHelper.SignIn(c, u);
     return Results.Ok(new { mustChangePassword = u.MustChangePassword == 1 });
 });
@@ -317,10 +325,6 @@ app.MapPost(ApiRoutes.Register, async (RegisterInput f, HttpContext c) => {
     var ip = AuthHelper.ClientIp(c);
     if (!RateGuard.Allow($"reg:ip:{ip}", maxCount: 8, windowSeconds: 60)) {
         return Results.Json(new { error = "注册请求过于频繁，请稍后再试" }, statusCode: 429);
-    }
-    var cid = AuthHelper.ReadClientCookie(c);
-    if (!CaptchaBank.VerifyAndConsume(f.CaptchaId, f.CaptchaCode, ip, cid, "register")) {
-        return Results.Json(new { error = "图形验证码错误、已过期或用途不匹配，请刷新重试" }, statusCode: 400);
     }
     var role = string.IsNullOrWhiteSpace(f.Role) ? "student" : f.Role.Trim();
     Store.Check(role == "student", "自助注册仅开放学生账号，教师账号请由管理员创建开通");
@@ -333,6 +337,11 @@ app.MapPost(ApiRoutes.Register, async (RegisterInput f, HttpContext c) => {
     Store.Check(code.Length is >= 2 and <= 64, "请填写 2 至 64 位有效学号");
     var phone = (f.Phone ?? "").Trim();
     Store.Check(phone.Length is >= 7 and <= 20, "请填写有效的手机号");
+    // 字段先校验，填错时不浪费验证码
+    var cid = AuthHelper.ReadClientCookie(c);
+    if (!CaptchaBank.VerifyAndConsume(f.CaptchaId, f.CaptchaCode, ip, cid, "register")) {
+        return Results.Json(new { error = "图形验证码错误、已过期或用途不匹配，请刷新重试" }, statusCode: 400);
+    }
 
     var created = Account.Create(userName, pwd, "student", f.RealName.Trim(), code, (f.ClassId ?? "").Trim(), phone);
 
@@ -3257,6 +3266,17 @@ static class RateGuard {
             return true;
         }
     }
+
+    /// 退还最近一次 Allow 占用的名额（例如登录成功不计入账号失败次数）。
+    public static void Release(string key) {
+        if (!buckets.TryGetValue(key, out var bucket)) return;
+        lock (bucket) {
+            if (bucket.Hits.Count == 0) return;
+            var keep = bucket.Hits.Take(bucket.Hits.Count - 1).ToArray();
+            bucket.Hits.Clear();
+            foreach (var h in keep) bucket.Hits.Enqueue(h);
+        }
+    }
 }
 
 class State {
@@ -5203,10 +5223,12 @@ static class CaptchaBank {
             if (kv.Value.Exp < now) items.TryRemove(kv.Key, out _);
         }
 
+        // 上限按「客户端 + 用途」分开算：同一浏览器里登录和注册两个标签页互不挤掉对方的验证码
         var clientEntries = items
-            .Where(kv => string.IsNullOrEmpty(clientCookie)
+            .Where(kv => (string.IsNullOrEmpty(clientCookie)
                 ? kv.Value.Ip == ip
                 : kv.Value.ClientCookie == clientCookie)
+                && string.Equals(kv.Value.Purpose, purpose, StringComparison.OrdinalIgnoreCase))
             .OrderBy(kv => kv.Value.Seq)
             .ToList();
         int overflow = clientEntries.Count - (MaxPerClientItems - 1);
@@ -5231,13 +5253,16 @@ static class CaptchaBank {
 
     public static bool VerifyAndConsume(string? id, string? input, string ip, string clientCookie, string expectedPurpose) {
         if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(input)) return false;
-        if (!items.TryRemove(id.Trim(), out var entry)) return false;
-        if (entry.Exp < CampusClock.UtcNow) return false;
+        var key = id.Trim();
+        if (!items.TryGetValue(key, out var entry)) return false;
+        if (entry.Exp < CampusClock.UtcNow) { items.TryRemove(key, out _); return false; }
+        // 用途或归属对不上时不消费：别的标签页、别的客户端拿错 id 不该把它作废
         if (!string.Equals(entry.Purpose, expectedPurpose, StringComparison.OrdinalIgnoreCase)) return false;
         // CDN 后面同一客户端的出口 IP 会逐请求变化，手机切网也会变：有客户端 Cookie 时只按 Cookie 绑定
         if (!string.IsNullOrEmpty(entry.ClientCookie)) {
             if (entry.ClientCookie != clientCookie) return false;
         } else if (entry.Ip != ip) return false;
+        if (!items.TryRemove(new KeyValuePair<string, Entry>(key, entry))) return false;
         var normalized = input.Trim().ToUpperInvariant();
         return CryptographicOperations.FixedTimeEquals(HashText(normalized), entry.Hash);
     }
