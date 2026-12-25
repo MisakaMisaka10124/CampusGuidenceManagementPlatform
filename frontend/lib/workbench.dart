@@ -5225,31 +5225,53 @@ extension WorkbenchAndTimetable on _Campus {
   }
 
   // E5: Semester Archive & New Semester Rollover
+  String _nextSemesterName() {
+    final m = RegExp(r'(\d{4})\s*-\s*(\d{4})\s*学年\s*第\s*([一二12])\s*学期').firstMatch(semesterName);
+    if (m != null) {
+      final y1 = int.parse(m.group(1)!);
+      final first = m.group(3) == '一' || m.group(3) == '1';
+      return first ? '$y1-${y1 + 1}学年第二学期' : '${y1 + 1}-${y1 + 2}学年第一学期';
+    }
+    final start = semesterStartMonday;
+    final y = start.month >= 7 ? start.year : start.year - 1;
+    return start.month >= 7 ? '$y-${y + 1}学年第二学期' : '${y + 1}-${y + 2}学年第一学期';
+  }
+
   Future<void> openSemesterArchiveModal() async {
-    final nextNameCtrl = TextEditingController(text: '2026-2027学年第二学期');
-    final nextDateCtrl = TextEditingController(text: '2027-02-22');
-    final nextWeeksCtrl = TextEditingController(text: '20');
+    // 默认值按当前学期推导：本学期结束后留 4 周假期，取周一开学
+    final nextStart = semesterStartMonday.add(
+      Duration(days: 7 * (totalSemesterWeeks + 4)),
+    );
+    final nextNameCtrl = TextEditingController(text: _nextSemesterName());
+    final nextDateCtrl = TextEditingController(text: day(nextStart));
+    final nextWeeksCtrl = TextEditingController(text: '$totalSemesterWeeks');
     bool clearData = false;
     bool loading = true;
     bool busy = false;
+    String err = '';
+    String loadErr = '';
     List<RowData> archives = const [];
 
     int fetchSeq = 0;
     Future<void> fetch(void Function(VoidCallback) setM) async {
       final seq = ++fetchSeq;
-      setM(() => loading = true);
+      setM(() {
+        loading = true;
+        loadErr = '';
+      });
       try {
         final res = await api.getJson(ApiPaths.adminArchives);
         if (seq != fetchSeq) return;
         setM(() {
-          archives = (res['items'] as List? ?? const [])
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
+          archives = _mapRows(res['items']);
           loading = false;
         });
-      } catch (_) {
+      } catch (e) {
         if (seq != fetchSeq) return;
-        setM(() => loading = false);
+        setM(() {
+          loadErr = '历史归档读取失败：${e.toString().replaceFirst('Exception: ', '')}';
+          loading = false;
+        });
       }
     }
 
@@ -5307,6 +5329,21 @@ extension WorkbenchAndTimetable on _Campus {
                     onChanged: (v) => setModalState(() => clearData = v ?? false),
                     title: label('归档后清空当前课表、预约、候补与校历事件', size: 13),
                   ),
+                  if (err.isNotEmpty)
+                    label(err, size: 13, color: pal.busyColor),
+                  if (loadErr.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(child: label(loadErr, size: 13, color: pal.warnColor)),
+                        GlassButton(
+                          compact: true,
+                          text: '重试',
+                          onPressed: () => fetch(guardSetter(c, setModalState)),
+                        ),
+                      ],
+                    ),
+                  ],
                   if (!loading && archives.isNotEmpty) ...[
                     const SizedBox(height: 10),
                     label('历史归档记录', size: 13, weight: FontWeight.w700),
@@ -5340,6 +5377,21 @@ extension WorkbenchAndTimetable on _Campus {
                   onPressed: busy
                       ? null
                       : () async {
+                          final name = nextNameCtrl.text.trim();
+                          final dateText = nextDateCtrl.text.trim();
+                          final weeks = int.tryParse(nextWeeksCtrl.text.trim());
+                          final problem = name.isEmpty
+                              ? '请填写新学期名称'
+                              : name.length > 100
+                              ? '新学期名称不能超过 100 字'
+                              : !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(dateText) ||
+                                    DateTime.tryParse(dateText) == null
+                              ? '开学日期请按 YYYY-MM-DD 填写'
+                              : weeks == null || weeks < 4 || weeks > 30
+                              ? '总周数需在 4 至 30 之间'
+                              : '';
+                          setModalState(() => err = problem);
+                          if (problem.isNotEmpty) return;
                           final ok = await confirmAction(
                             title: '二次确认：归档当前学期',
                             body: '确定将「$semesterName」封存入历史档案并切换为「${nextNameCtrl.text.trim()}」吗？${clearData ? '注意：已勾选清空当前课表与预约数据！' : ''}',
@@ -5349,17 +5401,19 @@ extension WorkbenchAndTimetable on _Campus {
                           setModalState(() => busy = true);
                           try {
                             final res = await api.send(ApiPaths.adminSemesterArchive, {
-                              'nextSemesterName': nextNameCtrl.text.trim(),
-                              'nextStartDate': nextDateCtrl.text.trim(),
-                              'nextTotalWeeks': int.tryParse(nextWeeksCtrl.text.trim()) ?? 20,
+                              'nextSemesterName': name,
+                              'nextStartDate': dateText,
+                              'nextTotalWeeks': weeks,
                               'clearCurrentSemesterData': clearData,
                               'confirm': true,
                             });
-                            await refresh();
-                            message('已完成学期归档（保护快照：${safeStr(res['preArchiveSnapshot'], '无')}）');
+                            final synced = await refresh();
+                            message('已完成学期归档（保护快照：${safeStr(res['preArchiveSnapshot'], '无')}）${synced ? '' : '，界面刷新失败，请手动刷新'}');
                             await fetch(guardSetter(c, setModalState));
                           } catch (e) {
-                            message(e.toString().replaceFirst('Exception: ', ''));
+                            final text = e.toString().replaceFirst('Exception: ', '');
+                            if (c.mounted) setModalState(() => err = text);
+                            message(text);
                           } finally {
                             if (c.mounted) setModalState(() => busy = false);
                           }
