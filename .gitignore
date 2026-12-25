@@ -50,3 +50,4 @@ frontend/ios/Flutter/ActiveEnv.xcconfig
 model/
 exports/
 frontend/web/scene-assets.build/
+frontend/web/scene-assets.old/

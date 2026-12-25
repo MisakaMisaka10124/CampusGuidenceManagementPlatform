@@ -12,6 +12,8 @@
 import json
 import os
 import re
+import shutil
+import tempfile
 from PIL import Image, ImageDraw
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -71,13 +73,41 @@ def flat(size, ratio=0.62, rounded=False):
     return out.convert("RGB")  # iOS 图标不允许透明通道
 
 
+def ios_flat_icons(d):
+    """按 Contents.json 生成全部条目：缺文件名的补上，缺失的文件补画，清单外的旧图标删掉。
+    先写到临时目录，全部成功后再替换，中途失败不会留下一半新一半旧的图标。"""
+    contents_path = os.path.join(d, "Contents.json")
+    with open(contents_path, encoding="utf-8") as f:
+        contents = json.load(f)
+    tmp = tempfile.mkdtemp(prefix="appicon-")
+    try:
+        wanted = set()
+        for img in contents.get("images", []):
+            size, scale = img.get("size"), img.get("scale")
+            if not size or not scale:
+                continue
+            m = re.fullmatch(r"([\d.]+)x([\d.]+)", size)
+            k = re.fullmatch(r"(\d)x", scale)
+            if not m or not k:
+                raise SystemExit(f"Contents.json 条目格式不认识：{img}")
+            name = img.setdefault("filename", f"Icon-App-{size}@{scale}.png")
+            wanted.add(name)
+            flat(round(float(m.group(1)) * int(k.group(1)))).save(os.path.join(tmp, name))
+        for name in os.listdir(d):
+            if name.endswith(".png") and name not in wanted:
+                os.remove(os.path.join(d, name))
+        for name in wanted:
+            shutil.move(os.path.join(tmp, name), os.path.join(d, name))
+        with open(contents_path, "w", encoding="utf-8") as f:
+            json.dump(contents, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
-    # iOS 平面图标（沿用现有 Contents.json 的文件名与尺寸）
-    d = os.path.join(IOS, "Assets.xcassets/AppIcon.appiconset")
-    for name in os.listdir(d):
-        m = re.match(r"Icon-App-([\d.]+)x[\d.]+@(\d)x\.png", name)
-        if m:
-            flat(round(float(m.group(1)) * int(m.group(2)))).save(os.path.join(d, name))
+    # iOS 平面图标：以 Contents.json 为准
+    ios_flat_icons(os.path.join(IOS, "Assets.xcassets/AppIcon.appiconset"))
 
     # iOS 26 分层图标（Icon Composer 格式）
     icon = os.path.join(IOS, "AppIcon.icon")
@@ -107,6 +137,7 @@ def main():
 
     # Android 旧版（API 24/25）图标
     for dpi, px in {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}.items():
+        os.makedirs(os.path.join(AND, f"mipmap-{dpi}"), exist_ok=True)
         flat(px, rounded=True).save(os.path.join(AND, f"mipmap-{dpi}/ic_launcher.png"))
     print("done")
 

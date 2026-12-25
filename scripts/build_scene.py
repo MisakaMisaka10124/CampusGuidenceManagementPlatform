@@ -14,6 +14,12 @@ glb_path = next((p for p in (root / 'exports/campus_model.glb', root / 'model/ca
 if glb_path is None:
     sys.exit('找不到模型文件：需要 exports/campus_model.glb 或 model/campus_model.glb（二者均不在仓库中，需自行放置）')
 
+# scene.js 的着色器写死了这些约定，模型变化后必须同步改着色器，否则材质会错位：
+# 图集固定 8 列 × 14 行；10 号材质是天空盒（M_horizon）；9、20–24、79、85 号有专门的着色规则。
+ATLAS_COLS, ATLAS_ROWS = 8, 14
+SKYBOX_MAT = 10
+SPECIAL_MATS = (9, 20, 21, 22, 23, 24, 79, 85)
+
 print('Reading GLB:', glb_path)
 with glb_path.open('rb') as f:
     if f.read(4) != b'glTF':
@@ -23,10 +29,30 @@ with glb_path.open('rb') as f:
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     f.seek(12)
-    size, _ = struct.unpack('<II', f.read(8))
+    size, ctype = struct.unpack('<II', f.read(8))
+    if ctype != 0x4E4F534A:
+        sys.exit('GLB 第一个块不是 JSON')
     g = json.loads(f.read(size))
-    f.read(8)
+    bin_len, bin_type = struct.unpack('<II', f.read(8))
+    if bin_type != 0x004E4942:
+        sys.exit('GLB 第二个块不是 BIN，本脚本只支持内嵌二进制缓冲的单文件 GLB')
     base = f.tell()
+    if len(g.get('buffers', [])) != 1 or 'uri' in g['buffers'][0]:
+        sys.exit('只支持一个内嵌缓冲（buffers[0] 不能带 uri）')
+    for bi, bv in enumerate(g.get('bufferViews', [])):
+        if bv.get('buffer', 0) != 0 or bv.get('byteOffset', 0) + bv['byteLength'] > bin_len:
+            sys.exit(f'bufferViews[{bi}] 超出内嵌缓冲范围')
+    for ai, acc in enumerate(g.get('accessors', [])):
+        if 'sparse' in acc or 'bufferView' not in acc:
+            sys.exit(f'accessors[{ai}] 使用了稀疏或无缓冲访问器，本脚本不支持')
+    n_mats = len(g.get('materials', []))
+    if n_mats > ATLAS_COLS * ATLAS_ROWS:
+        sys.exit(f'材质 {n_mats} 个，超过着色器图集容量 {ATLAS_COLS * ATLAS_ROWS}（8×14），需同时修改 scene.js')
+    if n_mats <= max(SPECIAL_MATS):
+        sys.exit(f'材质只有 {n_mats} 个，scene.js 依赖的 {SPECIAL_MATS} 号材质不存在')
+    if g['materials'][SKYBOX_MAT].get('name') != 'M_horizon':
+        sys.exit(f'{SKYBOX_MAT} 号材质应为 M_horizon（天空盒），实际为「{g["materials"][SKYBOX_MAT].get("name")}」，材质顺序已变化')
+    print('着色器专用材质：', {i: g['materials'][i].get('name') for i in SPECIAL_MATS})
 
     def view(i):
         v = g['bufferViews'][i]
@@ -44,11 +70,10 @@ with glb_path.open('rb') as f:
             return list(struct.iter_unpack('<' + fmt, buf[off:off + count * stride]))
         return [struct.unpack_from('<' + fmt, buf, off + k * stride) for k in range(count)]
 
-    # Build 8x14 material texture atlas (supports up to 112 materials) + export skybox.jpg
-    cols = 8
-    rows = max(14, math.ceil(len(g['materials']) / cols))
+    # Build 8x14 material texture atlas (up to 112 materials) + export skybox.jpg
+    cols, rows = ATLAS_COLS, ATLAS_ROWS
     atlas = Image.new('RGB', (cols * 256, rows * 256), 'white')
-    skybox_mat_idx = 10
+    skybox_mat_idx = None
     for i, m in enumerate(g['materials']):
         p = m.get('pbrMetallicRoughness', {})
         tex = p.get('baseColorTexture')
@@ -58,7 +83,7 @@ with glb_path.open('rb') as f:
         if tex:
             img_idx = g['textures'][tex['index']]['source']
             raw = Image.open(io.BytesIO(view(g['images'][img_idx]['bufferView']))).convert('RGB')
-            if m.get('name') == 'M_horizon':
+            if m.get('name') == 'M_horizon' and i == SKYBOX_MAT:
                 skybox_mat_idx = i
                 raw.resize((2048, 256), Image.Resampling.LANCZOS).save(out / 'skybox.jpg', quality=90)
             im = raw.resize((256, 256), Image.Resampling.LANCZOS)
@@ -69,6 +94,8 @@ with glb_path.open('rb') as f:
                 b_ch = b_ch.point(lambda v: int(v * fac[2]))
                 im = Image.merge('RGB', (r_ch, g_ch, b_ch))
         atlas.paste(im, ((i % cols) * 256, (i // cols) * 256))
+    if skybox_mat_idx is None:
+        sys.exit('M_horizon 材质没有贴图，无法生成 skybox.jpg（不再静默沿用旧天空盒）')
     atlas.save(out / 'materials.jpg', quality=86)
     print(f'Atlas saved ({cols}x{rows} tiles, skybox mat={skybox_mat_idx})')
 
@@ -155,14 +182,24 @@ with glb_path.open('rb') as f:
             is_surround = mi in (2, 3)
             area_eps = 0.0 if is_surround else 0.0001
             for p in g['meshes'][mi]['primitives']:
+                if p.get('mode', 4) != 4:
+                    sys.exit(f'meshes[{mi}] 含非三角形图元（mode={p.get("mode")}），本脚本只处理 TRIANGLES')
+                if 'indices' not in p:
+                    sys.exit(f'meshes[{mi}] 含无索引图元，本脚本要求索引绘制')
                 at = p['attributes']
+                if g['accessors'][at['POSITION']]['componentType'] != 5126:
+                    sys.exit(f'meshes[{mi}] 的 POSITION 不是 float，可能用了量化压缩')
                 pos = attr(at['POSITION'], 'fff')
                 uv = attr(at['TEXCOORD_0'], 'ff') if 'TEXCOORD_0' in at else [(0.0, 0.0)] * len(pos)
                 has_norm = 'NORMAL' in at
                 src_norm = attr(at['NORMAL'], 'fff') if has_norm else None
                 ai = p['indices']
                 ct = g['accessors'][ai]['componentType']
+                if ct not in (5125, 5123, 5121):
+                    sys.exit(f'meshes[{mi}] 的索引类型 {ct} 不受支持')
                 ids = [v[0] for v in attr(ai, {5125: 'I', 5123: 'H', 5121: 'B'}[ct])]
+                if len(ids) % 3:
+                    sys.exit(f'meshes[{mi}] 的索引数 {len(ids)} 不是 3 的倍数')
                 mat_id = p.get('material', 0)
 
                 if has_norm:
@@ -213,11 +250,18 @@ with gzip.open(out / 'campus.bin.gz', 'wb', compresslevel=5) as o:
 print('Scene ready:', len(manifest), 'meshes,', round(len(meshdata) / 1024 / 1024, 2), 'MB raw,',
       round((out / 'campus.bin.gz').stat().st_size / 1024 / 1024, 2), 'MB gz')
 
-# 全部生成成功后才替换正式资源
-final_out.mkdir(parents=True, exist_ok=True)
+# 全部生成成功后整目录换名替换；预览图 campus.webp 不由本脚本生成，沿用旧文件
 for name in ('skybox.jpg', 'materials.jpg', 'campus.bin.gz', 'scene.json'):
-    if (out / name).exists():
-        os.replace(out / name, final_out / name)
-shutil.rmtree(out, ignore_errors=True)
+    if not (out / name).is_file():
+        sys.exit(f'缺少生成产物 {name}，未替换正式资源')
+if (final_out / 'campus.webp').is_file():
+    shutil.copy2(final_out / 'campus.webp', out / 'campus.webp')
+old = final_out.with_name('scene-assets.old')
+shutil.rmtree(old, ignore_errors=True)
+if final_out.exists():
+    os.replace(final_out, old)
+os.replace(out, final_out)
+shutil.rmtree(old, ignore_errors=True)
 print('已更新', final_out)
+print('提醒：预览图 campus.webp 需要另行截图更新。')
 print('提醒：场景资源已变化，请把 scene.js、scene.html、lib/scene/browser.dart、lib/scene/native.dart 里的 v=N 同时加一，否则浏览器会读到旧缓存。')
