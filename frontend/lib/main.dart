@@ -1305,6 +1305,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     closeNavPopover();
     closeSettingsPopover();
     closeProfilePopover();
+    // 疏散推演的清除入口需要权限，下一位使用者清不掉，登出时一并撤下
+    evacActive = false;
+    evacRoutes = const [];
     if (data == null) return;
     final old = data!;
     final cleared = <String, dynamic>{
