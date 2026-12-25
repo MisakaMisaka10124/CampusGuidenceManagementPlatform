@@ -238,23 +238,37 @@ extension WorkbenchAndTimetable on _Campus {
                                     '学期总周数',
                                     initial: '$totalSemesterWeeks',
                                     numeric: true,
+                                    minValue: 4,
+                                    maxValue: 30,
                                   ),
                                   _Field(
                                     'examStartWeek',
                                     '考试周起始周次',
                                     initial: '$examStartWeek',
                                     numeric: true,
+                                    minValue: 1,
+                                    maxValue: 31,
                                   ),
                                 ],
                               );
-                              if (f != null &&
-                                  await submit(ApiPaths.adminSemester, {
+                              if (f == null) return;
+                              final weeks = int.tryParse(f['totalWeeks'] ?? '');
+                              final examW = int.tryParse(f['examStartWeek'] ?? '');
+                              final startText = (f['startDate'] ?? '').trim();
+                              if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(startText) ||
+                                  DateTime.tryParse(startText) == null) {
+                                message('开学日期请按 YYYY-MM-DD 填写');
+                                return;
+                              }
+                              if (weeks == null || examW == null || examW > weeks + 1) {
+                                message('考试周起始周须在 1 至 ${(weeks ?? 30) + 1} 之间');
+                                return;
+                              }
+                              if (await submit(ApiPaths.adminSemester, {
                                     'name': f['name'],
-                                    'startDate': f['startDate'],
-                                    'totalWeeks': int.parse(f['totalWeeks']!),
-                                    'examStartWeek': int.parse(
-                                      f['examStartWeek']!,
-                                    ),
+                                    'startDate': startText,
+                                    'totalWeeks': weeks,
+                                    'examStartWeek': examW,
                                   })) {
                                 updateView(() {
                                   _userPinnedWeek = false;
@@ -416,7 +430,11 @@ extension WorkbenchAndTimetable on _Campus {
                                   _Field(
                                     'kind',
                                     '事件类型',
-                                    initial: safeStr(ev['kind'], 'holiday'),
+                                    // 未知类型按校级活动编辑，不能悄悄变成停课假期
+                                    initial: const {'holiday', 'exam', 'event'}
+                                            .contains(safeStr(ev['kind']))
+                                        ? safeStr(ev['kind'])
+                                        : 'event',
                                     options: const {
                                       'holiday': '法定节假日',
                                       'exam': '集中考试周',
