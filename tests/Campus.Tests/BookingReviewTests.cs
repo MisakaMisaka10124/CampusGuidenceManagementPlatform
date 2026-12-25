@@ -12,7 +12,58 @@ public class BookingReviewTests {
         var s = new State();
         s.Users.Add(Admin);
         s.Users.Add(new Account("bob", "student", "鲍勃", "b-code", "", "", "s", "h", 0, 0));
+        s.Users.Add(new Account("carol", "student", "卡罗尔", "c-code", "", "", "s", "h", 0, 0));
+        s.Buildings.Add(new Building("main", "A座教学楼", "教学", 10, 0, 0));
+        s.Rooms.AddRange([
+            new Room("r1", "main", 1, "101", 60, "教室", "投影"),
+            new Room("r2", "main", 1, "102", 60, "教室", "投影"),
+            new Room("r3", "main", 1, "103", 60, "教室", "投影"),
+            new Room("office", "main", 1, "办公室", 10, "办公室", "无"),
+        ]);
         return s;
+    }
+
+    static WaitlistEntry W(string owner, int start, int end, int ageMinutes, string room = "r1") =>
+        new(Guid.NewGuid(), room, Today.AddDays(1), start, end, "自习", owner, "候补中", Now.AddMinutes(-ageMinutes));
+
+    [Fact]
+    public void EndedApprovedBookingNoLongerOccupies() {
+        var s = NewState();
+        Assert.False(s.IsBookingOccupying(B(0, 480, 540, status: "已通过"), Now));
+        Assert.False(s.IsBookingOccupying(B(-1, 600, 660, status: "已通过"), Now));
+        Assert.True(s.IsBookingOccupying(B(0, 500, 560, status: "已通过"), Now));
+    }
+
+    [Fact]
+    public void ApprovalAndPromotionRequireBookableRoom() {
+        var s = NewState();
+        var b = B(1, 600, 660, room: "office");
+        s.Bookings.Add(b);
+        Assert.Throws<InvalidDataException>(() => s.ReviewPendingBooking(b.Id, "已通过", Admin, Now));
+
+        var w = W("bob", 600, 660, 5, room: "office");
+        s.Waitlists.Add(w);
+        s.PromoteWaitlistForRoomDate("office", w.Date, Now);
+        Assert.Equal("已失效", s.Waitlists.Single().Status);
+    }
+
+    [Fact]
+    public void DirectBookingCannotJumpWaitlistQueue() {
+        var s = NewState();
+        s.Waitlists.Add(W("bob", 600, 660, 5));
+        Assert.True(s.HasOtherQueuedWaitlist("r1", Today.AddDays(1), 630, 690, "carol"));
+        Assert.False(s.HasOtherQueuedWaitlist("r1", Today.AddDays(1), 630, 690, "bob"));
+        Assert.False(s.HasOtherQueuedWaitlist("r1", Today.AddDays(1), 660, 720, "carol"));
+        Assert.False(s.HasOtherQueuedWaitlist("r2", Today.AddDays(1), 600, 660, "carol"));
+    }
+
+    [Fact]
+    public void PendingExpiryNotifiesOwner() {
+        var s = NewState();
+        s.Bookings.Add(B(-1, 600, 660));
+        s.SweepExpiredBookings(Now);
+        Assert.Equal("已过期", s.Bookings[0].Status);
+        Assert.Contains(s.Notifications, n => n.Recipient == "bob" && n.Title == "预约申请已过期");
     }
 
     [Fact]

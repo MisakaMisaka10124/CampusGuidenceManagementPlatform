@@ -782,7 +782,7 @@ app.MapPost(ApiRoutes.Book, (BookingInput f, HttpContext c) => {
     Store.Check(f.Date >= today, "请选择今天或以后的日期");
     Store.Slot(f.Start, f.End);
     if (f.Date == today) {
-        Store.Check(f.Start >= CampusClock.MinutesNow, "不能预约今天已过去的时段");
+        Store.Check(f.Start > CampusClock.MinutesNow, "不能预约今天已开始或已过去的时段");
     }
     Store.Text(f.Purpose, max: MaxBookingPurposeLength, label: "预约用途");
 
@@ -828,6 +828,12 @@ app.MapPost(ApiRoutes.Book, (BookingInput f, HttpContext c) => {
                 hasConflict = true;
             } else if (s.Conflict(f.Room, dt, f.Start, f.End, now)) {
                 var reason = "该时段已被课程、预约或维护工单占用";
+                weekResults.Add(new { weekIndex = k + 1, date = dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), ok = false, message = reason });
+                conflictMessages.Add($"{dt:yyyy-MM-dd}：{reason}");
+                hasConflict = true;
+            } else if (!isAdmin && s.HasOtherQueuedWaitlist(f.Room, dt, f.Start, f.End, owner)) {
+                // 空出的时段先归排在前面的候补，直接预约不能插队
+                var reason = "该时段已有人在候补，请加入候补队列";
                 weekResults.Add(new { weekIndex = k + 1, date = dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), ok = false, message = reason });
                 conflictMessages.Add($"{dt:yyyy-MM-dd}：{reason}");
                 hasConflict = true;
@@ -894,11 +900,15 @@ app.MapPost(ApiRoutes.BookCancel, (CancelBookingInput f, HttpContext c) => {
         var caller = c.User.Identity?.Name ?? "";
         bool isAdmin = c.User.IsInRole("admin");
         Store.Check(isAdmin || string.Equals(b.Owner, caller, StringComparison.OrdinalIgnoreCase), "无权取消他人预约");
-        Store.Check(b.Status is "待审核" or "已通过", "仅待审核或已通过的预约可取消");
-        Store.Check(!State.BookingEnded(b, now), "预约时段已结束，不能再取消");
+        bool cancelSeries = f.CancelSeries == true && !string.IsNullOrEmpty(b.SeriesId);
+        // 整组取消按组内仍可取消的记录判断，不被点开的那一条（可能已结束或已拒绝）挡住
+        if (!cancelSeries) {
+            Store.Check(b.Status is "待审核" or "已通过", "仅待审核或已通过的预约可取消");
+            Store.Check(!State.BookingEnded(b, now), "预约时段已结束，不能再取消");
+        }
 
         var freedSlots = new HashSet<(string Room, DateOnly Date)>();
-        if (f.CancelSeries == true && !string.IsNullOrEmpty(b.SeriesId)) {
+        if (cancelSeries) {
             for (int k = 0; k < s.Bookings.Count; k++) {
                 var item = s.Bookings[k];
                 if (item.SeriesId == b.SeriesId
@@ -911,6 +921,7 @@ app.MapPost(ApiRoutes.BookCancel, (CancelBookingInput f, HttpContext c) => {
                     cancelledCount++;
                 }
             }
+            Store.Check(cancelledCount > 0, "这组周期预约没有可取消的记录");
             if (isAdmin && !string.Equals(b.Owner, caller, StringComparison.OrdinalIgnoreCase)) {
                 s.TryNotifyUser(b.Owner, "booking", "周期预约已被管理员整组取消", $"您预约的 {s.RoomLabel(b.Room)} 周期预约（共 {cancelledCount} 周）已被管理员整组取消释放。", "bookings", b.Id.ToString());
             }
@@ -949,7 +960,7 @@ app.MapPost(ApiRoutes.Waitlist, (BookingInput f, HttpContext c) => db.Change(s =
     Store.Check(f.Date <= today.AddDays(s.BookingAdvanceDays), $"仅支持候补未来 {s.BookingAdvanceDays} 天内的时段");
     Store.Slot(f.Start, f.End);
     if (f.Date == today) {
-        Store.Check(f.Start >= CampusClock.MinutesNow, "不能候补今天已过去的时段");
+        Store.Check(f.Start > CampusClock.MinutesNow, "不能候补今天已开始或已过去的时段");
     }
     if (!c.User.IsInRole("admin")) {
         var examEv = s.ExamOn(f.Date);
@@ -960,7 +971,7 @@ app.MapPost(ApiRoutes.Waitlist, (BookingInput f, HttpContext c) => db.Change(s =
     var owner = c.User.Identity!.Name!;
     Store.Check(s.Conflict(f.Room, f.Date, f.Start, f.End, now), "当前时段处于空闲状态，可直接提交预约无需候补");
     Store.Check(!s.Bookings.Any(b => string.Equals(b.Owner, owner, StringComparison.OrdinalIgnoreCase) && b.Room == f.Room && b.Date == f.Date && b.Start < f.End && b.End > f.Start && s.IsBookingOccupying(b, now)), "您在该时段已有生效或待审预约");
-    Store.Check(!s.Waitlists.Any(w => string.Equals(w.Owner, owner, StringComparison.OrdinalIgnoreCase) && w.Status == "候补中" && w.Room == f.Room && w.Date == f.Date && w.Start == f.Start && w.End == f.End), "您已在该时段的候补队列中");
+    Store.Check(!s.Waitlists.Any(w => string.Equals(w.Owner, owner, StringComparison.OrdinalIgnoreCase) && w.Status == "候补中" && w.Room == f.Room && w.Date == f.Date && w.Start < f.End && w.End > f.Start), "您已在该时段的候补队列中");
     var myWaitCount = s.Waitlists.Count(w => string.Equals(w.Owner, owner, StringComparison.OrdinalIgnoreCase) && w.Status == "候补中");
     Store.Check(myWaitCount < 5, "每人最多同时保留 5 条候补申请");
 
@@ -974,7 +985,10 @@ app.MapPost(ApiRoutes.WaitlistCancel, (IdInput f, HttpContext c) => db.Change(s 
     Store.Check(i >= 0 && s.Waitlists[i].Status == "候补中", "候补记录不存在或状态已变化");
     var caller = c.User.Identity?.Name ?? "";
     Store.Check(c.User.IsInRole("admin") || string.Equals(s.Waitlists[i].Owner, caller, StringComparison.OrdinalIgnoreCase), "无权取消他人候补");
-    s.Waitlists[i] = s.Waitlists[i] with { Status = "已取消" };
+    var w = s.Waitlists[i];
+    s.Waitlists[i] = w with { Status = "已取消" };
+    // 暂缓中的队首退出后，后面的候补可能马上能递补
+    s.PromoteWaitlistForRoomDate(w.Room, w.Date, CampusClock.Now);
 })).RequireAuthorization();
 
 // B7: Enhanced repair submission with category, urgency, optional compressed photo, and duplicate open-ticket warning
@@ -3852,8 +3866,13 @@ class State {
         return "待审核";
     }
 
+    /// 他人在重叠时段仍在候补：空出的时段先归候补队列，直接预约不能插队。
+    public bool HasOtherQueuedWaitlist(string room, DateOnly date, int start, int end, string owner) =>
+        Waitlists.Any(w => w.Status == "候补中" && w.Room == room && w.Date == date && w.Start < end && w.End > start
+            && !string.Equals(w.Owner, owner, StringComparison.OrdinalIgnoreCase));
+
     public bool IsBookingOccupying(Booking b, DateTimeOffset now) =>
-        EffectiveBookingStatus(b, now) is "待审核" or "已通过";
+        !BookingEnded(b, now) && EffectiveBookingStatus(b, now) is "待审核" or "已通过";
 
     /// 预约类通知在对应预约已结束、已被处理（审批人视角）或已不存在时转入历史，不再计入未读。
     public static bool NotificationExpired(NotificationItem n, IReadOnlyDictionary<Guid, Booking> bookings,
@@ -3887,6 +3906,7 @@ class State {
             var ownerAcc = FindUser(b.Owner);
             Store.Check(ownerAcc != null && ownerAcc.Role != "disabled", "申请人账号已停用或不存在，无法通过");
             var roomObj = Rooms.FirstOrDefault(r => r.Id == b.Room);
+            Store.Check(roomObj != null && IsBookableRoom(roomObj), "该房间已不开放预约，无法通过");
             var examEv = ExamOn(b.Date);
             Store.Check(ownerAcc!.Role == "admin" || examEv == null || roomObj == null || !IsTeachingRoom(roomObj),
                 $"该日处于考试周（{examEv?.Title}），教学教室统一用于考场安排，无法通过");
@@ -3906,8 +3926,12 @@ class State {
 
         for (int i = 0; i < Bookings.Count; i++) {
             if (Bookings[i].Status == "待审核" && EffectiveBookingStatus(Bookings[i], now) == "已过期") {
-                Bookings[i] = Bookings[i] with { Status = "已过期" };
+                var b = Bookings[i];
+                Bookings[i] = b with { Status = "已过期" };
                 mutations++;
+                TryNotifyUser(b.Owner, "booking", "预约申请已过期",
+                    $"您预约的 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）未在有效期内审核，已自动过期。",
+                    "bookings", b.Id.ToString());
             }
         }
         for (int i = 0; i < Waitlists.Count; i++) {
@@ -4008,7 +4032,7 @@ class State {
 
             // 2. Validate room and owner account still exist & active
             var ownerAcc = FindUser(w.Owner);
-            if (roomObj == null || ownerAcc == null || ownerAcc.Role == "disabled") {
+            if (roomObj == null || !IsBookableRoom(roomObj) || ownerAcc == null || ownerAcc.Role == "disabled") {
                 Waitlists[idx] = w with { Status = "已失效" };
                 UnversionedMutations++;
                 continue;
