@@ -1,7 +1,7 @@
 # 校园数字孪生管理系统（CampusGuidenceManagementPlatform）前端开发文档
 
 > 适用范围：Flutter Web / macOS / iOS / Android 多端前端与 WebGL 2 三维校园渲染引擎  
-> 技术栈：Flutter（Dart SDK `^3.13.0`）+ `material_ui` + `http` + `pointer_interceptor` + 自研 WebGL 2 场景引擎（`scene.js`）
+> 技术栈：Flutter 3.50.1（Dart SDK `^3.13.0`，版本见 `.github/tool-versions.env`）+ `material_ui` + `http` + `pointer_interceptor` + `mobile_scanner` / `zxing2` / `image_picker`（扫码）+ 自研 WebGL 2 场景引擎（`scene.js`）
 
 ---
 
@@ -16,6 +16,7 @@ frontend/
 │   ├── glass_web.dart            # Web 端深色偏好/预约模板持久化、文本导出(.ics/.csv)、压缩图片上传与深链 URL 读写
 │   ├── glass_native.dart         # 原生端应用私有支持目录偏好/预约模板持久化、文本读取与深链辅助
 │   ├── qr_code.dart              # 零依赖纯 Dart ISO/IEC 18004 二维码编码器与 Apple Liquid Glass 分享弹窗（A8）
+│   ├── qr_scan.dart              # 扫码：手机拍照 / 相册选图，电脑上传图片；分享链接交给 openSharedTarget 在应用内打开
 │   ├── resources.dart            # part of main.dart：课表页（含 .ics 导出与冲突检测调课入口）、教室资源目录、预约/候补、报修工单、定向定时公告、建筑增改删、用户与细粒度 RBAC 权限矩阵、班级管理
 │   ├── workbench.dart            # part of main.dart：NTP 标准时钟横幅、学期与校历管理、7天×5节周课表网格、空教室智能找房、应急疏散推演（C6）、「校园智能问答助手」问答/推荐/异常预警弹窗（D1/D4/D5/D6）、管理工作台与企业级运维中心（E1–E7）
 │   ├── time_sync.dart            # 前端标准授时服务（CampusTimeSync：启动校准、每日 00:00 自动校准、教学周次与单双周推算）
@@ -29,11 +30,11 @@ frontend/
 │   ├── build_config.dart         # 编译期配置（应用名称、环境标识；后端地址统一见 api_config.dart）
 │   └── scene/
 │       ├── scene.dart            # 条件导出三维场景组件
-│       ├── browser.dart          # Web 端 HtmlElementView iframe 桥接（postMessage 同源校验双向通信，v=17）
-│       └── native.dart           # iOS/Android 本地 127.0.0.1 回环 HTTP 资产服务 + 原生 WebView 桥接（v=17）；桌面端提供二维交互式校园平面沙盘
+│       ├── browser.dart          # Web 端 HtmlElementView iframe 桥接（postMessage 同源校验双向通信，v=18）
+│       └── native.dart           # iOS/Android 本地 127.0.0.1 回环 HTTP 资产服务 + 原生 WebView 桥接（v=18）；桌面端提供二维交互式校园平面沙盘
 └── web/
     ├── index.html                # Web 入口（仅清理自身旧版本缓存）
-    ├── scene.html                # WebGL 2 三维校园承载页、#fx 粒子层与磨砂标注/疏散覆盖层样式（scene.js?v=17）
+    ├── scene.html                # WebGL 2 三维校园承载页、#fx 粒子层与磨砂标注/疏散覆盖层样式（scene.js?v=18）
     ├── scene.js                  # WebGL 2 渲染器、95 个 OBB 遮挡消隐、首次 FPV 运镜、C5 昼夜光照与雨雪雾氛围（无楼体染色、无夜间窗灯）、C6 应急疏散覆盖层
     └── scene-assets/             # scene.json / campus.bin.gz / materials.jpg / skybox.jpg / campus.webp
 ```
@@ -87,7 +88,7 @@ frontend/
   1. 初始镜头定位于上南下北高空俯视图（`TOP_YAW = Math.PI, TOP_PITCH = 1.495, TOP_DIST = 760`）；
   2. 沿三维三次贝塞尔曲线（含轻微无人机侧倾 `fpvRoll`）俯冲拉平至正对北大门与 `A座教学楼` 的主视角（`HERO_YAW = 2.7624, HERO_PITCH = 0.29, HERO_DIST = 215`）；
   3. 任意鼠标/触摸打断立即启动 260ms 平滑落位插值接管镜头，避免突兀跳变；侧边栏不提供重复触发按钮。
-- **纯净建筑渲染、氛围增强与标注（`v=17`）**：
+- **纯净建筑渲染、氛围增强与标注（`v=18`）**：
   - 建筑本体保持原生材质与光影（严禁对楼体做红黄绿染色）；`C5` 仅调整天空/太阳/环境光照、雾效（不做夜间窗格亮灯），并在 `#fx` 叠加雨/雪/雾气象粒子。
   - `C6` 在 `#overlay` 投射警戒封控圈、避险疏散通道与集结点标识。
   - 地图标注与点击拾取统一仅针对建筑物（`A座教学楼`、`B座教学楼`、`C座教学楼`、`一公寓`～`五公寓`、`艺体中心`、`学生食堂`、`小食堂`），不标注或误选桥梁与露天运动场地；采用 DOM 复用池、95 个 OBB 射线遮挡消隐、近到远深度排序防重叠与 `postMessage` 同源校验。
@@ -114,11 +115,11 @@ flutter build web --no-web-resources-cdn
 # Android 明文：dev flavor 允许局域网 HTTP 联调；staging/prod 只允许本机 127.0.0.1 场景资源服务，后端必须 HTTPS
 # Android 签名：prod release 必须有 android/key.properties；staging 本地验证可设 CAMPUS_ALLOW_DEBUG_SIGNING=1 用 debug 签名
 # 场景页 scene.html 带 CSP（只允许同源脚本与资源），新增外部资源前需同步放行
-# 在 main 的 frontend/ 里直接验证构建（Android 必须带 --flavor，CAMPUS_ENV 须与 flavor 一致，否则启动即报错）：
-# flutter build apk --debug --flavor dev
-# CAMPUS_ALLOW_DEBUG_SIGNING=1 flutter build apk --release --flavor staging --dart-define=CAMPUS_ENV=staging --dart-define=CAMPUS_API=https://your-domain
-# flutter build ios --no-codesign --debug                     # 未生成 ActiveEnv.xcconfig 时按 Dev 环境构建
-# 正式出包请在移动分支用脚本，它会读取 config/<env>.json（--dart-define-from-file）并检查占位地址与签名：
+# 原生壳归 androidbranch / iosbranch 所有，main 上的 frontend/android、frontend/ios 只是早期副本：
+# 改原生代码、验证原生构建都在分支 worktree 里做（Android 必须带 --flavor，CAMPUS_ENV 须与 flavor 一致，否则启动即报错）：
+#   androidbranch：flutter build apk --debug --flavor dev
+#   iosbranch：    ./build_ios.sh dev debug
+# 出包同样用分支上的脚本，它会读取 config/<env>.json（--dart-define-from-file）并检查占位地址与签名：
 #   androidbranch：CAMPUS_API=https://your-domain ./build_android.sh <dev|staging|prod> <debug|profile|release|appbundle>
 #   iosbranch：    CAMPUS_API=https://your-domain ./build_ios.sh <dev|staging|prod> <simulator|debug|release|ipa>
 # prod release 没有 android/key.properties 时，任何 Gradle 任务（assemble / build / assembleProd / bundleRelease）都会在 preProdReleaseBuild 被拦截
@@ -127,5 +128,5 @@ flutter build web --no-web-resources-cdn
 ```
 
 > 约定：
-> 1. 修改 `frontend/web/scene.js` 后，需同步递增 `frontend/web/scene.html`、`frontend/web/scene.js`、`frontend/lib/scene/browser.dart` 与 `frontend/lib/scene/native.dart` 中的 `v=17` 版本号并重新执行 `flutter build web`，避免缓存旧脚本。
+> 1. 修改 `frontend/web/scene.js` 后，需同步递增 `frontend/web/scene.html`、`frontend/web/scene.js`、`frontend/lib/scene/browser.dart` 与 `frontend/lib/scene/native.dart` 中的 `v=18` 版本号并重新执行 `flutter build web`，避免缓存旧脚本。
 > 2. 同步代码至 `android` / `ios` 独立构建分支时，**严禁 `git merge`**，请使用仓库根目录的 `./scripts/sync_branches.sh all`（默认 dry-run）预检，再 `./scripts/sync_branches.sh --apply all` 写入 worktree，分别 analyze / 构建后各自提交。
