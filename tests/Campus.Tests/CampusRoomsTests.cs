@@ -27,6 +27,19 @@ public class CampusRoomsTests {
     }
 
     [Fact]
+    public void RetiringBookabilityBlocksOnBookingsAndInvalidatesWaitlists() {
+        var s = LegacyState();
+        Assert.Throws<InvalidDataException>(() => s.RetireRoomBookability("east203", Now));
+
+        var wid = Guid.NewGuid();
+        s.Users.Add(new Account("bob", "student", "Bob", "S1", "c1", "", "s", "h", 0, 0));
+        s.Waitlists.Add(new WaitlistEntry(wid, "main101", DateOnly.FromDateTime(Now.DateTime).AddDays(2), 600, 660, "自习", "bob", "候补中", Now));
+        s.RetireRoomBookability("main101", Now);
+        Assert.Equal("已失效", s.Waitlists.Single(w => w.Id == wid).Status);
+        Assert.Contains(s.Notifications, n => n.Recipient == "bob" && n.TargetId == wid.ToString());
+    }
+
+    [Fact]
     public void RoomTableHasUniqueIdsWithinFloorLimits() {
         var all = CampusRooms.All;
         Assert.Equal(all.Count, all.Select(r => r.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count());

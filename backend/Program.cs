@@ -1871,7 +1871,9 @@ management.MapPost(ApiRoutes.AdminBuilding, (BuildingInput b, HttpContext c) => 
         double nx = b.X ?? cur.X;
         double nz = b.Z ?? cur.Z;
         Store.Check(nx is >= -600 and <= 600 && nz is >= -600 and <= 600, "建筑场景坐标 X/Z 须在 -600 至 600 之间");
+        var bookableBefore = s.Rooms.Where(x => x.Building == cur.Id && s.IsBookableRoom(x)).ToList();
         s.Buildings[i] = cur with { Name = b.Name.Trim(), Kind = b.Kind.Trim(), Floors = b.Floors, X = nx, Z = nz };
+        foreach (var room in bookableBefore.Where(x => !s.IsBookableRoom(x))) s.RetireRoomBookability(room.Id, CampusClock.Now);
         s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "building.update", "building", cur.Id, $"修改建筑「{b.Name.Trim()}」（{b.Kind.Trim()}，{b.Floors} 层）");
     }
 }));
@@ -1895,7 +1897,12 @@ management.MapPost(ApiRoutes.AdminBuildingDelete, (KeyInput f, HttpContext c) =>
 
 management.MapPost(ApiRoutes.AdminRoom, (Room r, HttpContext c) => db.Change(s => {
     int countBefore = s.Rooms.Count;
+    var bookableBefore = s.Rooms.Where(s.IsBookableRoom).Select(x => x.Id).ToList();
     if (!s.UpsertRoom(r)) { s.NoOp = true; return; }
+    foreach (var rid in bookableBefore) {
+        var after = s.Rooms.FirstOrDefault(x => x.Id == rid);
+        if (after != null && !s.IsBookableRoom(after)) s.RetireRoomBookability(rid, CampusClock.Now);
+    }
     // 空 Id 时按「同楼同名」命中已有教室，审计要按实际结果记 create 或 update
     bool created = s.Rooms.Count > countBefore;
     var saved = created
@@ -3738,6 +3745,18 @@ class State {
     /// 只有教学楼里的教室、研讨室、自习室和图书馆开放预约（艺体中心等仍可排课，但不对外预约）。
     public bool IsBookableRoom(Room r) =>
         BookableRoomKinds.Contains(r.Kind) && Buildings.Any(b => b.Id == r.Building && b.Kind == "教学");
+
+    /// 房间改动后不再开放预约：与删教室同一口径，仍有待审或已生效预约就拒绝；候补随之失效并通知候补人。
+    public void RetireRoomBookability(string rid, DateTimeOffset now) {
+        var bkCnt = Bookings.Count(b => b.Room == rid && IsBookingOccupying(b, now));
+        Store.Check(bkCnt == 0, $"修改后 {RoomLabel(rid)} 将不再开放预约，但仍有 {bkCnt} 条待审或已生效预约，请先取消预约");
+        for (int i = 0; i < Waitlists.Count; i++) {
+            var w = Waitlists[i];
+            if (w.Room != rid || w.Status != "候补中") continue;
+            Waitlists[i] = w with { Status = "已失效" };
+            TryNotifyUser(w.Owner, "booking", "候补已失效", $"您候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）已调整为不开放预约，候补自动失效。", "bookings", w.Id.ToString());
+        }
+    }
 
     public static bool CourseMatchesWeek(int startWeek, int endWeek, int weekType, int week) =>
         week >= startWeek
