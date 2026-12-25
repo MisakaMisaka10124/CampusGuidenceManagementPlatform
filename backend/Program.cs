@@ -1322,7 +1322,7 @@ management.MapPost(ApiRoutes.AdminSemester, (SemesterInput f, HttpContext c) => 
         s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "semester.update", "semester", f.Name.Trim(),
             $"更新学期配置「{f.Name.Trim()}」：开学周一 {alignedMonday:yyyy-MM-dd}，共 {f.TotalWeeks} 周，考试周起始第 {examWeek} 周");
 
-        warnings = s.AuditCalendarAndSemesterImpact(now);
+        warnings = s.AuditCalendarAndSemesterImpact(now, notifyOwners: true);
         promoted = s.SweepAndPromoteAllWaitlists(now);
         if (warnings.Count > 0) {
             s.TryNotifyRole("admin", "system", $"学期配置变更复检发现 {warnings.Count} 项受影响记录", string.Join("；", warnings.Take(5)), "bookings");
@@ -1952,6 +1952,7 @@ management.MapPost(ApiRoutes.AdminImport, (ImportInput f, HttpContext c) => {
     var mutatedClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     var mutatedTeachers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     int distributedStudents = 0;
+    var importWarnings = new List<string>();
 
     var classes = f.Classes ?? [];
     var rooms = f.Rooms ?? [];
@@ -2051,6 +2052,7 @@ management.MapPost(ApiRoutes.AdminImport, (ImportInput f, HttpContext c) => {
             }
         }
 
+        if (semesterChanged) importWarnings = s.AuditCalendarAndSemesterImpact(now, notifyOwners: true);
         if (anyCourseScheduleChanged || semesterChanged) {
             s.SweepAndPromoteAllWaitlists(now);
         }
@@ -2084,6 +2086,7 @@ management.MapPost(ApiRoutes.AdminImport, (ImportInput f, HttpContext c) => {
         distributedStudents,
         distributedTeachers = mutatedTeachers.Count,
         results,
+        warnings = importWarnings,
         error = failed > 0 && succeeded == 0 ? $"全部 {failed} 条记录校验失败，请检查 results 明细" : null
     };
     return failed > 0 && succeeded == 0
