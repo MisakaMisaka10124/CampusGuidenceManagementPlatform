@@ -308,8 +308,19 @@ jobs:
             [[ -n "${!v}" ]] || { echo "::error::已配置 keystore，但缺少对应的 secret（${v}）"; exit 1; }
           done
           echo "${KEYSTORE_BASE64}" | base64 -d > android/release.jks
-          # key.properties 按 Java properties 解析：反斜杠要转义，否则密码里的 \ 会被吞掉
-          esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g'; }
+          # key.properties 按 Java properties（ISO-8859-1）解析：去掉首尾空白，反斜杠要转义，非 ASCII 写成 \uXXXX
+          esc() {
+            python3 - "$1" <<'PY'
+          import sys
+          v = sys.argv[1].strip().replace("\\", "\\\\")
+          b = v.encode("utf-16-be")
+          out = []
+          for i in range(0, len(b), 2):
+              u = int.from_bytes(b[i:i + 2], "big")
+              out.append(chr(u) if 0x20 <= u < 0x7f else "\\u%04x" % u)
+          sys.stdout.write("".join(out))
+          PY
+          }
           {
             echo "storeFile=release.jks"
             echo "storePassword=$(esc "${STORE_PASSWORD}")"
