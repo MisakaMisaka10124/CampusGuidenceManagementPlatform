@@ -328,62 +328,74 @@ extension Resources on _Campus {
       '': '不分配',
       for (final c in classes) safeStr(c['id']): safeStr(c['name']),
     };
-    final f = await form(
-      '创建校园账号',
-      [
-        const _Field('name', '登录账号', minLength: 2, maxLength: 32),
-        const _Field(
-          'password',
-          '初始密码',
-          hidden: true,
-          preserveWhitespace: true,
-          maxLength: 128,
-          validate: passwordRuleError,
-        ),
-        const _Field(
-          'role',
-          '账号角色',
-          initial: 'teacher',
-          options: {
-            'teacher': '教师',
-            'student': '学生',
-            'dept_admin': '院系管理员',
-            'maintainer': '维修专员',
-            'observer': '只读观察员',
-            'admin': '系统管理员',
-          },
-        ),
-        const _Field(
-          'realName',
-          '真实姓名',
-          maxLength: 64,
-          validate: personNameError,
-        ),
-        const _Field('code', '工号 / 学号', minLength: 2, maxLength: 64),
-        _Field(
-          'classId',
-          '学生所属班级',
-          initial: classes.isNotEmpty ? safeStr(classes.first['id']) : '',
-          options: classOpts,
-          optional: true,
-        ),
-        _Field(
-          'phone',
-          '手机号',
-          optional: true,
-          maxLength: 11,
-          validate: (v) => mainlandMobileError(v, optional: true),
-        ),
-      ],
-      action: '创建账号',
-    );
-    if (f == null) return;
-    if (f['role'] == 'student' && safeStr(f['classId']).trim().isEmpty) {
-      message('学生账号必须选择有效的所属班级');
-      return;
-    }
-    if (await submit(ApiPaths.adminUser, f)) {
-      message('账号已创建（首次登录将要求修改初始密码）');
+    var draft = const <String, String>{};
+    while (true) {
+      final f = await form(
+        '创建校园账号',
+        [
+          _Field('name', '登录账号', initial: draft['name'] ?? '', minLength: 2, maxLength: 32),
+          _Field(
+            'password',
+            '初始密码',
+            initial: draft['password'] ?? '',
+            hidden: true,
+            preserveWhitespace: true,
+            maxLength: 128,
+            validate: passwordRuleError,
+          ),
+          _Field(
+            'role',
+            '账号角色',
+            initial: draft['role'] ?? 'teacher',
+            options: const {
+              'teacher': '教师',
+              'student': '学生',
+              'dept_admin': '院系管理员',
+              'maintainer': '维修专员',
+              'observer': '只读观察员',
+              'admin': '系统管理员',
+            },
+          ),
+          _Field(
+            'realName',
+            '真实姓名',
+            initial: draft['realName'] ?? '',
+            maxLength: 64,
+            validate: personNameError,
+          ),
+          _Field('code', '工号 / 学号', initial: draft['code'] ?? '', minLength: 2, maxLength: 64),
+          _Field(
+            'classId',
+            '学生所属班级',
+            initial: draft['classId'] ??
+                (classes.isNotEmpty ? safeStr(classes.first['id']) : ''),
+            options: classOpts,
+            optional: true,
+          ),
+          _Field(
+            'phone',
+            '手机号',
+            initial: draft['phone'] ?? '',
+            optional: true,
+            maxLength: 11,
+            validate: (v) => mainlandMobileError(v, optional: true),
+          ),
+        ],
+        action: '创建账号',
+      );
+      if (f == null) return;
+      if (f['role'] == 'student' && safeStr(f['classId']).trim().isEmpty) {
+        message('学生账号必须选择有效的所属班级');
+        draft = f;
+        continue;
+      }
+      if (await submit(ApiPaths.adminUser, f)) {
+        message('账号已创建（首次登录将要求修改初始密码）');
+        return;
+      }
+      // 失败时带着刚填的内容重开，原因已由 submit 提示
+      if (!signed) return;
+      draft = f;
     }
   }
 
@@ -1812,23 +1824,24 @@ extension Resources on _Campus {
     }
   }
 
-  Future<void> editRoom([RowData? r]) async {
+  Future<void> editRoom([RowData? r, Map<String, String>? draft]) async {
+    String d(String key, String fallback) => draft?[key] ?? fallback;
     final f = await form(r == null ? '添加教室' : '编辑教室', [
       _Field(
         'building',
         '所属建筑',
-        initial: safeStr(r?['building']).isNotEmpty
+        initial: d('building', safeStr(r?['building']).isNotEmpty
             ? safeStr(r?['building'])
-            : (roomBuilding.isEmpty ? 'main' : roomBuilding),
+            : (roomBuilding.isEmpty ? 'main' : roomBuilding)),
         options: {
           for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
         },
       ),
-      _Field('name', '教室编号', initial: safeStr(r?['name']), maxLength: 64),
+      _Field('name', '教室编号', initial: d('name', safeStr(r?['name'])), maxLength: 64),
       _Field(
         'floor',
         '楼层',
-        initial: '${safeInt(r?['floor'], 1).clamp(1, 99)}',
+        initial: d('floor', '${safeInt(r?['floor'], 1).clamp(1, 99)}'),
         numeric: true,
         minValue: 1,
         maxValue: 99,
@@ -1836,7 +1849,7 @@ extension Resources on _Campus {
       _Field(
         'capacity',
         '座位数',
-        initial: '${safeInt(r?['capacity'], 40).clamp(1, 2000)}',
+        initial: d('capacity', '${safeInt(r?['capacity'], 40).clamp(1, 2000)}'),
         numeric: true,
         minValue: 1,
         maxValue: 2000,
@@ -1844,17 +1857,17 @@ extension Resources on _Campus {
       _Field(
         'kind',
         '教室类型',
-        initial: safeStr(r?['kind']).isNotEmpty
+        initial: d('kind', safeStr(r?['kind']).isNotEmpty
             ? safeStr(r?['kind'])
-            : '多媒体教室',
+            : '多媒体教室'),
         options: roomKindOptions(safeStr(r?['kind'])),
       ),
       _Field(
         'equipment',
         '设备配置',
-        initial: safeStr(r?['equipment']).isNotEmpty
+        initial: d('equipment', safeStr(r?['equipment']).isNotEmpty
             ? safeStr(r?['equipment'])
-            : '白板',
+            : '白板'),
         maxLength: 300,
       ),
     ]);
@@ -1880,6 +1893,9 @@ extension Resources on _Campus {
         'capacity': int.parse(f['capacity']!),
       })) {
         message(r == null ? '教室已添加' : '教室已更新');
+      } else if (signed) {
+        // 失败时带着刚填的内容重开，原因已由 submit 提示
+        editRoom(r, f);
       }
     }
   }
@@ -2046,8 +2062,11 @@ extension Resources on _Campus {
         'weekType': int.parse(f['weekType']!),
       })) {
         message('课程已保存');
+        return;
       }
-      return;
+      // 失败时带着刚填的内容重开，原因已由 submit 提示
+      if (!signed) return;
+      draft = f;
     }
   }
 
@@ -2204,6 +2223,7 @@ extension Resources on _Campus {
     if (_inFlightSubmits.contains(ApiPaths.book)) return;
     _inFlightSubmits.add(ApiPaths.book);
     final rep = int.tryParse(f['repeatWeeks'] ?? '1') ?? 1;
+    String? retryPurpose;
     try {
       final res = await api.send(ApiPaths.book, {
         'room': snapRoomId,
@@ -2272,11 +2292,17 @@ extension Resources on _Campus {
         );
       } else {
         message(e.message);
+        retryPurpose = f['purpose'];
       }
     } catch (e) {
       message(e.toString().replaceFirst('Exception: ', ''));
+      retryPurpose = f['purpose'];
     } finally {
       _inFlightSubmits.remove(ApiPaths.book);
+    }
+    // 被拒后带着刚填的用途重开；时段已不可约时 reserve 开头的检查会直接提示
+    if (retryPurpose != null && signed) {
+      reserve(r, initialPurpose: retryPurpose);
     }
   }
 
