@@ -18,6 +18,10 @@ Xcode 直接运行时 Debug 默认 dev、Release 默认 prod；`build_ios.sh` �
 
 主机位与网络位统一在 `lib/api_config.dart`（`ApiHost` / `ApiPaths`）维护，本分支 `lib/` 由 main 的 `frontend/lib/` 镜像同步，不要在分支上单独改。
 
+原生壳（`ios/`）归本分支所有，改动直接在这里提交并在这里构建验证。`LocalSigning.xcconfig` 最后被引入，写在里面的设置会覆盖所有配置；只有团队无法使用默认 Bundle ID 时才改 `CAMPUS_BUNDLE_ID`，并保留 `.dev` 后缀，避免调试包覆盖正式包。`build_ios.sh` 被强制中断留下的 `ActiveEnv.xcconfig` 会在下次运行时自动清理。
+
+权限：`Info.plist` 声明相机（扫码）与相册（选二维码图片）用途说明，`RunnerTests` 会检查这几项与 `CampusEnv` 是否存在（`xcodebuild test` 需要本机装有 iOS 模拟器运行时）。三维场景页面加载失败或 WebContent 进程连续崩溃 3 次会通知 Dart 显示重试，页面成功加载后计数清零。
+
 ## 编译命令
 
 使用一键构建脚本：
