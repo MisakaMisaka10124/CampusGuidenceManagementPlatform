@@ -17,8 +17,8 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.FileProviders;
 
 var rawAdminEnv = Environment.GetEnvironmentVariable("CAMPUS_ADMIN_PASSWORD");
-if (rawAdminEnv != null && (string.IsNullOrWhiteSpace(rawAdminEnv) || rawAdminEnv.Length < 8)) {
-    throw new InvalidOperationException("环境变量 CAMPUS_ADMIN_PASSWORD 不能为空且长度须至少为 8 位。");
+if (rawAdminEnv != null && (string.IsNullOrWhiteSpace(rawAdminEnv) || rawAdminEnv.Length > 128 || !Store.HasLetterAndDigit(rawAdminEnv))) {
+    throw new InvalidOperationException("环境变量 CAMPUS_ADMIN_PASSWORD 须同时包含英文字母和数字，且不超过 128 位。");
 }
 
 // 1. Standard time calibration runs asynchronously inside MidnightNtpCalibrationWorker so server startup never blocks
@@ -335,12 +335,12 @@ app.MapPost(ApiRoutes.Register, async (RegisterInput f, HttpContext c) => {
     var userName = (f.Name ?? "").Trim();
     var pwd = f.Password ?? "";
     Store.Check(userName.Length is >= 2 and <= 32, "登录账号需 2 至 32 个字符");
-    Store.Check(pwd.Length is >= 8 and <= 128, "登录密码需 8 至 128 位");
-    Store.Text(f.RealName, max: 64, label: "真实姓名");
+    Store.Password(pwd, "登录密码");
+    Store.PersonName(f.RealName, "真实姓名");
     var code = (f.Code ?? "").Trim();
     Store.Check(code.Length is >= 2 and <= 64, "请填写 2 至 64 位有效学号");
     var phone = (f.Phone ?? "").Trim();
-    Store.Check(phone.Length is >= 7 and <= 20, "请填写有效的手机号");
+    Store.Check(Store.IsMainlandMobile(phone), "请填写有效的大陆手机号");
     // 字段先校验，填错时不浪费验证码
     var cid = AuthHelper.ReadClientCookie(c);
     if (!CaptchaBank.VerifyAndConsume(f.CaptchaId, f.CaptchaCode, ip, cid, "register")) {
@@ -375,7 +375,7 @@ app.MapPost(ApiRoutes.Password, async (PasswordChange f, HttpContext c) => {
     }
     var oldPwd = f.OldPassword ?? "";
     var newPwd = f.NewPassword ?? "";
-    Store.Check(newPwd.Length is >= 8 and <= 128, "新密码需 8 至 128 位");
+    Store.Password(newPwd, "新密码");
     Store.Check(newPwd != oldPwd, "新密码不能与原密码相同");
 
     var current = db.Read(s => s.FindUser(userName));
@@ -408,9 +408,9 @@ app.MapPost(ApiRoutes.Profile, (ProfileInput f, HttpContext c) => db.Change(s =>
     var i = s.Users.FindIndex(u => string.Equals(u.Name, c.User.Identity?.Name, StringComparison.OrdinalIgnoreCase));
     Store.Check(i >= 0, "账号不存在");
     var phone = (f.Phone ?? "").Trim();
-    Store.Check(phone.Length == 0 || phone.Length is >= 7 and <= 20, "手机号格式无效");
+    Store.Check(phone.Length == 0 || Store.IsMainlandMobile(phone), "请填写有效的大陆手机号");
     var real = string.IsNullOrWhiteSpace(f.RealName) ? s.Users[i].RealName : f.RealName.Trim();
-    Store.Text(real, max: 64, label: "姓名");
+    Store.PersonName(real, "姓名");
     s.Users[i] = s.Users[i] with { RealName = real, Phone = phone };
     var uid = s.Users[i].Name;
     for (int k = 0; k < s.Courses.Count; k++) {
@@ -1400,13 +1400,13 @@ management.MapPost(ApiRoutes.AdminUser, (AdminCreateUserInput f, HttpContext c) 
     var pwd = f.Password ?? "";
     var role = (f.Role ?? "").Trim();
     Store.Check(userName.Length is >= 2 and <= 32, "账号需 2 至 32 个字符");
-    Store.Check(pwd.Length is >= 8 and <= 128, "初始密码需 8 至 128 位");
+    Store.Password(pwd, "初始密码");
     Store.Check(role is "student" or "teacher" or "admin" or "dept_admin" or "maintainer" or "observer", "角色无效");
-    Store.Text(f.RealName, max: 64, label: "真实姓名");
+    Store.PersonName(f.RealName, "真实姓名");
     var code = (f.Code ?? "").Trim();
     Store.Check(code.Length is >= 2 and <= 64, "学号/工号需 2 至 64 位");
     var phone = (f.Phone ?? "").Trim();
-    Store.Check(phone.Length == 0 || phone.Length is >= 7 and <= 20, "手机号格式无效");
+    Store.Check(phone.Length == 0 || Store.IsMainlandMobile(phone), "请填写有效的大陆手机号");
     var rawCid = role == "student" ? (f.ClassId ?? "").Trim() : "";
     var account = Account.Create(userName, pwd, role, f.RealName.Trim(), code, rawCid, phone, mustChangePassword: 1);
 
@@ -1437,7 +1437,7 @@ management.MapPost(ApiRoutes.AdminUserResetPassword, (AdminResetPasswordInput f,
     }
     bool generated = string.IsNullOrWhiteSpace(f.NewPassword);
     var tempPwd = generated ? Store.GenerateStrongPassword() : f.NewPassword!;
-    Store.Check(tempPwd.Length is >= 8 and <= 128, "重置密码需 8 至 128 位");
+    Store.Password(tempPwd, "重置密码");
     var (newSalt, newHash) = Account.ComputePasswordHash(tempPwd);
 
     string canonicalName = "";
@@ -1509,16 +1509,16 @@ management.MapPost(ApiRoutes.AdminImportUsers, (BatchUsersInput f, HttpContext c
             prepared[idx] = (rowNo, r, "", null, "安全限制：禁止通过批量注册创建管理员（admin）账号，请使用单账号管理入口逐个审批创建");
         } else if (role is not ("student" or "teacher")) {
             prepared[idx] = (rowNo, r, "", null, $"无效角色：{r.Role}（批量注册仅支持 student/teacher）");
-        } else if (string.IsNullOrWhiteSpace(real) || real.Length > 64) {
-            prepared[idx] = (rowNo, r, "", null, "真实姓名需为 1 至 64 字");
+        } else if (!Store.IsPersonName(real)) {
+            prepared[idx] = (rowNo, r, "", null, "真实姓名只能使用中文或英文字母");
         } else if (code.Length is < 2 or > 64) {
             prepared[idx] = (rowNo, r, "", null, "学号或工号需为 2 至 64 位");
-        } else if (pwd.Length is < 8 or > 128) {
-            prepared[idx] = (rowNo, r, "", null, "初始密码长度需为 8 至 128 位");
+        } else if (pwd.Length > 128 || !Store.HasLetterAndDigit(pwd)) {
+            prepared[idx] = (rowNo, r, "", null, "初始密码须同时包含英文字母和数字，且不超过 128 位");
         } else if (r.Password != null && pwd.Length > 0 && pwd[0] is '=' or '+' or '-' or '@') {
             prepared[idx] = (rowNo, r, "", null, "初始密码不能以 = + - @ 开头（导出的 CSV 在 Excel 中会被当成公式）");
-        } else if (phone.Length > 0 && phone.Length is < 7 or > 20) {
-            prepared[idx] = (rowNo, r, "", null, "手机号长度需为 7 至 20 位");
+        } else if (phone.Length > 0 && !Store.IsMainlandMobile(phone)) {
+            prepared[idx] = (rowNo, r, "", null, "手机号须为有效的大陆手机号");
         } else {
             validTasks.Add((idx, rowNo, r, uName, role, real, code, (r.ClassId ?? "").Trim(), phone, pwd));
         }
@@ -3112,10 +3112,10 @@ sealed class MidnightNtpCalibrationWorker : BackgroundService {
     }
 }
 
-/// C5: Cached Open-Meteo weather proxy with graceful offline fallback (15-min TTL, 2.5s timeout).
+/// C5: Cached Open-Meteo weather proxy with graceful offline fallback (15-min TTL, 8s timeout).
 static class CampusWeatherService {
     static readonly SemaphoreSlim gate = new(1, 1);
-    static readonly HttpClient http = new(CreateHandler()) { Timeout = TimeSpan.FromMilliseconds(2500) };
+    static readonly HttpClient http = new(CreateHandler()) { Timeout = TimeSpan.FromSeconds(8) };
 
     internal static SocketsHttpHandler CreateHandler() => new() {
         AllowAutoRedirect = false,
@@ -3124,6 +3124,8 @@ static class CampusWeatherService {
     static DateTimeOffset cachedAt = DateTimeOffset.MinValue;
     static WeatherCore? cached;
     static WeatherLocation? cachedFor;
+    static WeatherCore? lastLive;
+    static WeatherLocation? lastLiveFor;
 
     public static string CurrentDayPhase(DateTimeOffset now) {
         int h = now.ToOffset(CampusClock.ZoneOffset).Hour;
@@ -3172,16 +3174,30 @@ static class CampusWeatherService {
                 if (resp.IsSuccessStatusCode) {
                     using var stream = await resp.Content.ReadAsStreamAsync(ct);
                     using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
-                    if (doc.RootElement.TryGetProperty("current", out var cur)) {
-                        double temp = cur.TryGetProperty("temperature_2m", out var tp) ? tp.GetDouble() : 22.0;
+                    if (doc.RootElement.TryGetProperty("current", out var cur)
+                        && cur.TryGetProperty("temperature_2m", out var tp)
+                        && tp.TryGetDouble(out var temp)) {
                         int wmo = cur.TryGetProperty("weather_code", out var wc) && wc.TryGetInt32(out var code) ? code : -1;
                         var (cond, label) = MapWmoCode(wmo);
                         cached = new WeatherCore("open-meteo", cond, label, Math.Round(temp, 1), wmo, now.ToString("O", CultureInfo.InvariantCulture));
                         cachedAt = now;
+                        lastLive = cached;
+                        lastLiveFor = loc;
                         return WithPhase(cached, loc, now);
                     }
+                    Console.Error.WriteLine("[天气] Open-Meteo 应答里没有当前温度");
+                } else {
+                    Console.Error.WriteLine($"[天气] Open-Meteo 返回 HTTP {(int)resp.StatusCode}");
                 }
-            } catch { }
+            } catch (Exception ex) {
+                Console.Error.WriteLine($"[天气] 拉取实时气象失败：{ex.Message}");
+            }
+
+            if (lastLive != null && lastLiveFor == loc) {
+                cached = lastLive;
+                cachedAt = now.AddMinutes(-12); // 仍显示上次实时读数，3 分钟后再试
+                return WithPhase(cached, loc, now);
+            }
 
             cached = new WeatherCore("offline", "clear", "晴朗（离线默认）", 22.0, 0, now.ToString("O", CultureInfo.InvariantCulture));
             cachedAt = now.AddMinutes(-12); // Retry online sooner (in 3 min) when offline
@@ -5261,6 +5277,53 @@ class Store : IDisposable {
 
     public static void Text(string? v, int max = 300, string label = "字段") =>
         Check(!string.IsNullOrWhiteSpace(v) && v.Trim().Length <= max, $"{label}需为 1 至 {max} 字");
+
+    public static bool HasLetterAndDigit(string? password) {
+        if (string.IsNullOrEmpty(password)) return false;
+        bool letter = false, digit = false;
+        foreach (var ch in password) {
+            if (ch is >= 'A' and <= 'Z' or >= 'a' and <= 'z') letter = true;
+            else if (ch is >= '0' and <= '9') digit = true;
+            if (letter && digit) return true;
+        }
+        return false;
+    }
+
+    public static void Password(string? password, string label = "密码") {
+        var pwd = password ?? "";
+        Check(pwd.Length is >= 1 and <= 128 && HasLetterAndDigit(pwd), $"{label}须同时包含英文字母和数字，且不超过 128 位");
+    }
+
+    public static bool IsPersonName(string? name) {
+        var value = (name ?? "").Trim();
+        if (value.Length is < 1 or > 64) return false;
+        bool sawLetter = false;
+        bool prevSpace = true;
+        foreach (var ch in value) {
+            if (ch == ' ') {
+                if (prevSpace) return false;
+                prevSpace = true;
+                continue;
+            }
+            bool letter = ch is >= 'A' and <= 'Z' or >= 'a' and <= 'z' || ch is >= '\u4e00' and <= '\u9fff';
+            if (!letter) return false;
+            sawLetter = true;
+            prevSpace = false;
+        }
+        return sawLetter && !prevSpace;
+    }
+
+    public static void PersonName(string? name, string label = "姓名") =>
+        Check(IsPersonName(name), $"{label}只能使用中文或英文字母");
+
+    public static bool IsMainlandMobile(string? phone) {
+        var value = (phone ?? "").Trim();
+        if (value.Length != 11 || value[0] != '1' || value[1] is < '3' or > '9') return false;
+        for (int i = 2; i < value.Length; i++) {
+            if (value[i] is < '0' or > '9') return false;
+        }
+        return true;
+    }
 
     public static void Slot(int a, int b) =>
         Check(a >= 0 && b <= 1440 && a < b, "结束时间应晚于开始时间");

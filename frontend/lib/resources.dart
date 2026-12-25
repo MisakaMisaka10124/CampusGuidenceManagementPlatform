@@ -14,6 +14,7 @@ class _Field {
   final bool decimal;
   final num? minValue;
   final num? maxValue;
+  final String? Function(String value)? validate;
 
   const _Field(
     this.key,
@@ -31,6 +32,7 @@ class _Field {
     this.decimal = false,
     this.minValue,
     this.maxValue,
+    this.validate,
   });
 
   /// 初始值与校验同一口径：去空白、超长截断，选项不在列表里时落到第一个有效选项。
@@ -151,6 +153,10 @@ extension Resources on _Campus {
                                   return '${f.label}不能大于 ${f.maxValue}';
                                 }
                               }
+                              if (f.validate != null &&
+                                  (check.isNotEmpty || !f.optional)) {
+                                return f.validate!(check);
+                              }
                               return null;
                             },
                           )
@@ -256,8 +262,8 @@ extension Resources on _Campus {
             initial: draft['newPassword'] ?? '',
             hidden: true,
             preserveWhitespace: true,
-            minLength: 8,
             maxLength: 128,
+            validate: passwordRuleError,
           ),
         ],
         action: '更新密码',
@@ -301,13 +307,15 @@ extension Resources on _Campus {
         '姓名',
         initial: safeStr(data?['realName']),
         maxLength: 64,
+        validate: personNameError,
       ),
       _Field(
         'phone',
         '手机号',
         initial: safeStr(data?['phone']),
         optional: true,
-        maxLength: 20,
+        maxLength: 11,
+        validate: (v) => mainlandMobileError(v, optional: true),
       ),
     ]);
     if (f != null && await submit(ApiPaths.profile, f)) {
@@ -329,8 +337,8 @@ extension Resources on _Campus {
           '初始密码',
           hidden: true,
           preserveWhitespace: true,
-          minLength: 8,
           maxLength: 128,
+          validate: passwordRuleError,
         ),
         const _Field(
           'role',
@@ -345,7 +353,12 @@ extension Resources on _Campus {
             'admin': '系统管理员',
           },
         ),
-        const _Field('realName', '真实姓名', maxLength: 64),
+        const _Field(
+          'realName',
+          '真实姓名',
+          maxLength: 64,
+          validate: personNameError,
+        ),
         const _Field('code', '工号 / 学号', minLength: 2, maxLength: 64),
         _Field(
           'classId',
@@ -354,7 +367,13 @@ extension Resources on _Campus {
           options: classOpts,
           optional: true,
         ),
-        const _Field('phone', '手机号', optional: true, maxLength: 20),
+        _Field(
+          'phone',
+          '手机号',
+          optional: true,
+          maxLength: 11,
+          validate: (v) => mainlandMobileError(v, optional: true),
+        ),
       ],
       action: '创建账号',
     );
@@ -4464,9 +4483,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                 onChanged: (v) => password = v,
                 validator: (v) {
                   if (v == null || v.isEmpty) return '请输入密码';
-                  if (isRegister && (v.length < 8 || v.length > 128)) {
-                    return '注册密码长度须为 8 至 128 位';
-                  }
+                  if (isRegister) return passwordRuleError(v);
                   return null;
                 },
               ),
@@ -4476,8 +4493,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                   enabled: !submitting,
                   decoration: const InputDecoration(labelText: '真实姓名'),
                   onChanged: (v) => realName = v.trim(),
-                  validator: (v) =>
-                      (v == null || v.trim().isEmpty) ? '请填写真实姓名' : null,
+                  validator: (v) => personNameError(v ?? ''),
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
@@ -4492,8 +4508,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                   enabled: !submitting,
                   decoration: const InputDecoration(labelText: '手机号'),
                   onChanged: (v) => phone = v.trim(),
-                  validator: (v) =>
-                      (v == null || v.trim().length < 7) ? '请填写有效手机号' : null,
+                  validator: (v) => mainlandMobileError(v ?? ''),
                 ),
                 const SizedBox(height: 12),
                 if (classMap.isNotEmpty)

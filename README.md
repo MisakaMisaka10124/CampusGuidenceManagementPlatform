@@ -19,7 +19,7 @@ cd ..
 dotnet run --project backend/Campus.csproj --urls http://localhost:5180
 ```
 
-浏览器打开 http://localhost:5180 。`dotnet run` 时首次启动默认在当前工作目录创建 `data/campus.db`（在仓库根目录运行即 `./data/campus.db`）；发布的单文件包默认放在可执行文件旁的 `data/`；两者都可用 `CAMPUS_DATA` 指定其他目录，管理员账号 `admin` 及演示教师/学生账号（`teacher01`、`student01`）均会随机生成 12 位高熵初始密码并在终端打印一次，首次登录强制要求修改密码。也可以在首次启动前设置不少于 8 位的 `CAMPUS_ADMIN_PASSWORD` 指定管理员初始密码。学生可在登录窗口自助注册；教师账号由管理员统一创建或批量导入。
+浏览器打开 http://localhost:5180 。`dotnet run` 时首次启动默认在当前工作目录创建 `data/campus.db`（在仓库根目录运行即 `./data/campus.db`）；发布的单文件包默认放在可执行文件旁的 `data/`；两者都可用 `CAMPUS_DATA` 指定其他目录，管理员账号 `admin` 及演示教师/学生账号（`teacher01`、`student01`）均会随机生成 12 位高熵初始密码并在终端打印一次，首次登录强制要求修改密码。也可以在首次启动前设置 `CAMPUS_ADMIN_PASSWORD` 指定管理员初始密码，须同时包含英文字母和数字。学生可在登录窗口自助注册；教师账号由管理员统一创建或批量导入。
 
 开发与验证使用 Flutter 3.50.1（Dart `^3.13.0`）和 .NET 10，CI 与发布流水线的版本统一记录在 `.github/tool-versions.env`：
 - Web 根目录：依次查找内容根目录与可执行文件旁的 `../frontend/build/web`（取第一个含 `index.html` 的），可用 `CAMPUS_WEB_ROOT` 指定；启动日志会打印实际使用的 Web 根目录与数据目录。

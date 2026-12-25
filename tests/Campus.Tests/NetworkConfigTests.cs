@@ -15,6 +15,7 @@ public class NetworkConfigTests {
 
     [Theory]
     [InlineData("1.1.1.1")]
+    [InlineData("198.18.0.125")]
     [InlineData("2606:4700:4700::1111")]
     public void PublicAddressesAreAllowed(string ip) {
         Assert.False(NetworkConfig.IsPrivateAddress(IPAddress.Parse(ip)));

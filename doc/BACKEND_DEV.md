@@ -87,7 +87,7 @@ tests/Campus.Tests/           # xUnit 测试（预约审核、问答与只读命
 
 - **环境变量**：
   - `CAMPUS_DATA`：SQLite 数据、在线快照目录（`snapshots/`）与 DataProtection 密钥目录（默认 `./data`，推荐设置为 `backend/data`）。
-  - `CAMPUS_ADMIN_PASSWORD`：可选指定首次初始化管理员密码；若显式传入空/纯空白字符串，服务将直接拦截拒绝启动；未设置则随机生成 12 位高熵口令并在控制台单次打印。
+  - `CAMPUS_ADMIN_PASSWORD`：可选指定首次初始化管理员密码，须同时包含英文字母和数字、不超过 128 位；若显式传入空/纯空白或不满足该规则，服务将直接拦截拒绝启动；未设置则随机生成 12 位高熵口令并在控制台单次打印。
   - `CAMPUS_MYSQL_CONNECTION`：MySQL 模式必填连接串。
   - `CAMPUS_LLM_ENDPOINT` / `CAMPUS_LLM_MODEL` / `CAMPUS_LLM_API_KEY`：可选外部大模型只读润色配置（亦可在管理员运营配置中心动态配置，经 `IDataProtector` 加密存储，接口绝不向前端回传明文密钥；未配置或超时自动降级本地规则引擎）。
   - `CAMPUS_SSO_ISSUER` / `CAMPUS_SSO_PROVIDER`：仅作为元数据回显；统一身份认证尚未实现。
@@ -103,7 +103,7 @@ tests/Campus.Tests/           # xUnit 测试（预约审核、问答与只读命
   - 首次初始化与旧库迁移自动轮换历史弱口令，标记 `MustChangePassword = 1`；自助注册仅允许 `student` 角色；`SessionVersion` 实现会话级即时吊销；图形验证码绑定 IP/Cookie/用途并全量限流；登录先按 IP 限流、再校验验证码，同一账号 60 秒内失败 6 次返回 429；`MustChangePassword` 账号在改密前只能访问会话、状态、授时、验证码、天气等白名单接口（覆盖所有 HTTP 方法）。
   - 用户鉴权（Cookie 校验、权限判断、改密闸门）只读取 Users 表，并在单次请求内缓存，不再整库加载。
   - 访客只读快照中教师账号替换为别名，教师姓名为空时显示「任课教师」；问答对访客不做账号匹配。
-  - 天气外呼、LLM 端点等出站地址统一经 `IsPrivateAddress` 拦截内网、回环、链路本地、NAT64、组播与文档保留网段。
+  - 天气外呼、LLM 端点等出站地址统一经 `IsPrivateAddress` 拦截内网、回环、链路本地、NAT64、组播与文档保留网段。解析结果里的内网地址会被跳过，公网地址优先走 IPv4，单个地址最多等 3 秒。`198.18.0.0/15` 不拦截，以便本机 Clash 等代理的 fake-ip 仍能访问 Open-Meteo。天气请求超时 8 秒；刷新失败时若已有上次实时读数则继续显示该读数，否则才回退离线默认。
   - 开放同步接口 `/api/open/sync/snapshot` 使用 `X-API-Key` 请求头经 SHA-256 哈希与 `CryptographicOperations.FixedTimeEquals` 常量时间比对校验，并按 IP 限流（60 秒 30 次），`LastUsed` 每 5 分钟最多写回一次。
   - 统一异常处理中间件将异常规范映射为 JSON `400/409/415/500`，全站注入安全响应头。
 
@@ -115,10 +115,10 @@ tests/Campus.Tests/           # xUnit 测试（预约审核、问答与只读命
 | 方法 | 路径 | 权限 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/time` | 公开 | 返回后端 NTP 校准后的标准时间与偏差信息（`calibrated` 标明是否曾成功校准） |
-| `GET` | `/api/weather` | 公开 | 15 分钟缓存的 Open-Meteo 校园实时气象与昼夜阶段代理（离线自动降级） |
+| `GET` | `/api/weather` | 公开 | 15 分钟缓存的 Open-Meteo 校园实时气象与昼夜阶段代理；刷新失败时优先沿用上次实时读数，否则离线降级 |
 | `GET` | `/api/state` | 公开（登录后返回个人/管理视图） | 单一数据源全量状态（通知带 `expired` 字段：预约已结束、审批人视角下已处理或记录已不存在的预约通知转入历史，不计入未读；含 `version`、`timeCalibration`、`semester`、`calendarEvents`、`buildings`、`rooms`、`courses`、`classes`、`announcements`、`bookings`、`busy`、`waitlists`、`repairs`、`maintenance`、`notifications`、`evacuationPlans`、`permissions`、`opsConfig`） |
 | `GET` | `/api/captcha?purpose=login\|register` | 公开（限流） | 获取图形验证码（BMP Base64 + `id`） |
-| `POST` | `/api/login` / `/api/register` | 公开（限流） | 登录与在校学生自助注册 |
+| `POST` | `/api/login` / `/api/register` | 公开（限流） | 登录与在校学生自助注册。注册姓名只能是中文或英文字母，手机号须为大陆 11 位号码，密码须同时包含英文字母和数字 |
 | `GET` | `/api/open/sync/snapshot` | `X-API-Key` | 外部教务/BI 只读同步快照（按密钥 `scope` 返回教学楼/教室/班级/课表/校历） |
 | `GET` / `POST` | `/api/sso/status` / `/api/sso/callback` | 公开 | 统一身份认证未实现：status 返回 `implemented=false` 与说明，callback 固定返回 501 |
 

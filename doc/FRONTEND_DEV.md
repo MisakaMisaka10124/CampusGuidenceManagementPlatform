@@ -10,9 +10,10 @@
 ```text
 frontend/
 ├── pubspec.yaml                  # 依赖声明、字体（Campus Sans）、三维资产打包配置与版本号（当前 1.1.4+114）
-├── test/                         # 单元与组件测试（flutter test）：公告范围、预约模板、Cookie 合并、边缘右滑返回、格式化、键盘弹窗、导航数据、扫码、分享链接、照片压缩、授时
+├── test/                         # 单元与组件测试（flutter test）：账号规则、公告范围、预约模板、Cookie 合并、边缘右滑返回、格式化、键盘弹窗、导航数据、扫码、分享链接、照片压缩、授时
 ├── lib/
 │   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含 RBAC hasPermission、O(1) 索引缓存与局部刷新）、锚定小窗（天气/问答/疏散，`showMiniWindow` 与导航等浮层互斥）、全局搜索、通知中心、建筑目录
+│   ├── account_rules.dart        # 姓名（仅中文或英文字母）、大陆手机号、密码（须同时含英文字母和数字）校验
 │   ├── design.dart               # Apple HIG Liquid Glass 设计系统（HigTokens、CampusPalette、Glass、GlassCircleButton、GlassButton、GlassSelectField、GlassSegmentedControl、GlassDialog、GlassSkeletonView、GlassEmptyState）
 │   ├── glass_web.dart            # Web 端深色偏好/预约模板持久化、文本导出(.ics/.csv)、压缩图片上传（报修照片）与深链 URL 读写
 │   ├── glass_native.dart         # 原生端应用私有支持目录偏好/预约模板持久化、文本读取、深链辅助，以及报修拍照/相册选图（`image_picker`）

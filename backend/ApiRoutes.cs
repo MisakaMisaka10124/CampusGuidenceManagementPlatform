@@ -63,26 +63,33 @@ static class NetworkConfig {
             || (b[0] == 172 && b[1] is >= 16 and <= 31)
             || (b[0] == 192 && b[1] == 168)
             || (b[0] == 192 && b[1] == 0 && b[2] is 0 or 2)
-            || (b[0] == 198 && b[1] is 18 or 19)
             || (b[0] == 198 && b[1] == 51 && b[2] == 100)
             || (b[0] == 203 && b[1] == 0 && b[2] == 113)
             || (b[0] == 100 && b[1] is >= 64 and <= 127);
     }
 
-    /// SocketsHttpHandler.ConnectCallback：在真正建连时校验解析出的 IP，防止域名解析到内网绕过校验。
+    /// SocketsHttpHandler.ConnectCallback：跳过内网地址，优先 IPv4。
+    /// 单个地址最多等 3 秒，避免服务器上 IPv6 不通时把整次天气请求拖到超时。
     public static async ValueTask<Stream> ConnectPublicOnlyAsync(SocketsHttpConnectionContext ctx, CancellationToken ct) {
         var addresses = await Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, ct);
-        if (addresses.Length == 0 || addresses.Any(IsPrivateAddress)) {
+        var usable = addresses
+            .Where(a => !IsPrivateAddress(a))
+            .OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
+            .ToArray();
+        if (usable.Length == 0) {
             throw new HttpRequestException($"拒绝连接内网或本机地址：{ctx.DnsEndPoint.Host}");
         }
         Exception? last = null;
-        foreach (var address in addresses) {
+        foreach (var address in usable) {
             var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
             try {
-                await socket.ConnectAsync(new IPEndPoint(address, ctx.DnsEndPoint.Port), ct);
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attempt.CancelAfter(TimeSpan.FromSeconds(3));
+                await socket.ConnectAsync(new IPEndPoint(address, ctx.DnsEndPoint.Port), attempt.Token);
                 return new NetworkStream(socket, ownsSocket: true);
-            } catch (Exception ex) when (ex is SocketException or IOException) {
+            } catch (Exception ex) when (ex is SocketException or IOException or OperationCanceledException) {
                 socket.Dispose();
+                if (ct.IsCancellationRequested) throw;
                 last = ex;
             } catch {
                 socket.Dispose();

@@ -10,6 +10,7 @@ import 'package:flutter/services.dart'
 import 'package:material_ui/material_ui.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
+import 'account_rules.dart';
 import 'announcement_scope.dart';
 import 'api.dart';
 import 'booking_template_store.dart';
