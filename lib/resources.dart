@@ -228,7 +228,7 @@ extension Resources on _Campus {
     }
     if (f != null) {
       if (await submit(ApiPaths.password, f)) {
-        message('密码已安全更新，历史旧会话已失效');
+        message('密码已修改');
       } else if (forced && mustChangePassword) {
         await changePassword(forced: true);
       }
@@ -467,7 +467,7 @@ extension Resources on _Campus {
       final ok = await confirmAction(
         title: '确认重置用户密码',
         body:
-            '确定要为账号「$targetName（${safeStr(chosen['realName'])}）」生成新的随机临时密码吗？旧会话将立即吊销，且该用户下次登录时必须修改密码。',
+            '确定重置「$targetName（${safeStr(chosen['realName'])}）」的密码吗？',
         confirmText: '确认重置',
       );
       if (!ok) return;
@@ -536,7 +536,7 @@ extension Resources on _Campus {
     if (f['action'] == 'delete') {
       final ok = await confirmAction(
         title: '确认永久删除用户',
-        body: '确定要删除账号「$targetName（${safeStr(chosen['realName'])}）」吗？若其名下仍关联授课或未完成预约，系统将自动拦截保护。',
+        body: '确定删除账号「$targetName（${safeStr(chosen['realName'])}）」吗？',
         confirmText: '确认删除',
       );
       if (ok && await submit(ApiPaths.adminUserDelete, {'id': targetName})) {
@@ -545,7 +545,7 @@ extension Resources on _Campus {
       return;
     }
     if (f['role'] == 'student' && safeStr(f['classId']).trim().isEmpty) {
-      message('将账号设为学生时，必须指定有效的所属班级');
+      message('请选择学生所属班级');
       return;
     }
     if (await submit(ApiPaths.adminRole, {
@@ -999,7 +999,7 @@ extension Resources on _Campus {
         mimeType: 'text/calendar;charset=utf-8',
       );
       if (saved != null && saved.isNotEmpty) {
-        message('已开始下载 $saved，可导入系统日历（已跳过法定节假日）');
+        message('已下载 $saved');
       } else {
         await Clipboard.setData(ClipboardData(text: ics));
         message('当前终端不支持直接保存文件，已将 .ics 日历内容复制到剪贴板；请在电脑上保存为 .ics 文件后导入日历');
@@ -1103,7 +1103,7 @@ extension Resources on _Campus {
                                     child: Text(
                                       '置顶',
                                       style: TextStyle(
-                                        fontSize: 11.5,
+                                        fontSize: HigTokens.footnote,
                                         fontWeight: FontWeight.w700,
                                         color: pal.busyColor,
                                       ),
@@ -1122,7 +1122,7 @@ extension Resources on _Campus {
                                     child: Text(
                                       scopeText,
                                       style: TextStyle(
-                                        fontSize: 11.5,
+                                        fontSize: HigTokens.footnote,
                                         fontWeight: FontWeight.w600,
                                         color: pal.ink,
                                       ),
@@ -1141,7 +1141,7 @@ extension Resources on _Campus {
                                     child: Text(
                                       schedStatus,
                                       style: TextStyle(
-                                        fontSize: 11.5,
+                                        fontSize: HigTokens.footnote,
                                         fontWeight: FontWeight.w700,
                                         color: pal.warnColor,
                                       ),
@@ -1162,7 +1162,7 @@ extension Resources on _Campus {
                                 '${publishAt.isNotEmpty ? '定时发布：$publishAt' : ''}'
                                 '${publishAt.isNotEmpty && expiresAt.isNotEmpty ? ' · ' : ''}'
                                 '${expiresAt.isNotEmpty ? '自动下架：$expiresAt' : ''}',
-                                size: 12.5,
+                                size: HigTokens.footnote,
                                 color: pal.muted,
                                 tabularFigures: true,
                               ),
@@ -1439,7 +1439,7 @@ extension Resources on _Campus {
                             isEdit
                                 ? '公告已更新'
                                 : (pubCtrl.text.trim().isNotEmpty
-                                    ? '定时公告已创建，到达发布时间后自动对目标受众生效'
+                                    ? '定时公告已创建'
                                     : '公告已发布并推送至目标通知中心'),
                           );
                         } else if (c.mounted) {
@@ -1689,7 +1689,7 @@ extension Resources on _Campus {
         'endWeek': int.parse(f['endWeek']!),
         'weekType': int.parse(f['weekType']!),
       })) {
-        message('课程已保存（含周次与单双周），并已向关联师生推送课表通知');
+        message('课程已保存');
       }
     }
   }
@@ -1760,12 +1760,12 @@ extension Resources on _Campus {
 
   Future<void> reserve(RowData r, {String initialPurpose = ''}) async {
     if (!isBookableRoom(r)) {
-      message('只有教学楼的教室、研讨室和自习室可以预约');
+      message('只有教室、自习室、研讨室和图书馆可以预约');
       return;
     }
     if (!await signedIn()) return;
     if (mustChangePassword) {
-      message('当前账号需先修改初始密码，完成修改后方可预约');
+      message('请先修改初始密码');
       changePassword(forced: true);
       return;
     }
@@ -1882,7 +1882,7 @@ extension Resources on _Campus {
 
   Future<void> joinWaitlist(RowData r) async {
     if (!isBookableRoom(r)) {
-      message('只有教学楼的教室、研讨室和自习室可以预约');
+      message('只有教室、自习室、研讨室和图书馆可以预约');
       return;
     }
     if (!await signedIn()) return;
@@ -2138,7 +2138,7 @@ extension Resources on _Campus {
                     if (await confirmAction(
                       title: '确认删除教室空间',
                       body:
-                          '确定要删除「${roomName(safeStr(r['id']))}」吗？若仍有排课、预约或未完结报修，系统将自动拦截保护。',
+                          '确定删除「${roomName(safeStr(r['id']))}」吗？',
                       confirmText: '确认删除',
                     )) {
                       if (await submit(ApiPaths.adminRoomDelete, {'id': r['id']})) {
@@ -2201,7 +2201,8 @@ extension Resources on _Campus {
           safeInt(r['capacity']) >= capacity &&
           safeStr(r['name']).contains(roomQuery) &&
           safeStr(r['equipment']).contains(roomDevice) &&
-          (!onlyFree || status(r, date, start, end) == '空闲');
+          (!onlyFree ||
+              (isBookableRoom(r) && status(r, date, start, end) == '空闲'));
     }).toList();
 
     final padH = narrow ? 12.0 : 28.0;
@@ -2464,7 +2465,9 @@ extension Resources on _Campus {
                 itemBuilder: (ctx, idx) {
                   final r = matches[idx];
                   final isLast = idx == matches.length - 1;
-                  final st = status(r, date, start, end);
+                  final st = isBookableRoom(r)
+                      ? status(r, date, start, end)
+                      : '不开放预约';
                   final stCol = statusColor(st);
                   return Container(
                     decoration: BoxDecoration(
@@ -2684,7 +2687,7 @@ extension Resources on _Campus {
                             ),
                             label(
                               '${roomName(tpl.roomId)} · ${clock(tpl.start)}-${clock(tpl.end)}',
-                              size: 12,
+                              size: HigTokens.footnote,
                               color: pal.muted,
                               tabularFigures: true,
                             ),
@@ -2702,6 +2705,10 @@ extension Resources on _Campus {
                             );
                             if (rm.isEmpty) {
                               message('模板关联教室不存在');
+                              return;
+                            }
+                            if (!isBookableRoom(rm)) {
+                              message('只有教室、自习室、研讨室和图书馆可以预约');
                               return;
                             }
                             final today = campusToday;
@@ -2981,7 +2988,7 @@ extension Resources on _Campus {
                                           if (await confirmAction(
                                             title: '确认取消预约',
                                             body:
-                                                '确定要取消 ${safeStr(b['date'])} ${clock(safeInt(b['start']))}-${clock(safeInt(b['end']))} 的 ${roomName(safeStr(b['room']))} 预约吗？取消后房间将立即释放给候补队列。',
+                                                '确定取消 ${safeStr(b['date'])} ${clock(safeInt(b['start']))}-${clock(safeInt(b['end']))} ${roomName(safeStr(b['room']))} 的预约吗？',
                                             confirmText: '确认取消',
                                           )) {
                                             if (await submit(ApiPaths.bookCancel, {
@@ -3001,7 +3008,7 @@ extension Resources on _Campus {
                                             if (await confirmAction(
                                               title: '确认整组取消周期预约',
                                               body:
-                                                  '确定要一并取消本周期组（${roomName(safeStr(b['room']))}）下所有未开始的待审核/已通过预约吗？取消后各周空闲时段将立即释放给候补队列。',
+                                                  '确定取消 ${roomName(safeStr(b['room']))} 这组周期预约中所有未开始的预约吗？',
                                               confirmText: '整组取消',
                                             )) {
                                               if (await submit(ApiPaths.bookCancel, {
@@ -3023,7 +3030,14 @@ extension Resources on _Campus {
                                             (r) => r['id'] == b['room'],
                                             orElse: () => {},
                                           );
-                                          if (rm.isEmpty) return;
+                                          if (rm.isEmpty) {
+                                            message('该教室已不存在');
+                                            return;
+                                          }
+                                          if (!isBookableRoom(rm)) {
+                                            message('只有教室、自习室、研讨室和图书馆可以预约');
+                                            return;
+                                          }
                                           final prevD = DateTime.tryParse(
                                             safeStr(b['date']),
                                           );
@@ -3220,7 +3234,7 @@ extension Resources on _Campus {
                 if (c.mounted) Navigator.of(c).pop();
                 message(
                   synced
-                      ? '报修工单已提交，维修进度将推送至通知中心'
+                      ? '报修已提交'
                       : '报修工单已提交，但自动刷新失败，请稍后手动刷新',
                 );
               } on ApiException catch (e) {
@@ -3612,7 +3626,7 @@ extension Resources on _Campus {
                                   child: Text(
                                     cat,
                                     style: TextStyle(
-                                      fontSize: 11.5,
+                                      fontSize: HigTokens.footnote,
                                       fontWeight: FontWeight.w600,
                                       color: pal.ink,
                                     ),
@@ -3631,7 +3645,7 @@ extension Resources on _Campus {
                                     child: Text(
                                       urg,
                                       style: TextStyle(
-                                        fontSize: 11.5,
+                                        fontSize: HigTokens.footnote,
                                         fontWeight: FontWeight.w700,
                                         color: pal.busyColor,
                                       ),
