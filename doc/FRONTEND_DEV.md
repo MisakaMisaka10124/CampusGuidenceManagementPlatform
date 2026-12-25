@@ -9,7 +9,7 @@
 
 ```text
 frontend/
-├── pubspec.yaml                  # 依赖声明、字体（Campus Sans）、三维资产打包配置与版本号（当前 1.1.4+114）
+├── pubspec.yaml                  # 依赖声明、字体（Campus Sans）、三维资产打包配置与版本号（当前 1.2.0+120）
 ├── test/                         # 单元与组件测试（flutter test）：账号规则、公告范围、预约模板、Cookie 合并、边缘右滑返回、格式化、键盘弹窗、导航数据、扫码、分享链接、照片压缩、授时
 ├── lib/
 │   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含 RBAC hasPermission、O(1) 索引缓存与局部刷新）、锚定小窗（天气/问答/疏散，`showMiniWindow` 与导航等浮层互斥）、全局搜索、通知中心、建筑目录
@@ -141,7 +141,7 @@ flutter build web --no-web-resources-cdn
 #   iosbranch：    CAMPUS_API=https://your-domain ./build_ios.sh <dev|staging|prod> <simulator|debug|release|ipa>
 # 真机联调（iosbranch）：flutter run -d <设备ID> --dart-define-from-file=config/dev.json
 # 三维场景页面加载失败或原生 WebView 进程反复崩溃（Android 渲染进程最多重建 3 次并退避，iOS 内容进程连续终止 3 次）会通过 onLoadError 通知 Dart 显示重试
-# 版本与构建号：pubspec.yaml 的 version（1.1.4+114）；发布流水线的构建号 = 提交数 × 100 + 运行序号末两位；Flutter / .NET 版本统一在 .github/tool-versions.env
+# 版本与构建号：pubspec.yaml 的 version（1.2.0+120）；发布流水线的构建号 = 提交数 × 100 + 运行序号末两位；Flutter / .NET 版本统一在 .github/tool-versions.env
 # 重新生成三维资产：python3 scripts/build_scene.py（会校验 GLB 结构与材质约定，整目录原子替换 scene-assets）；应用图标：python3 scripts/make_app_icon.py
 # prod release 没有 android/key.properties 时，任何 Gradle 任务（assemble / build / assembleProd / bundleRelease）都会在 preProdReleaseBuild 被拦截
 # macOS 桌面端说明：仓库当前未生成 frontend/macos/ 平台工程，桌面模式默认运行二维交互式校园平面沙盘；
