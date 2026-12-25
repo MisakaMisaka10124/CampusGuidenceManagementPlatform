@@ -55,14 +55,21 @@ Future<bool> initSavedDarkMode() async {
 
 bool loadSavedDarkMode() => _cachedDarkMode;
 
-void saveDarkMode(bool dark) {
-  _cachedDarkMode = dark;
-  _themeFileAsync().then((file) async {
-    if (file == null) return;
+/// 写盘串行排队：先发起的慢写入不能在后发起的写入之后落盘覆盖新值。
+Future<void> _writeQueue = Future<void>.value();
+
+void _enqueueWrite(Future<File?> Function() target, String content) {
+  _writeQueue = _writeQueue.then((_) async {
     try {
-      await file.writeAsString(dark ? '1' : '0', flush: true);
+      final file = await target();
+      await file?.writeAsString(content, flush: true);
     } catch (_) {}
   });
+}
+
+void saveDarkMode(bool dark) {
+  _cachedDarkMode = dark;
+  _enqueueWrite(_themeFileAsync, dark ? '1' : '0');
 }
 
 Future<String> initSavedBookingTemplates() async {
@@ -79,12 +86,7 @@ String loadSavedBookingTemplates() => _cachedTemplatesJson;
 
 void saveBookingTemplates(String jsonStr) {
   _cachedTemplatesJson = jsonStr;
-  _templatesFileAsync().then((file) async {
-    if (file == null) return;
-    try {
-      await file.writeAsString(jsonStr, flush: true);
-    } catch (_) {}
-  });
+  _enqueueWrite(_templatesFileAsync, jsonStr);
 }
 
 Future<String?> pickLocalTextFile({String accept = '.csv,.json,.txt'}) async =>
@@ -157,7 +159,7 @@ class AppleNativeGlassLayer extends StatelessWidget {
     return IgnorePointer(
       child: UiKitView(
         key: ValueKey(
-          'ios-glass-$dark-${radius.round()}-${alpha?.toStringAsFixed(2)}-$interactive-${tint?.toARGB32()}',
+          'ios-glass-$dark-$radius-$alpha-$interactive-${tint?.toARGB32()}',
         ),
         viewType: 'cn.campusatlas/liquid_glass',
         creationParams: <String, dynamic>{
@@ -218,6 +220,7 @@ class _AppleNativeGlassGroupLayerState
   }
 
   void _created(int id) {
+    _channel?.setMethodCallHandler(null);
     final ch = MethodChannel('cn.campusatlas/liquid_glass_group/$id');
     ch.setMethodCallHandler((call) async {
       if (call.method == 'tap' && call.arguments is String) {

@@ -573,13 +573,17 @@ class _RenderShapeReporter extends RenderProxyBox {
   GlassShapeReporter config;
   _RenderShapeReporter(this.config);
 
-  String get key => 'shape-${identityHashCode(this)}';
+  static int _nextId = 0;
+  final String key = 'shape-${_nextId++}';
 
   @override
   void paint(PaintingContext context, Offset offset) {
     super.paint(context, offset);
     final group = config.controller.groupBox;
-    if (group == null || !group.attached || !hasSize) return;
+    if (group == null || !group.attached || !hasSize) {
+      config.controller.remove(key);
+      return;
+    }
     final origin = localToGlobal(Offset.zero, ancestor: group);
     final corner = localToGlobal(
       size.bottomRight(Offset.zero),
