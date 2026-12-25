@@ -2133,21 +2133,28 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-    final narrow = size.width < 820 || size.height > size.width * 1.05;
+  static bool _isNarrowSize(Size size) =>
+      size.width < 820 || size.height > size.width * 1.05;
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 竖屏切到宽屏时收起只属于竖屏布局的设置页与展开搜索；放在这里而不是 build 里改状态
+    final narrow = _isNarrowSize(MediaQuery.sizeOf(context));
     if (_wasNarrow && !narrow) {
       if (settingsOpen) {
         settingsOpen = false;
         settingsCtrl.value = 0;
       }
-      if (searchExpanded) {
-        searchExpanded = false;
-      }
+      searchExpanded = false;
     }
     _wasNarrow = narrow;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final narrow = _isNarrowSize(size);
 
     final maxR = math.sqrt(
       size.width * size.width + size.height * size.height,
