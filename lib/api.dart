@@ -68,10 +68,18 @@ class CampusApi {
   /// 每次登录/注册成功加一：晚到的旧登出响应据此判断会话已被新登录替换，不能再清本地 Cookie。
   int _authEpoch = 0;
   Future<void>? _flushing;
+  Future<void>? _signingIn;
 
   /// 多处并发 refresh 只发一次吊销请求。
   Future<void> flushPendingLogout() async {
     await ensurePendingLogoutLoaded();
+    // 登录在途时先等它结束：登录成功会清掉待吊销标记，旧登出不能再带着过期 Cookie 发出去
+    final signingIn = _signingIn;
+    if (signingIn != null) {
+      try {
+        await signingIn;
+      } catch (_) {}
+    }
     if (!hasPendingServerLogout()) return;
     return _flushing ??= send(ApiPaths.logout, {})
         .then((_) {})
@@ -254,6 +262,8 @@ class CampusApi {
         await flushing;
       } catch (_) {}
     }
+    final signInDone = isSignIn ? Completer<void>() : null;
+    if (signInDone != null) _signingIn = signInDone.future;
     final epochAtStart = _authEpoch;
     var logoutUnreachable = false;
     // 只有确认拿到服务端的正常应答后才算登录/登出生效，代理返回的 200 网页或空体不算
@@ -304,6 +314,10 @@ class CampusApi {
       }
       rethrow;
     } finally {
+      if (signInDone != null) {
+        if (identical(_signingIn, signInDone.future)) _signingIn = null;
+        signInDone.complete();
+      }
       // 登出请求在途期间若已重新登录，本地 Cookie 属于新会话，不能清
       if (isLogout && epochAtStart == _authEpoch) {
         if (logoutUnreachable) markPendingServerLogout();
