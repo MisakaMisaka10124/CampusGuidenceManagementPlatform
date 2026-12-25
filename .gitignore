@@ -13,16 +13,16 @@ backend/bin/
 backend/obj/
 tests/*/bin/
 tests/*/obj/
-data/
-**/data/
+# 运行数据目录：只忽略仓库根与后端旁的 data，不误伤 lib/data 之类的源码目录
+/data/
 backend/data/
 *.db
 *.db-shm
 *.db-wal
 .env
 .env.*
-!.env.example
 *.env
+!.env.example
 appsettings.json
 appsettings.*.json
 backend/appsettings.json
@@ -36,6 +36,15 @@ frontend/ios/Flutter/ActiveEnv.xcconfig
 *.jks
 *.keystore
 **/key.properties
+
+# iOS 签名材料与私钥
+*.p12
+*.mobileprovision
+*.provisionprofile
+*.cer
+*.certSigningRequest
+*.key
+*.pem
 
 # Source 3D models & raw exports (too large for git; regenerate with scripts/build_scene.py)
 model/
