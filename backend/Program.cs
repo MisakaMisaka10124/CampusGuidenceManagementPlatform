@@ -702,7 +702,7 @@ app.MapGet(ApiRoutes.TimetableIcs, (HttpContext c) => db.Read(s => {
     if (!string.IsNullOrEmpty(reqRoom)) {
         query = query.Where(x => string.Equals(x.Room, reqRoom, StringComparison.OrdinalIgnoreCase));
         calLabel = $"{s.RoomLabel(reqRoom)} 课表";
-    } else if (u.Role == "admin") {
+    } else if (u.Role == "admin" || State.HasPermission(u, "course:write")) {
         if (!string.IsNullOrEmpty(reqClass)) {
             query = query.Where(x => string.Equals(x.ClassId, reqClass, StringComparison.OrdinalIgnoreCase));
             calLabel = $"{s.ClassLabel(reqClass)} 课表";

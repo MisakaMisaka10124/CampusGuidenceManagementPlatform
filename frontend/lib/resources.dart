@@ -782,13 +782,17 @@ extension Resources on _Campus {
     }
 
     // Admin Full-School Timetable Switcher (by Class / by Teacher / by Room + Batch Import & Distribution)
-    if (currentRole == 'admin') {
+    // 管理员与有 course:write 的管理类账号看全校课表；教师、学生即使被授予也保留本人课表
+    if (admin ||
+        (canWriteCourses && currentRole != 'teacher' && currentRole != 'student')) {
       final classMap = {
         for (final c in classes) safeStr(c['id']): safeStr(c['name']),
       };
       final teacherMap = {
         for (final t in rows('teachers'))
-          safeStr(t['id']): '${safeStr(t['name'])}（${safeStr(t['code'])}）',
+          safeStr(t['id']): safeStr(t['code']).isEmpty
+              ? safeStr(t['name'])
+              : '${safeStr(t['name'])}（${safeStr(t['code'])}）',
       };
       final teachingRooms = rooms.where(isTeachingRoom).toList();
       final roomMap = {
@@ -917,23 +921,25 @@ extension Resources on _Campus {
                 text: '排课冲突',
                 onPressed: openConflictAssistantModal,
               ),
-              GlassButton(
-                compact: true,
-                primary: true,
-                icon: Icons.upload_file_rounded,
-                text: '批量导入课表',
-                onPressed: openBatchCourseImportModal,
-              ),
-              GlassButton(
-                compact: true,
-                icon: Icons.space_dashboard_rounded,
-                text: '工作台',
-                onPressed: () => go(7),
-              ),
+              if (admin) ...[
+                GlassButton(
+                  compact: true,
+                  primary: true,
+                  icon: Icons.upload_file_rounded,
+                  text: '批量导入课表',
+                  onPressed: openBatchCourseImportModal,
+                ),
+                GlassButton(
+                  compact: true,
+                  icon: Icons.space_dashboard_rounded,
+                  text: '工作台',
+                  onPressed: () => go(7),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 14),
-          ntpStandardClockBanner(showAdminActions: true),
+          ntpStandardClockBanner(showAdminActions: admin),
         ],
       );
     }
@@ -2046,7 +2052,7 @@ extension Resources on _Campus {
                             color: pal.muted,
                             tabularFigures: true,
                           ),
-                          trailing: admin
+                          trailing: canWriteCourses
                               ? Wrap(
                                   spacing: 2,
                                   children: [
@@ -2168,6 +2174,8 @@ extension Resources on _Campus {
                     editRoom(r);
                   },
                 ),
+              ],
+              if (canWriteCourses)
                 GlassButton(
                   text: '添加课程',
                   onPressed: () {
@@ -2175,7 +2183,6 @@ extension Resources on _Campus {
                     editCourse(r);
                   },
                 ),
-              ],
               GlassButton(text: '关闭', onPressed: () => Navigator.pop(c)),
               if (canBookNow)
                 GlassButton(
