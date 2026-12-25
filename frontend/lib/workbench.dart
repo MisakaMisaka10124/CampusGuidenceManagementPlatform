@@ -1751,12 +1751,52 @@ extension WorkbenchAndTimetable on _Campus {
 
   Widget adminWorkbenchPage() {
     if (!admin) {
+      if (!canOpenWorkbench) {
+        return section(
+          '管理工作台',
+          const GlassEmptyState(
+            icon: Icons.admin_panel_settings_outlined,
+            title: '当前账号没有工作台权限',
+          ),
+        );
+      }
       return section(
-        '管理工作台',
-        const GlassEmptyState(
-          icon: Icons.admin_panel_settings_outlined,
-          title: '仅管理员可访问管理工作台',
-          subtitle: '请使用管理员账号登录',
+        '工作台',
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            GlassButton(
+              primary: true,
+              icon: Icons.auto_awesome_outlined,
+              text: '问答助手',
+              onPressed: openAiAssistantModal,
+            ),
+            if (hasPermission('analytics:read'))
+              GlassButton(
+                icon: Icons.bar_chart_rounded,
+                text: '统计报表',
+                onPressed: openAnalyticsModal,
+              ),
+            if (hasPermission('audit:read'))
+              GlassButton(
+                icon: Icons.policy_outlined,
+                text: '操作日志',
+                onPressed: openAuditLogsModal,
+              ),
+            if (canWriteCourses || teacher)
+              GlassButton(
+                icon: Icons.fact_check_outlined,
+                text: '排课冲突',
+                onPressed: openConflictAssistantModal,
+              ),
+            if (hasPermission('evac:run'))
+              GlassButton(
+                icon: Icons.emergency_share_rounded,
+                text: '应急疏散推演',
+                onPressed: openEvacuationDrillModal,
+              ),
+          ],
         ),
       );
     }
