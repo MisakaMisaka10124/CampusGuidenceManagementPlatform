@@ -2041,9 +2041,7 @@ extension WorkbenchAndTimetable on _Campus {
 
   Future<bool> _fetchAndCopyOneTimePasswordCsv() async {
     if (lastUserImportCsvCache.isNotEmpty) {
-      await Clipboard.setData(ClipboardData(text: lastUserImportCsvCache));
-      message('已复制初始密码');
-      return true;
+      return copyText(lastUserImportCsvCache, '已复制初始密码');
     }
     if (lastUserImportExportToken.isEmpty) {
       message('一次性初始密码导出凭证已使用或已过期，如需发放请通过「用户管理 → 重置密码」单独重置');
@@ -2060,9 +2058,7 @@ extension WorkbenchAndTimetable on _Campus {
         lastUserImportCsvCache = csv;
         lastUserImportExportToken = '';
       });
-      await Clipboard.setData(ClipboardData(text: csv));
-      message('已复制初始密码，只能获取这一次');
-      return true;
+      return await copyText(csv, '已复制初始密码，只能获取这一次');
     } catch (e) {
       message(e.toString().replaceFirst('Exception: ', ''));
       return false;
@@ -2130,14 +2126,9 @@ extension WorkbenchAndTimetable on _Campus {
                         icon: Icons.copy_all_rounded,
                         text: '复制脱敏报告',
                         onPressed: () async {
-                          await Clipboard.setData(
-                            ClipboardData(
-                              text: _formatUserImportReportCsv(
+                          await copyText(_formatUserImportReportCsv(
                                 lastUserImportRows,
-                              ),
-                            ),
-                          );
-                          message('已复制脱敏批量注册结果到剪贴板');
+                              ), '已复制脱敏批量注册结果到剪贴板');
                         },
                       ),
                     ],
@@ -2176,14 +2167,9 @@ extension WorkbenchAndTimetable on _Campus {
                     icon: Icons.copy_all_rounded,
                     text: '复制报告',
                     onPressed: () async {
-                      await Clipboard.setData(
-                        ClipboardData(
-                          text: _formatGenericImportReportCsv(
+                      await copyText(_formatGenericImportReportCsv(
                             lastCourseImportRows,
-                          ),
-                        ),
-                      );
-                      message('已复制最近一次课表导入结果到剪贴板');
+                          ), '已复制最近一次课表导入结果到剪贴板');
                     },
                   ),
                 ],
@@ -2221,14 +2207,9 @@ extension WorkbenchAndTimetable on _Campus {
                       icon: Icons.copy_all_rounded,
                       text: '复制报告',
                       onPressed: () async {
-                        await Clipboard.setData(
-                          ClipboardData(
-                            text: _formatGenericImportReportCsv(
+                        await copyText(_formatGenericImportReportCsv(
                               lastClassRoomImportRows,
-                            ),
-                          ),
-                        );
-                        message('已复制最近一次班级/教室导入结果到剪贴板');
+                            ), '已复制最近一次班级/教室导入结果到剪贴板');
                       },
                     ),
                 ],
@@ -2341,10 +2322,7 @@ extension WorkbenchAndTimetable on _Campus {
                         onPressed: busy
                             ? null
                             : () async {
-                                await Clipboard.setData(
-                                  const ClipboardData(text: templateCsv),
-                                );
-                                message('已复制模板');
+                                await copyText(templateCsv, '已复制模板');
                               },
                       ),
                       GlassButton(
@@ -2451,14 +2429,9 @@ extension WorkbenchAndTimetable on _Campus {
                                       icon: Icons.copy_all_rounded,
                                       text: '复制脱敏报告',
                                       onPressed: () async {
-                                        await Clipboard.setData(
-                                          ClipboardData(
-                                            text: _formatUserImportReportCsv(
+                                        await copyText(_formatUserImportReportCsv(
                                               reportRows,
-                                            ),
-                                          ),
-                                        );
-                                        message('导入报告已复制到剪贴板');
+                                            ), '导入报告已复制到剪贴板');
                                       },
                                     ),
                                 ],
@@ -2511,25 +2484,29 @@ extension WorkbenchAndTimetable on _Campus {
                             message('请先粘贴或输入有效的 CSV 用户数据');
                             return;
                           }
-                          setModalState(() {
-                            busy = true;
-                            exportToken = '';
-                            reportExported = false;
-                          });
-                          updateView(() {
-                            lastUserImportCsvCache = '';
-                            lastUserImportExportToken = '';
-                          });
+                          // 上一批的一次性密码凭证要等这一批成功后才替换，失败时仍可找回
+                          List<RowData> parseRows(dynamic raw) => raw is List
+                              ? [
+                                  for (final e in raw.whereType<Map>())
+                                    Map<String, dynamic>.from(e),
+                                ]
+                              : const [];
+                          if (lastUserImportExportToken.isNotEmpty &&
+                              lastUserImportCsvCache.isEmpty) {
+                            final go = await confirmAction(
+                              title: '上一批初始密码还没获取',
+                              body: '这一批导入成功后，上一批的初始密码将无法再获取。确定继续吗？',
+                              confirmText: '继续导入',
+                            );
+                            if (!go || !c.mounted) return;
+                          }
+                          setModalState(() => busy = true);
                           final epoch = _authEpoch;
                           try {
                             final res = await api.send(ApiPaths.adminImportUsers, {
                               'users': users,
                             });
-                            final rowsList = List<RowData>.from(
-                              (res['results'] as List? ?? const []).map(
-                                (e) => Map<String, dynamic>.from(e as Map),
-                              ),
-                            );
+                            final rowsList = parseRows(res['results']);
                             final tok = safeStr(res['exportToken']);
                             final synced = await refresh();
                             if (epoch != _authEpoch) {
@@ -2556,22 +2533,11 @@ extension WorkbenchAndTimetable on _Campus {
                               reportRows = rowsList;
                             });
                           } on ApiException catch (e) {
-                            final rowsList = List<RowData>.from(
-                              (e.data['results'] as List? ?? const []).map(
-                                (x) => Map<String, dynamic>.from(x as Map),
-                              ),
-                            );
+                            final rowsList = parseRows(e.data['results']);
                             final errSum = rowsList.isNotEmpty
                                 ? '${e.message}（成功 ${e.data['succeeded'] ?? 0} 人，失败 ${e.data['failed'] ?? rowsList.length} 人）'
                                 : e.message;
-                            if (rowsList.isNotEmpty && epoch == _authEpoch) {
-                              updateView(() {
-                                lastUserImportSummary = errSum;
-                                lastUserImportRows = rowsList;
-                                lastUserImportExportToken = '';
-                                lastUserImportCsvCache = '';
-                              });
-                            }
+                            // 这一批没有建出账号，上一批的报告与凭证保持不动
                             if (!c.mounted) return;
                             setModalState(() {
                               busy = false;
@@ -2717,6 +2683,11 @@ extension WorkbenchAndTimetable on _Campus {
       final cols = parsed[i];
       if (cols.isEmpty) continue;
       if (cols.first == '账号' || cols.first.toLowerCase() == 'name') continue;
+      if (cols.length > 7) {
+        throw FormatException(
+          '第 ${lines[i]} 行有 ${cols.length} 列，最多 7 列；密码或姓名里有英文逗号时请用双引号括起来',
+        );
+      }
       out.add({
         'row': lines[i],
         'name': cols[0],
@@ -2820,10 +2791,7 @@ extension WorkbenchAndTimetable on _Campus {
                         onPressed: busy
                             ? null
                             : () async {
-                                await Clipboard.setData(
-                                  const ClipboardData(text: templateCourseCsv),
-                                );
-                                message('已复制模板');
+                                await copyText(templateCourseCsv, '已复制模板');
                               },
                       ),
                       GlassButton(
@@ -2895,14 +2863,9 @@ extension WorkbenchAndTimetable on _Campus {
                                   icon: Icons.copy_all_rounded,
                                   text: '复制报告',
                                   onPressed: () async {
-                                    await Clipboard.setData(
-                                      ClipboardData(
-                                        text: _formatGenericImportReportCsv(
+                                    await copyText(_formatGenericImportReportCsv(
                                           reportRows,
-                                        ),
-                                      ),
-                                    );
-                                    message('已复制逐行导入报告到剪贴板');
+                                        ), '已复制逐行导入报告到剪贴板');
                                   },
                                 ),
                             ],
@@ -3151,10 +3114,7 @@ extension WorkbenchAndTimetable on _Campus {
                         onPressed: busy
                             ? null
                             : () async {
-                                await Clipboard.setData(
-                                  const ClipboardData(text: sampleJson),
-                                );
-                                message('已复制模板');
+                                await copyText(sampleJson, '已复制模板');
                               },
                       ),
                       GlassButton(
@@ -3198,14 +3158,9 @@ extension WorkbenchAndTimetable on _Campus {
                             icon: Icons.copy_all_rounded,
                             text: '复制报告',
                             onPressed: () async {
-                              await Clipboard.setData(
-                                ClipboardData(
-                                  text: _formatGenericImportReportCsv(
+                              await copyText(_formatGenericImportReportCsv(
                                     reportRows,
-                                  ),
-                                ),
-                              );
-                              message('已复制导入报告到剪贴板');
+                                  ), '已复制导入报告到剪贴板');
                             },
                           ),
                       ],
@@ -4691,8 +4646,7 @@ extension WorkbenchAndTimetable on _Campus {
                     if (saved != null) {
                       message('已开始下载统计报表：$saved');
                     } else {
-                      await Clipboard.setData(ClipboardData(text: csv));
-                      message('无法保存文件，报表已复制到剪贴板');
+                      await copyText(csv, '无法保存文件，报表已复制到剪贴板');
                     }
                   } catch (e) {
                     message(e.toString().replaceFirst('Exception: ', ''));
@@ -5008,8 +4962,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 final url = api
                                     .endpoint(ApiPaths.adminBackupDownload(safeStr(snap['name'])))
                                     .toString();
-                                await Clipboard.setData(ClipboardData(text: url));
-                                message('已复制快照下载链接（需保持管理员登录态访问）');
+                                await copyText(url, '已复制快照下载链接（需保持管理员登录态访问）');
                               },
                             ),
                             const SizedBox(width: 6),
@@ -5369,8 +5322,7 @@ extension WorkbenchAndTimetable on _Campus {
                             compact: true,
                             text: '复制密钥',
                             onPressed: () async {
-                              await Clipboard.setData(ClipboardData(text: freshPlainKey));
-                              message('已复制密钥，只显示这一次');
+                              await copyText(freshPlainKey, '已复制密钥，只显示这一次');
                             },
                           ),
                         ],

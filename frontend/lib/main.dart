@@ -1318,6 +1318,18 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     message(synced ? '已退出登录' : '已退出登录，公开数据刷新失败');
   }
 
+  /// 复制到剪贴板并提示；部分浏览器或系统拒绝写剪贴板时给出失败提示而不是抛错。
+  Future<bool> copyText(String text, String okMessage) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      message(okMessage);
+      return true;
+    } catch (_) {
+      message('复制失败，请手动选中内容复制');
+      return false;
+    }
+  }
+
   void message(String s) {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
