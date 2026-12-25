@@ -445,6 +445,12 @@ extension WorkbenchAndTimetable on _Campus {
                               color: pal.busyColor,
                             ),
                             onPressed: () async {
+                              final sure = await confirmAction(
+                                title: '删除校历项',
+                                body: '确定删除「${safeStr(ev['title'])}」吗？',
+                                confirmText: '删除',
+                              );
+                              if (!sure) return;
                               if (await submit(ApiPaths.adminCalendarDelete, {
                                 'id': ev['id'],
                               })) {
@@ -3599,6 +3605,12 @@ extension WorkbenchAndTimetable on _Campus {
                                   color: pal.busyColor,
                                 ),
                                 onPressed: () async {
+                                  final sure = await confirmAction(
+                                    title: '删除疏散预案',
+                                    body: '确定删除预案「${safeStr(pl['name'])}」吗？',
+                                    confirmText: '删除',
+                                  );
+                                  if (!sure) return;
                                   if (await submit(ApiPaths.evacuationDelete, {
                                     'id': pl['id'],
                                   })) {
