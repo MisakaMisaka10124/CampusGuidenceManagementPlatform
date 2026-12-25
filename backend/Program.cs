@@ -5166,7 +5166,7 @@ class Store : IDisposable {
         return new DirectoryInfo(snapshotsDir)
             .GetFiles("*.db")
             .OrderByDescending(f => f.LastWriteTimeUtc)
-            .Take(30)
+            .Take(60)
             .Select(f => (object)new {
                 name = f.Name,
                 sizeBytes = f.Length,
