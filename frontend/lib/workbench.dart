@@ -1415,6 +1415,7 @@ extension WorkbenchAndTimetable on _Campus {
     if (!slotAlreadyPast) {
       for (final r in rooms) {
         if (!isBookableRoom(r)) continue;
+        if (bookingRuleBlock(r, date) != null) continue;
         if (finderBuilding.isNotEmpty && r['building'] != finderBuilding) {
           continue;
         }

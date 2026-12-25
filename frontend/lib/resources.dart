@@ -2120,6 +2120,8 @@ extension Resources on _Campus {
     final live = _roomById[roomId];
     if (live == null) return '该教室已不存在';
     if (!isBookableRoom(live)) return '该教室已不开放预约';
+    final rule = bookingRuleBlock(live, d);
+    if (rule != null) return rule;
     final today = campusToday;
     if (d.isBefore(today) ||
         (d.isAtSameMomentAs(today) && a < campusNow.hour * 60 + campusNow.minute)) {
@@ -2151,6 +2153,11 @@ extension Resources on _Campus {
         (snapDate.isAtSameMomentAs(today) &&
             snapStart < (campusNow.hour * 60 + campusNow.minute))) {
       message('不能预约今天已过去的时段，请调整预约日期或开始时间');
+      return;
+    }
+    final ruleBlock = bookingRuleBlock(r, snapDate);
+    if (ruleBlock != null) {
+      message(ruleBlock);
       return;
     }
     String repeatEndStr(int weeks) =>
@@ -2295,6 +2302,11 @@ extension Resources on _Campus {
       message('不能候补今天已过去的时段');
       return;
     }
+    final ruleBlock = bookingRuleBlock(r, snapDate);
+    if (ruleBlock != null) {
+      message(ruleBlock);
+      return;
+    }
     if (status(_roomById[snapRoomId] ?? r, snapDate, snapStart, snapEnd) != '已预约') {
       message('仅「已预约」时段开放候补；上课或维护时段不可候补');
       return;
@@ -2331,7 +2343,7 @@ extension Resources on _Campus {
 
   Future<void> chooseDate() async {
     final today = campusToday;
-    final lastDate = DateTime(today.year + 2, 12, 31);
+    final lastDate = today.add(Duration(days: bookingAdvanceDays));
     final cur = DateTime(date.year, date.month, date.day);
     final initial = cur.isBefore(today)
         ? today
@@ -2627,7 +2639,9 @@ extension Resources on _Campus {
           safeStr(r['name']).toLowerCase().contains(nameQ) &&
           safeStr(r['equipment']).toLowerCase().contains(deviceQ) &&
           (!onlyFree ||
-              (isBookableRoom(r) && status(r, date, start, end) == '空闲'));
+              (isBookableRoom(r) &&
+                  bookingRuleBlock(r, date) == null &&
+                  status(r, date, start, end) == '空闲'));
     }).toList();
 
     final padH = narrow ? 12.0 : 28.0;
@@ -2900,7 +2914,7 @@ extension Resources on _Campus {
                 itemBuilder: (ctx, idx) {
                   final r = matches[idx];
                   final isLast = idx == matches.length - 1;
-                  final st = isBookableRoom(r)
+                  final st = isBookableRoom(r) && bookingRuleBlock(r, date) == null
                       ? status(r, date, start, end)
                       : '不开放预约';
                   final stCol = statusColor(st);

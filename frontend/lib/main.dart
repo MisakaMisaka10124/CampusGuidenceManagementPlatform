@@ -772,6 +772,38 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     return false;
   }
 
+  /// 按日期判断考试日，与后端 ExamOn 一致：考试事件 ∪ 学期考试周至末周。
+  bool examOnDate(DateTime d) {
+    final target = day(d);
+    for (final ev in rows('calendarEvents')) {
+      if (safeStr(ev['kind']) != 'exam') continue;
+      final s = safeStr(ev['startDate']);
+      final e = safeStr(ev['endDate']);
+      if (s.isNotEmpty && e.isNotEmpty && target.compareTo(s) >= 0 && target.compareTo(e) <= 0) {
+        return true;
+      }
+    }
+    final w = weekOfDate(d);
+    return w >= examStartWeek && w <= totalSemesterWeeks;
+  }
+
+  int get bookingAdvanceDays {
+    final ops = data?['opsConfig'];
+    return safeInt(ops is Map ? ops['bookingAdvanceDays'] : null, 180).clamp(7, 365);
+  }
+
+  /// 与后端预约规则一致：非管理员考试日不能约教学教室（图书馆照常），日期不能超过提前天数上限。
+  String? bookingRuleBlock(RowData r, DateTime d) {
+    final dd = DateTime(d.year, d.month, d.day);
+    if (!admin && isTeachingRoom(r) && examOnDate(dd)) {
+      return '${day(dd)} 处于考试周，教学教室不开放预约';
+    }
+    if (dd.isAfter(campusToday.add(Duration(days: bookingAdvanceDays)))) {
+      return '仅支持预约未来 $bookingAdvanceDays 天内的时段';
+    }
+    return null;
+  }
+
   bool courseMatchesWeek(RowData c, int week) {
     final sw = safeInt(c['startWeek'], 1);
     final ew = safeInt(c['endWeek'], totalSemesterWeeks);
