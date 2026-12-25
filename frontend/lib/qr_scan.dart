@@ -136,12 +136,28 @@ class _QrScanDialogState extends State<_QrScanDialog> {
       notice = '';
     });
     try {
-      final file = await ImagePicker().pickImage(source: ImageSource.gallery);
+      // 让系统先缩小并转码，避免大图全尺寸解码；HEIC 在缩放时会转成 JPEG
+      final file = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1600,
+        maxHeight: 1600,
+      );
       if (file == null) {
         if (mounted) setState(() => busy = false);
         return;
       }
-      _handle(await decodeQrImage(await file.readAsBytes()));
+      final text = await decodeQrImage(await file.readAsBytes());
+      final name = file.name.toLowerCase();
+      if (text == null && (name.endsWith('.heic') || name.endsWith('.heif'))) {
+        if (!mounted) return;
+        setState(() {
+          busy = false;
+          result = null;
+          notice = '暂不支持 HEIC 图片，请截图或转成 JPEG 后再选';
+        });
+        return;
+      }
+      _handle(text);
     } catch (_) {
       if (!mounted) return;
       setState(() {
