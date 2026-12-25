@@ -1326,10 +1326,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
   }
 
+  /// 最近一次 submit 失败的原因，弹窗里提交失败时据此回填错误提示。
+  String lastSubmitError = '';
+
   Future<bool> submit(String path, RowData body) async {
+    lastSubmitError = '';
     final normalizedPath = path.trim().replaceFirst(RegExp(r'^/+'), '');
     if (mustChangePassword &&
         !ApiPaths.passwordGateExempt.contains(normalizedPath)) {
+      lastSubmitError = '请先修改初始密码';
       message('请先修改初始密码');
       changePassword(forced: true);
       return false;
@@ -1340,18 +1345,21 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     try {
       lockKey = '$normalizedPath ${jsonEncode(body)}';
     } catch (_) {
-      message('提交内容格式有误');
+      lastSubmitError = '提交内容格式有误';
+      message(lastSubmitError);
       return false;
     }
     if (_inFlightSubmits.contains(lockKey)) {
-      message('该操作正在提交中，请稍候');
+      lastSubmitError = '该操作正在提交中，请稍候';
+      message(lastSubmitError);
       return false;
     }
     _inFlightSubmits.add(lockKey);
     try {
       await api.send(path, body);
     } catch (e) {
-      message(e.toString().replaceFirst('Exception: ', ''));
+      lastSubmitError = e.toString().replaceFirst('Exception: ', '');
+      message(lastSubmitError);
       return false;
     } finally {
       _inFlightSubmits.remove(lockKey);

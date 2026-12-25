@@ -1028,9 +1028,9 @@ extension Resources on _Campus {
             GlassEmptyState(
               icon: Icons.campaign_outlined,
               title: '暂无校园公告',
-              actionText: (admin || teacher) ? '发布首条公告' : null,
+              actionText: canWriteAnnouncements ? '发布首条公告' : null,
               actionIcon: Icons.add_rounded,
-              onAction: (admin || teacher) ? postAnnouncement : null,
+              onAction: canWriteAnnouncements ? postAnnouncement : null,
             ),
           for (final a in rows('announcements'))
             Builder(
@@ -1049,7 +1049,7 @@ extension Resources on _Campus {
                         : '');
                 final canEdit =
                     admin ||
-                    (teacher &&
+                    (canWriteAnnouncements &&
                         me.isNotEmpty &&
                         authorId.isNotEmpty &&
                         authorId == me);
@@ -1244,7 +1244,7 @@ extension Resources on _Campus {
             ),
         ],
       ),
-      action: (admin || teacher)
+      action: canWriteAnnouncements
           ? GlassButton(
               primary: true,
               compact: true,
@@ -1265,12 +1265,17 @@ extension Resources on _Campus {
           ? safeStr(existing?['targetValue'])
           : '',
     );
+    // 后端存的是带时区的 ISO 时间，编辑时按校园时间显示成输入框要求的格式
     final pubCtrl = TextEditingController(
-      text: safeStr(existing?['publishAt']),
+      text: formatTimestamp(existing?['publishAt']),
     );
     final expCtrl = TextEditingController(
-      text: safeStr(existing?['expiresAt']),
+      text: formatTimestamp(existing?['expiresAt']),
     );
+    final ops = data?['opsConfig'];
+    final maxBodyChars = ops is Map
+        ? safeInt(ops['announcementMaxChars'], 2000).clamp(1, 100000)
+        : 2000;
     int pinned = safeInt(existing?['pinned']);
     final teacherOnly = currentRole == 'teacher';
     final me = safeStr(data?['user']).toLowerCase();
@@ -1321,7 +1326,7 @@ extension Resources on _Campus {
                 const SizedBox(height: 10),
                 TextField(
                   controller: bodyCtrl,
-                  maxLength: 2000,
+                  maxLength: maxBodyChars,
                   maxLines: 5,
                   minLines: 3,
                   decoration: const InputDecoration(labelText: '公告正文'),
@@ -1431,6 +1436,23 @@ extension Resources on _Campus {
                           setModalState(() => errMsg = '请填写目标年级（如 2023）');
                           return;
                         }
+                        final timeRe = RegExp(r'^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$');
+                        DateTime? parseWall(String v) => timeRe.hasMatch(v)
+                            ? DateTime.tryParse(v.replaceFirst(' ', 'T'))
+                            : null;
+                        final pubText = pubCtrl.text.trim();
+                        final expText = expCtrl.text.trim();
+                        final pubAt = pubText.isEmpty ? null : parseWall(pubText);
+                        final expAt = expText.isEmpty ? null : parseWall(expText);
+                        if ((pubText.isNotEmpty && pubAt == null) ||
+                            (expText.isNotEmpty && expAt == null)) {
+                          setModalState(() => errMsg = '时间请按 YYYY-MM-DD HH:mm 填写');
+                          return;
+                        }
+                        if (pubAt != null && expAt != null && !expAt.isAfter(pubAt)) {
+                          setModalState(() => errMsg = '自动下架时间须晚于定时发布时间');
+                          return;
+                        }
                         setModalState(() {
                           busy = true;
                           errMsg = '';
@@ -1442,8 +1464,8 @@ extension Resources on _Campus {
                           'pinned': pinned,
                           'targetScope': scope,
                           'targetValue': tv,
-                          'publishAt': pubCtrl.text.trim(),
-                          'expiresAt': expCtrl.text.trim(),
+                          'publishAt': pubText,
+                          'expiresAt': expText,
                         };
                         final ok = await submit(
                           isEdit ? ApiPaths.announceUpdate : ApiPaths.announce,
@@ -1454,12 +1476,17 @@ extension Resources on _Campus {
                           message(
                             isEdit
                                 ? '公告已更新'
-                                : (pubCtrl.text.trim().isNotEmpty
+                                : (pubText.isNotEmpty
                                     ? '定时公告已创建'
                                     : '公告已发布并推送至目标通知中心'),
                           );
                         } else if (c.mounted) {
-                          setModalState(() => busy = false);
+                          setModalState(() {
+                            busy = false;
+                            errMsg = lastSubmitError.isNotEmpty
+                                ? lastSubmitError
+                                : '提交失败，请稍后重试';
+                          });
                         }
                       },
               ),
@@ -1468,6 +1495,8 @@ extension Resources on _Campus {
         ),
       );
     } finally {
+      // 弹窗收起动画期间输入框仍在使用 controller，等动画结束再释放
+      await Future<void>.delayed(const Duration(milliseconds: 400));
       titleCtrl.dispose();
       bodyCtrl.dispose();
       gradeCtrl.dispose();
