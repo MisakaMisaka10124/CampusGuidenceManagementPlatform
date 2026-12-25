@@ -535,6 +535,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         routeB = safeStr(other['id']);
       }
     }
+    _revalidateNavigation(quiet: true);
     final owner = safeStr(fresh['user']).toLowerCase();
     if (owner != _templatesOwner) {
       _templatesOwner = owner;
@@ -1910,6 +1911,21 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       navigating = true;
       navFocus++;
     });
+  }
+
+  /// 起终点变化后调用（须在 setState 内）：导航中路线仍可走就重新聚焦，起终点相同或走不通就退出导航。
+  void _revalidateNavigation({bool quiet = false}) {
+    if (!navigating) return;
+    if (routeA != routeB && currentRoutePoints().isNotEmpty) {
+      // 定时同步走 quiet，不能每次都把镜头拉回路线
+      if (!quiet) navFocus++;
+      return;
+    }
+    navigating = false;
+    if (!quiet) {
+      final why = routeA == routeB ? '起点与终点相同' : '未找到可行校内步行路线';
+      WidgetsBinding.instance.addPostFrameCallback((_) => message('$why，已退出导航'));
+    }
   }
 
   void stopNavigation() {
@@ -4013,22 +4029,14 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     drop('起点', routeA, choices, (s) {
                       setState(() {
                         routeA = s;
-                        if (navigating &&
-                            routeA != routeB &&
-                            currentRoutePoints().isNotEmpty) {
-                          navFocus++;
-                        }
+                        _revalidateNavigation();
                       });
                     }, expanded: true),
                     const SizedBox(height: 8),
                     drop('终点', routeB, choices, (s) {
                       setState(() {
                         routeB = s;
-                        if (navigating &&
-                            routeA != routeB &&
-                            currentRoutePoints().isNotEmpty) {
-                          navFocus++;
-                        }
+                        _revalidateNavigation();
                       });
                     }, expanded: true),
                   ],
@@ -4041,11 +4049,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   final tmp = routeA;
                   routeA = routeB;
                   routeB = tmp;
-                  if (navigating &&
-                      routeA != routeB &&
-                      currentRoutePoints().isNotEmpty) {
-                    navFocus++;
-                  }
+                  _revalidateNavigation();
                 }),
                 icon: Icon(Icons.swap_vert_rounded, color: pal.accent),
               ),
@@ -4894,6 +4898,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                       routeA = safeStr(fallback['id']);
                     }
                     routeB = bid;
+                    _revalidateNavigation();
                   });
                   if (!navOpen) toggleNavPopover();
                 },
