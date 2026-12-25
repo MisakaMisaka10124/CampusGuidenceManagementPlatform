@@ -724,6 +724,7 @@ app.MapGet(ApiRoutes.TimetableIcs, (HttpContext c) => db.Read(s => {
         .Replace(";", "\\;")
         .Replace(",", "\\,")
         .Replace("\r\n", "\\n")
+        .Replace("\r", "\\n")
         .Replace("\n", "\\n");
 
     var sb = new StringBuilder();
@@ -753,7 +754,8 @@ app.MapGet(ApiRoutes.TimetableIcs, (HttpContext c) => db.Read(s => {
             var dtStart = $"{date:yyyyMMdd}T{crs.Start / 60:D2}{crs.Start % 60:D2}00";
             var dtEnd = $"{date:yyyyMMdd}T{crs.End / 60:D2}{crs.End % 60:D2}00";
             sb.Append("BEGIN:VEVENT\r\n");
-            sb.Append($"UID:campus-{crs.Id}-w{w}@campusatlas\r\n");
+            // 课程 Id 来自导入数据，UID 只保留安全字符，避免换行或分号破坏日历结构
+            sb.Append($"UID:campus-{new string(crs.Id.Where(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' or '.').ToArray())}-w{w}@campusatlas\r\n");
             sb.Append($"DTSTAMP:{stampUtc}\r\n");
             sb.Append($"DTSTART;TZID=Asia/Shanghai:{dtStart}\r\n");
             sb.Append($"DTEND;TZID=Asia/Shanghai:{dtEnd}\r\n");
@@ -3030,18 +3032,29 @@ static class CampusClock {
         return DateTimeOffset.FromUnixTimeSeconds((long)unixSec).AddTicks(fracTicks);
     }
 
+    static readonly string[] LocalTimeFormats = [
+        "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF",
+    ];
+    static readonly string[] OffsetTimeFormats = [
+        "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz", "yyyy-MM-dd'T'HH:mm:sszzz", "yyyy-MM-dd'T'HH:mmzzz",
+    ];
+    static readonly string[] UtcTimeFormats = [
+        "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'", "yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm'Z'",
+    ];
+
+    /// 只认明确格式：不带时区的按校园时间，带偏移或 Z 的按其本义；纯日期、斜杠日期等歧义写法一律拒绝。
     public static bool TryParseExpectedEnd(string? raw, out DateTimeOffset result) {
         result = default;
         if (string.IsNullOrWhiteSpace(raw)) return false;
         var s = raw.Trim();
-        if (DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dto)) {
-            if (!s.EndsWith("Z", StringComparison.OrdinalIgnoreCase) && !s.Contains('+') && s.LastIndexOf('-') <= 7) {
-                if (DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.None, out var localDt)) {
-                    result = new DateTimeOffset(DateTime.SpecifyKind(localDt, DateTimeKind.Unspecified), ZoneOffset);
-                    return true;
-                }
-            }
-            result = dto.ToOffset(ZoneOffset);
+        var inv = CultureInfo.InvariantCulture;
+        if (DateTime.TryParseExact(s, LocalTimeFormats, inv, DateTimeStyles.None, out var local)) {
+            result = new DateTimeOffset(DateTime.SpecifyKind(local, DateTimeKind.Unspecified), ZoneOffset);
+            return true;
+        }
+        if (DateTimeOffset.TryParseExact(s, OffsetTimeFormats, inv, DateTimeStyles.None, out var withOffset)
+            || DateTimeOffset.TryParseExact(s, UtcTimeFormats, inv, DateTimeStyles.AssumeUniversal, out withOffset)) {
+            result = withOffset.ToOffset(ZoneOffset);
             return true;
         }
         return false;
@@ -3107,7 +3120,8 @@ static class CampusWeatherService {
         45 or 48 => ("fog", "轻雾"),
         51 or 53 or 55 or 56 or 57 or 61 or 63 or 65 or 66 or 67 or 80 or 81 or 82 or 95 or 96 or 99 => ("rain", "降雨"),
         71 or 73 or 75 or 77 or 85 or 86 => ("snow", "降雪"),
-        _ => ("clear", "晴朗")
+        // 不认识的代码（或缺失）不能当成晴天报出去
+        _ => ("clear", "多云")
     };
 
     sealed record WeatherCore(string Source, string Condition, string Label, double TempC, int WmoCode, string FetchedAt);
@@ -3141,7 +3155,7 @@ static class CampusWeatherService {
                     using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
                     if (doc.RootElement.TryGetProperty("current", out var cur)) {
                         double temp = cur.TryGetProperty("temperature_2m", out var tp) ? tp.GetDouble() : 22.0;
-                        int wmo = cur.TryGetProperty("weather_code", out var wc) ? wc.GetInt32() : 0;
+                        int wmo = cur.TryGetProperty("weather_code", out var wc) && wc.TryGetInt32(out var code) ? code : -1;
                         var (cond, label) = MapWmoCode(wmo);
                         cached = new WeatherCore("open-meteo", cond, label, Math.Round(temp, 1), wmo, now.ToString("O", CultureInfo.InvariantCulture));
                         cachedAt = now;

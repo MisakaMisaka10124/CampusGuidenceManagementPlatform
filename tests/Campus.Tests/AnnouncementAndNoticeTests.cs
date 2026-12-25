@@ -69,3 +69,25 @@ public class RepairPhotoTests {
         Assert.False(RepairPhoto.IsValid("data:image/png;base64," + Convert.ToBase64String("hello world, not an image"u8.ToArray())));
     }
 }
+
+public class CampusTimeParseTests {
+    [Theory]
+    [InlineData("2026-03-10 09:30", 9, 30)]
+    [InlineData("2026-03-10T09:30:00", 9, 30)]
+    [InlineData("2026-03-10T09:30:00.0000000+08:00", 9, 30)]
+    [InlineData("2026-03-10T01:30:00Z", 9, 30)]
+    public void AcceptsExplicitFormats(string raw, int hour, int minute) {
+        Assert.True(CampusClock.TryParseExpectedEnd(raw, out var t));
+        Assert.Equal(TimeSpan.FromHours(8), t.Offset);
+        Assert.Equal((2026, 3, 10, hour, minute), (t.Year, t.Month, t.Day, t.Hour, t.Minute));
+    }
+
+    [Theory]
+    [InlineData("2026-03-10")]
+    [InlineData("03/10/2026 09:30")]
+    [InlineData("10 Mar 2026 9:30")]
+    [InlineData("2026-3-1 9:30")]
+    public void RejectsAmbiguousFormats(string raw) {
+        Assert.False(CampusClock.TryParseExpectedEnd(raw, out _));
+    }
+}
