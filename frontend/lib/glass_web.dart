@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
 
 import 'glass_shapes.dart';
+import 'share_link.dart';
 
 bool get useAppleNativeLiquidGlass => false;
 bool get supportsBrowserFileUpload => true;
@@ -190,11 +191,9 @@ Future<String?> pickLocalImageDataUrl() async {
 /// A8: Build absolute deep-link URL using current browser origin + path.
 String buildCampusShareUrl(Map<String, String> params, String fallbackOrigin) {
   try {
-    final base = Uri.parse(web.window.location.href);
-    return base.replace(queryParameters: params, fragment: '').toString();
+    return composeShareUrl(Uri.parse(web.window.location.href), params);
   } catch (_) {
-    final base = Uri.parse(fallbackOrigin);
-    return base.replace(queryParameters: params).toString();
+    return composeShareUrl(Uri.parse(fallbackOrigin), params);
   }
 }
 

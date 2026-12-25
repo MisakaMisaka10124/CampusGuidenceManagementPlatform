@@ -965,40 +965,52 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     if (_deepLinkApplied || buildings.isEmpty) return;
     _deepLinkApplied = true;
     final params = readInitialShareParams();
-    final kind = params['share'] ?? '';
-    if (kind.isEmpty) return;
+    if ((params['share'] ?? '').isEmpty) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (kind == 'building') {
-        final bid = params['id'] ?? '';
-        final b = _buildingById[bid];
-        if (b != null) {
-          choose(bid, locate: true);
-          buildingDetails(b);
-        }
-      } else if (kind == 'room') {
-        final rid = params['id'] ?? '';
-        final r = _roomById[rid];
-        if (r != null) {
-          choose(safeStr(r['building']), locate: true);
-          schedule(r);
-        }
-      } else if (kind == 'route') {
-        final from = params['from'] ?? '';
-        final to = params['to'] ?? '';
-        if (_buildingById.containsKey(from) &&
-            _buildingById.containsKey(to) &&
-            from != to) {
-          setState(() {
-            routeA = from;
-            routeB = to;
-            navigating = true;
-            navFocus++;
-          });
-          message('已加载分享导航：${buildingName(from)} → ${buildingName(to)}');
-        }
-      }
+      if (mounted) openSharedTarget(params);
     });
+  }
+
+  /// 打开分享链接指向的建筑、教室或路线；网页打开链接与扫码共用。执行时按 id 取最新数据。
+  void openSharedTarget(Map<String, String> params) {
+    final kind = params['share'] ?? '';
+    if (kind == 'building') {
+      final bid = params['id'] ?? '';
+      final b = _buildingById[bid];
+      if (b == null) {
+        message('该建筑已不存在');
+        return;
+      }
+      if (page != 0) go(0);
+      choose(bid, locate: true);
+      buildingDetails(b);
+    } else if (kind == 'room') {
+      final r = _roomById[params['id'] ?? ''];
+      if (r == null) {
+        message('该教室已不存在');
+        return;
+      }
+      if (page != 0) go(0);
+      choose(safeStr(r['building']), locate: true);
+      schedule(r);
+    } else if (kind == 'route') {
+      final from = params['from'] ?? '';
+      final to = params['to'] ?? '';
+      if (!_buildingById.containsKey(from) ||
+          !_buildingById.containsKey(to) ||
+          from == to) {
+        message('分享的路线已失效');
+        return;
+      }
+      if (page != 0) go(0);
+      setState(() {
+        routeA = from;
+        routeB = to;
+        navigating = true;
+        navFocus++;
+      });
+      message('已加载导航：${buildingName(from)} → ${buildingName(to)}');
+    }
   }
 
   @override
