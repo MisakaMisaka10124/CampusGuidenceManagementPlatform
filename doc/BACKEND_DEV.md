@@ -91,7 +91,7 @@ tests/Campus.Tests/           # xUnit 测试（预约审核、问答与只读命
   - `CAMPUS_MYSQL_CONNECTION`：MySQL 模式必填连接串。
   - `CAMPUS_LLM_ENDPOINT` / `CAMPUS_LLM_MODEL` / `CAMPUS_LLM_API_KEY`：可选外部大模型只读润色配置（亦可在管理员运营配置中心动态配置，经 `IDataProtector` 加密存储，接口绝不向前端回传明文密钥；未配置或超时自动降级本地规则引擎）。
   - `CAMPUS_SSO_ISSUER` / `CAMPUS_SSO_PROVIDER`：仅作为元数据回显；统一身份认证尚未实现。
-  - `CAMPUS_WEB_ROOT`：Web 产物目录，默认按内容根目录与程序目录逐级查找 `frontend/build/web`。
+  - `CAMPUS_WEB_ROOT`：Web 产物目录；未设置时依次在内容根目录和程序目录下找 `frontend/build/web`（以其中有 `index.html` 为准）。
   - `CAMPUS_REQUIRE_HTTPS` / `CAMPUS_ALLOW_HTTP`：Production 环境默认要求 HTTPS，设 `CAMPUS_ALLOW_HTTP=true` 才允许明文；`CAMPUS_REQUIRE_HTTPS=true` 强制要求。
   - `CAMPUS_CROSS_SITE_COOKIES`：前端与后端不同站点时设为 `true`（Cookie 改 `SameSite=None`）；`CAMPUS_SESSION_DAYS`：登录会话天数，默认 30，范围 1–90。
   - `CAMPUS_CORS_ORIGINS`：逗号分隔的允许来源；Development 未设置时放行 `localhost` / `127.0.0.1`。
