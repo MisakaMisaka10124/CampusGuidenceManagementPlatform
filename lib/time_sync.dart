@@ -20,6 +20,8 @@ class CampusTimeSync extends ChangeNotifier {
   bool _usedFallback = false;
   DateTime? _lastCalibratedUtc;
   bool _calibrating = false;
+  bool _disposed = false;
+  Future<bool>? _inflight;
   Timer? _midnightTimer;
   Timer? _clockTickTimer;
 
@@ -88,7 +90,7 @@ class CampusTimeSync extends ChangeNotifier {
   }) {
     _clockTickTimer?.cancel();
     _clockTickTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-      notifyListeners();
+      _notify();
     });
     calibrateNow(
       timeEndpoint: timeEndpointBuilder(),
@@ -109,15 +111,15 @@ class CampusTimeSync extends ChangeNotifier {
     final now = campusNow;
     final nextMidnight = DateTime(now.year, now.month, now.day + 1, 0, 0, 1);
     var wait = nextMidnight.difference(now);
-    if (wait.inSeconds < 5) {
-      wait = const Duration(hours: 24);
-    }
+    if (wait < const Duration(seconds: 1)) wait = const Duration(seconds: 1);
     _midnightTimer = Timer(wait, () async {
+      if (_disposed) return;
       await calibrateNow(
         timeEndpoint: timeEndpointBuilder(),
         client: client,
         trigger: 'midnight-00:00',
       );
+      if (_disposed) return;
       _scheduleNextMidnightCalibration(
         timeEndpointBuilder: timeEndpointBuilder,
         client: client,
@@ -130,10 +132,14 @@ class CampusTimeSync extends ChangeNotifier {
     required Uri timeEndpoint,
     required http.Client client,
     String trigger = 'manual',
-  }) async {
-    if (_calibrating) return false;
+  }) {
+    return _inflight ??= _calibrate(timeEndpoint, client)
+        .whenComplete(() => _inflight = null);
+  }
+
+  Future<bool> _calibrate(Uri timeEndpoint, http.Client client) async {
     _calibrating = true;
-    notifyListeners();
+    _notify();
     try {
       final result = await platformCalibrateStandardTime(timeEndpoint, client);
       if (result != null) {
@@ -154,8 +160,12 @@ class CampusTimeSync extends ChangeNotifier {
       return false;
     } finally {
       _calibrating = false;
-      notifyListeners();
+      _notify();
     }
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
   }
 
   /// Accepts authoritative backend time from `/api/state`:
@@ -181,8 +191,17 @@ class CampusTimeSync extends ChangeNotifier {
     if (serverWarn.isEmpty && backendCalibrated == false) {
       serverWarn = '后端尚未完成标准时间校准，当前时间来自其本地时钟';
     }
-    // A backend running on its own offline clock must not override a direct NTP result.
-    if (_source.startsWith('NTP(') && (backendSource ?? '').contains('Offline')) return;
+    // 后端自己没校准时，只在前端也没有任何网络授时结果时才吸收，避免覆盖更可信的 NTP / Web 授时
+    final backendUntrusted =
+        backendCalibrated == false || (backendSource ?? '').contains('Offline');
+    if (backendUntrusted && !isOffline) {
+      if (_source.contains('后端') && serverWarn != _warning) {
+        _warning = serverWarn;
+        _usedFallback = _warning.isNotEmpty;
+        _notify();
+      }
+      return;
+    }
 
     if (isOffline || driftFromServerMs > _backendCorrectionDriftThresholdMs) {
       _offsetMs = remoteMs - localMs;
@@ -195,16 +214,17 @@ class CampusTimeSync extends ChangeNotifier {
       _lastCalibratedUtc = DateTime.now().toUtc().add(
         Duration(milliseconds: _offsetMs),
       );
-      notifyListeners();
+      _notify();
     } else if (serverWarn != _warning && _source.contains('后端')) {
       _warning = serverWarn;
       _usedFallback = _warning.isNotEmpty;
-      notifyListeners();
+      _notify();
     }
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _midnightTimer?.cancel();
     _clockTickTimer?.cancel();
     super.dispose();

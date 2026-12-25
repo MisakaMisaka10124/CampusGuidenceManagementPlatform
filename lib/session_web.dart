@@ -25,6 +25,8 @@ void markPendingServerLogout() {
   } catch (_) {}
 }
 
+Future<void> ensurePendingLogoutLoaded() async {}
+
 bool hasPendingServerLogout() {
   try {
     return web.window.localStorage.getItem(_pendingLogoutKey) == '1';

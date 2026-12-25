@@ -3867,6 +3867,16 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
         _loadCaptcha(clearError: false);
         return;
       }
+      final signedAs = safeStr(widget.campus.data?['user']);
+      if (synced && signedAs.toLowerCase() != name.trim().toLowerCase()) {
+        // 刷新期间别处换了账号（另一窗口登录或登出），当前状态不属于刚提交的账号
+        setState(() {
+          submitting = false;
+          errorText = '当前登录的是其他账号（$signedAs），请重新登录';
+        });
+        _loadCaptcha(clearError: false);
+        return;
+      }
       Navigator.of(context).pop(true);
       if (!synced) {
         widget.campus.message(
