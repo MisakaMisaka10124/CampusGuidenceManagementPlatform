@@ -1273,7 +1273,7 @@ extension WorkbenchAndTimetable on _Campus {
               },
             ),
           ],
-          if (admin && rm.isNotEmpty) ...[
+          if (canWriteCourses && rm.isNotEmpty) ...[
             GlassButton(
               icon: Icons.delete_outline_rounded,
               text: '删除课程',
