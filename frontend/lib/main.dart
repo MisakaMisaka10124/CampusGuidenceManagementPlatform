@@ -1634,7 +1634,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       final fullLabel = '$bName $rName';
       final rank = _searchRank(q, rName, [rid, fullLabel, equip, kind]);
       if (rank >= 0) {
-        final st = status(r, today, nowMin, nowMin + 1);
+        final rawSt = status(r, today, nowMin, nowMin + 1);
+        final st = rawSt == '空闲' && bookingRuleBlock(r, today) != null ? '不开放预约' : rawSt;
         bucket.add((
           rank,
           _GlobalSearchHit(

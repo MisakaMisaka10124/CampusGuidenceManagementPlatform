@@ -2426,11 +2426,12 @@ extension Resources on _Campus {
               (i) => DateTime(date.year, date.month, date.day + i),
             );
             final curSt = status(liveR, date, start, end);
+            final ruleOk = bookingRuleBlock(liveR, date) == null;
             final canBookNow =
-                curSt == '空闲' && !isSelectedSlotInPast && isBookableRoom(liveR);
+                curSt == '空闲' && !isSelectedSlotInPast && isBookableRoom(liveR) && ruleOk;
             // Only allow waitlist when room is occupied by a cancellable booking (NOT class or maintenance, F-32)
             final canWaitlistNow =
-                curSt == '已预约' && !isSelectedSlotInPast && isBookableRoom(liveR);
+                curSt == '已预约' && !isSelectedSlotInPast && isBookableRoom(liveR) && ruleOk;
             return GlassDialog(
               maxWidth: 530,
               title: roomName(rid),
@@ -2552,7 +2553,9 @@ extension Resources on _Campus {
                           )
                           .isEmpty &&
                       status(liveR, d, 0, 1440) == '空闲')
-                    label('全天空闲', size: 14, color: pal.freeColor),
+                    isBookableRoom(liveR) && bookingRuleBlock(liveR, d) != null
+                        ? label(bookingRuleBlock(liveR, d)!, size: 14, color: pal.warnColor)
+                        : label('全天空闲', size: 14, color: pal.freeColor),
                 ],
               ],
             ),
