@@ -1700,7 +1700,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   // --- Strictly Mutually Exclusive Floating Popovers (N4) ---
   void toggleSettingsPopover() {
-    if (settingsOpen) {
+    // 收起动画进行中再点一次是重新打开
+    if (settingsOpen && settingsCtrl.status != AnimationStatus.reverse) {
       closeSettingsPopover();
     } else {
       collapseGlobalSearch(clearText: false);
@@ -1708,8 +1709,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       closeProfilePopover();
       closeMiniWindow();
       if (page != 0) go(0);
+      final reopening = settingsOpen;
       setState(() => settingsOpen = true);
-      settingsCtrl.forward(from: 0);
+      settingsCtrl.forward(from: reopening ? null : 0);
     }
   }
 
@@ -1750,6 +1752,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     bool fromPortraitSettings = false,
     bool pushHistory = true,
   }) {
+    if (p < 0 || p > pages.length || (p != 0 && !visiblePageIndices.contains(p - 1))) {
+      p = 0;
+    }
     if (from != null) revealCenter = from;
     if (p != 0) {
       if (page == 0 || _targetPage == 0) {
@@ -1793,7 +1798,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   void toggleNavPopover({double? anchorY}) {
     if (anchorY != null) navButtonY = anchorY;
-    if (navOpen) {
+    // 收起动画进行中再点一次是重新打开
+    if (navOpen && navCtrl.status != AnimationStatus.reverse) {
       closeNavPopover();
     } else {
       collapseGlobalSearch(clearText: false);
@@ -1801,8 +1807,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       closeSettingsPopover();
       closeMiniWindow();
       if (page != 0) go(0);
+      final reopening = navOpen;
       setState(() => navOpen = true);
-      navCtrl.forward(from: 0);
+      navCtrl.forward(from: reopening ? null : 0);
     }
   }
 
@@ -1918,15 +1925,17 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       setState(() => profileOpen = !profileOpen);
       return;
     }
-    if (profileOpen) {
+    // 收起动画进行中再点一次是重新打开
+    if (profileOpen && profileCtrl.status != AnimationStatus.reverse) {
       closeProfilePopover();
     } else {
       collapseGlobalSearch(clearText: false);
       closeNavPopover();
       closeSettingsPopover();
       closeMiniWindow();
+      final reopening = profileOpen;
       setState(() => profileOpen = true);
-      profileCtrl.forward(from: 0);
+      profileCtrl.forward(from: reopening ? null : 0);
     }
   }
 
