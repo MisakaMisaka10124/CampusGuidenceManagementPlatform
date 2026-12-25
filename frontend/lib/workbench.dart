@@ -1396,7 +1396,9 @@ extension WorkbenchAndTimetable on _Campus {
     final todayStr = day(campusToday);
     final isTodaySelected = day(date) == todayStr;
     final nowMin = campusNow.hour * 60 + campusNow.minute;
-    final minValidStart = (((nowMin + 29) ~/ 30) * 30).clamp(480, 1290);
+    final rawValidStart = ((nowMin + 29) ~/ 30) * 30;
+    final todayOver = isTodaySelected && rawValidStart > 1290;
+    final minValidStart = rawValidStart.clamp(480, 1290);
     final checkStart = isTodaySelected
         ? math.max(start.clamp(480, 1290), minValidStart)
         : start.clamp(480, 1290);
@@ -1548,14 +1550,24 @@ extension WorkbenchAndTimetable on _Campus {
                             updateView(() => finderNeedBoard = v),
                       ),
                       label(
-                        slotAlreadyPast
-                            ? '当前所选日期及起始时段已过，请切换至明日或更晚日期'
-                            : '共匹配到 ${candidates.length} 间教学教室',
+                        todayOver
+                            ? '今天的可用时段已结束，可查看明天'
+                            : slotAlreadyPast
+                            ? '所选时段已过，请换个日期'
+                            : '共匹配到 ${candidates.length} 间教室',
                         size: 13.5,
                         color: slotAlreadyPast ? pal.warnColor : pal.muted,
                       ),
                     ],
                   ),
+                  if (!slotAlreadyPast && checkStart != start.clamp(480, 1290)) ...[
+                    const SizedBox(height: 8),
+                    label(
+                      '${clock(start.clamp(480, 1290))} 已过，按 ${clock(checkStart)} 起查询',
+                      size: 13,
+                      color: pal.muted,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1563,10 +1575,23 @@ extension WorkbenchAndTimetable on _Campus {
             if (candidates.isEmpty)
               Container(
                 decoration: panel(context),
-                child: GlassEmptyState(
+                child: todayOver
+                    ? GlassEmptyState(
+                        icon: Icons.nights_stay_outlined,
+                        title: '今天的可用时段已结束',
+                        actionText: '查看明天',
+                        actionIcon: Icons.arrow_forward_rounded,
+                        onAction: () => updateView(() {
+                          date = campusToday.add(const Duration(days: 1));
+                          _userPickedSlot = true;
+                          start = 480;
+                          end = (start + finderDurationMin).clamp(30, 1410);
+                        }),
+                      )
+                    : GlassEmptyState(
                   icon: Icons.search_off_rounded,
-                  title: '未找到满足连续时长与设备要求的空教室',
-                  actionText: '放宽找房条件',
+                  title: '没有符合条件的空教室',
+                  actionText: '放宽条件',
                   actionIcon: Icons.refresh_rounded,
                   onAction: () => updateView(() {
                     date = campusToday;
