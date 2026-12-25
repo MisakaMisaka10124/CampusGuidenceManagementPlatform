@@ -65,17 +65,16 @@ class CampusApi {
 
   bool get sessionNotPersisted => sessionPersistenceFailed();
 
-  /// Logs out locally while offline and makes sure the server session is revoked as soon
-  /// as the network is back, so the browser's HttpOnly cookie cannot silently revive it.
-  Future<void> logoutOffline() async {
-    markPendingServerLogout();
-    await clearStoredSession();
-  }
+  /// 每次登录/注册成功加一：晚到的旧登出响应据此判断会话已被新登录替换，不能再清本地 Cookie。
+  int _authEpoch = 0;
+  Future<void>? _flushing;
 
-  Future<void> flushPendingLogout() async {
-    if (!hasPendingServerLogout()) return;
-    await send(ApiPaths.logout, {});
-    clearPendingServerLogout();
+  /// 多处并发 refresh 只发一次吊销请求。
+  Future<void> flushPendingLogout() {
+    if (!hasPendingServerLogout()) return Future.value();
+    return _flushing ??= send(ApiPaths.logout, {})
+        .then((_) {})
+        .whenComplete(() => _flushing = null);
   }
 
   Future<http.Response> _guard(
@@ -199,7 +198,11 @@ class CampusApi {
         data: decoded ?? const {},
       );
     }
-    return utf8.decode(r.bodyBytes);
+    try {
+      return utf8.decode(r.bodyBytes);
+    } on FormatException {
+      throw ApiException('下载失败：文件内容不是有效的文本', statusCode: r.statusCode);
+    }
   }
 
   Future<RowData> getJson(
@@ -241,7 +244,15 @@ class CampusApi {
   Future<RowData> send(String path, RowData body) async {
     final normalized = path.trim().replaceAll('/', '');
     final isLogout = normalized == ApiPaths.logout;
+    final isSignIn =
+        normalized == ApiPaths.login || normalized == ApiPaths.register;
+    final epochAtStart = _authEpoch;
     var logoutUnreachable = false;
+    // 只有确认拿到服务端的正常应答后才算登录/登出生效，代理返回的 200 网页或空体不算
+    void confirmed() {
+      if (isSignIn) _authEpoch++;
+      if (isLogout || isSignIn) clearPendingServerLogout();
+    }
     try {
       final r = await _guard(
         client.post(
@@ -254,14 +265,12 @@ class CampusApi {
       if (r.statusCode < 200 || r.statusCode >= 300) {
         throw _failure(r, write: true);
       }
-      if (isLogout ||
-          normalized == ApiPaths.login ||
-          normalized == ApiPaths.register) {
-        clearPendingServerLogout();
-      }
       if (r.bodyBytes.isEmpty) {
         // 只有这几个接口按约定返回空 200；其余写接口都返回 JSON（至少含 version），空体说明被代理截断或吞掉
-        if (_emptyOkPaths.contains(normalized)) return <String, dynamic>{};
+        if (_emptyOkPaths.contains(normalized)) {
+          confirmed();
+          return <String, dynamic>{};
+        }
         throw ApiException(
           '服务器返回了空响应，操作结果未知，请刷新后确认',
           statusCode: r.statusCode,
@@ -274,13 +283,21 @@ class CampusApi {
           statusCode: r.statusCode,
         );
       }
+      confirmed();
       return decoded;
     } on ApiException catch (e) {
-      // 没有状态码＝请求根本没到服务端（离线/超时）：服务端会话仍然有效，需要留待联网后吊销
-      if (isLogout && e.statusCode == 0) logoutUnreachable = true;
+      // 没到服务端（离线/超时）、代理的 2xx 错误页、限流或 5xx：服务端会话可能仍然有效，需要留待稍后吊销；401/403 说明会话已失效
+      if (isLogout &&
+          (e.statusCode == 0 ||
+              (e.statusCode >= 200 && e.statusCode < 300) ||
+              e.statusCode == 429 ||
+              e.statusCode >= 500)) {
+        logoutUnreachable = true;
+      }
       rethrow;
     } finally {
-      if (isLogout) {
+      // 登出请求在途期间若已重新登录，本地 Cookie 属于新会话，不能清
+      if (isLogout && epochAtStart == _authEpoch) {
         if (logoutUnreachable) markPendingServerLogout();
         await clearStoredSession();
       }

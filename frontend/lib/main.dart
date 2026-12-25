@@ -1125,25 +1125,68 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     adminSelectedRoomId = '';
   }
 
+  static const _guestStateKeys = {
+    'version', 'updatedAt', 'serverTime', 'timeCalibration', 'semester',
+    'navigation', 'calendarEvents', 'todayEvents', 'buildings', 'rooms',
+    'classes', 'maintenance',
+  };
+  static const _guestOpsKeys = {
+    'bookingAdvanceDays', 'maxPendingBookings', 'pendingExpireHours',
+    'announcementMaxChars',
+  };
+
   void _clearLocalAuthView() {
     _clearPrivateCaches();
+    _bookingSelection.clear();
+    closeMiniWindow();
+    closeNavPopover();
+    closeSettingsPopover();
+    closeProfilePopover();
     if (data == null) return;
-    final cleared = Map<String, dynamic>.from(data!);
-    cleared['user'] = null;
-    cleared['role'] = '';
-    cleared['realName'] = '';
-    cleared['classId'] = '';
-    cleared['code'] = '';
-    cleared['phone'] = '';
-    cleared['admin'] = false;
-    cleared['teacher'] = false;
-    cleared['mustChangePassword'] = false;
-    cleared['unreadNotifications'] = 0;
-    cleared['notifications'] = const [];
-    cleared['bookings'] = const [];
-    cleared['waitlists'] = const [];
-    cleared['repairs'] = const [];
-    cleared['accounts'] = const [];
+    final old = data!;
+    final cleared = <String, dynamic>{
+      for (final k in _guestStateKeys)
+        if (old.containsKey(k)) k: old[k],
+    };
+    cleared['courses'] = [
+      for (final c in (old['courses'] is List ? old['courses'] as List : const []))
+        if (c is Map) {...c, 'teacherId': ''},
+    ];
+    cleared['announcements'] = [
+      for (final a in (old['announcements'] is List
+          ? old['announcements'] as List
+          : const []))
+        if (a is Map &&
+            safeStr(a['scheduleStatus']) == '已发布' &&
+            const {'', 'all'}.contains(safeStr(a['targetScope']).toLowerCase()))
+          {...a, 'authorId': '', 'mine': false},
+    ];
+    final ops = old['opsConfig'];
+    cleared['opsConfig'] = ops is Map
+        ? {for (final k in _guestOpsKeys) if (ops.containsKey(k)) k: ops[k]}
+        : <String, dynamic>{};
+    cleared.addAll({
+      'user': null,
+      'role': '',
+      'realName': '',
+      'classId': '',
+      'code': '',
+      'phone': '',
+      'admin': false,
+      'teacher': false,
+      'mustChangePassword': false,
+      'permissions': const [],
+      'unreadNotifications': 0,
+      'notifications': const [],
+      'bookings': const [],
+      'busy': const [],
+      'waitlists': const [],
+      'repairs': const [],
+      'accounts': const [],
+      'teachers': const [],
+      'classSizes': const <String, dynamic>{},
+      'evacuationPlans': const [],
+    });
     setState(() {
       data = cleared;
       _rebuildDataIndexes(cleared);
@@ -1160,24 +1203,16 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     const lockKey = 'logout';
     if (_inFlightSubmits.contains(lockKey)) return;
     _inFlightSubmits.add(lockKey);
-    bool serverOk = true;
     try {
+      // 本地会话与待吊销标记由 api.send 按应答情况处理，这里不再整体走离线登出，以免清掉期间新登录的会话
       await api.send(ApiPaths.logout, {});
     } catch (_) {
-      serverOk = false;
-      await api.logoutOffline();
     } finally {
       _inFlightSubmits.remove(lockKey);
     }
     _clearLocalAuthView();
     final synced = await refresh();
-    if (!serverOk) {
-      message('已退出登录');
-    } else if (!synced) {
-      message('已退出登录（访客模式），但刷新公开数据失败，请稍后重试');
-    } else {
-      message('已退出登录');
-    }
+    message(synced ? '已退出登录' : '已退出登录，公开数据刷新失败');
   }
 
   void message(String s) {
@@ -1198,7 +1233,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
     // Lock per identical request so a double tap is ignored, while approving a second
     // item on the same endpoint is still sent.
-    final lockKey = '$normalizedPath ${jsonEncode(body)}';
+    final String lockKey;
+    try {
+      lockKey = '$normalizedPath ${jsonEncode(body)}';
+    } catch (_) {
+      message('提交内容格式有误');
+      return false;
+    }
     if (_inFlightSubmits.contains(lockKey)) {
       message('该操作正在提交中，请稍候');
       return false;
@@ -1206,17 +1247,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     _inFlightSubmits.add(lockKey);
     try {
       await api.send(path, body);
-      final synced = await refresh();
-      if (!synced) {
-        message('操作已写入服务器，但同步最新数据失败，请稍后手动刷新');
-      }
-      return true;
     } catch (e) {
       message(e.toString().replaceFirst('Exception: ', ''));
       return false;
     } finally {
       _inFlightSubmits.remove(lockKey);
     }
+    final synced = await refresh();
+    if (!synced) message('操作已写入服务器，但同步最新数据失败，请稍后手动刷新');
+    return true;
   }
 
   // --- Global Search Activation & Indexing (A2 Custom Layout) ---
