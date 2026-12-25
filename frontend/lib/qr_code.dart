@@ -381,7 +381,7 @@ class QrCodeView extends StatelessWidget {
         border: Border.all(color: const Color(0x22000000), width: 1),
       ),
       child: CustomPaint(
-        painter: _QrPainter(matrix),
+        painter: _QrPainter(matrix, data),
         size: Size.square(dimension - 28),
       ),
     );
@@ -390,7 +390,8 @@ class QrCodeView extends StatelessWidget {
 
 class _QrPainter extends CustomPainter {
   final QrMatrix matrix;
-  const _QrPainter(this.matrix);
+  final String data;
+  const _QrPainter(this.matrix, this.data);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -410,7 +411,7 @@ class _QrPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _QrPainter oldDelegate) =>
-      oldDelegate.matrix.size != matrix.size;
+      oldDelegate.data != data;
 }
 
 Future<void> showShareQrModal({
@@ -498,8 +499,13 @@ Future<void> showShareQrModal({
                   icon: Icons.link_rounded,
                   text: '复制直达链接',
                   onPressed: () async {
-                    await Clipboard.setData(ClipboardData(text: url));
-                    onNotice('分享链接已复制到剪贴板');
+                    try {
+                      await Clipboard.setData(ClipboardData(text: url));
+                      onNotice('链接已复制');
+                    } catch (_) {
+                      onNotice('复制失败，请长按链接手动复制');
+                      return;
+                    }
                     if (ctx.mounted) Navigator.of(ctx).pop();
                   },
                 ),
