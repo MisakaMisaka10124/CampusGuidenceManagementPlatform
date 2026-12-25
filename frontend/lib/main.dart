@@ -348,7 +348,17 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       evacAssemblyId = 'track';
   double evacBlockRadius = 60.0;
   int evacFocusCount = 0;
-  RowData? weatherInfo;
+  RowData? _weatherInfo;
+  DateTime? _weatherAt;
+
+  /// 超过 2 小时没刷新成功的天气不再采用，昼夜与天气回到按校园时间推算。
+  RowData? get weatherInfo {
+    final at = _weatherAt;
+    if (at == null || DateTime.now().difference(at) > const Duration(hours: 2)) {
+      return null;
+    }
+    return _weatherInfo;
+  }
   List<List<List<double>>> evacRoutes = const [];
   String _buildingsSignature = '';
   List<_BookingTemplate> bookingTemplates = const [];
@@ -435,14 +445,23 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     CampusNavigator.clearCache();
     if (!evacActive) return;
     final target = _buildingById[evacIncidentId];
-    if (target == null) return;
-    evacRoutes = CampusNavigator.buildEvacuationRoutes(
+    if (target == null) {
+      // 事发建筑已被删除：推演无从继续，清掉旧通道
+      evacActive = false;
+      evacRoutes = const [];
+      return;
+    }
+    final next = CampusNavigator.buildEvacuationRoutes(
       incidentBuilding: target,
       assemblyPointId: evacAssemblyId,
       blockRadius: evacBlockRadius,
       buildings: rows('buildings'),
     );
-    evacFocusCount++;
+    // 只有通道真的变了才重新聚焦，改名等无关字段不抢相机
+    if (jsonEncode(next) != jsonEncode(evacRoutes)) {
+      evacRoutes = next;
+      evacFocusCount++;
+    }
   }
 
   void _rebuildDataIndexes(RowData? fresh) {
@@ -458,12 +477,17 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       return;
     }
     final nextCache = <String, List<RowData>>{};
+    const uniqueById = {'buildings', 'rooms', 'classes'};
     for (final entry in fresh.entries) {
       final raw = entry.value;
       if (raw is List) {
-        nextCache[entry.key] = List<RowData>.unmodifiable(
-          raw.whereType<Map>().map((m) => Map<String, dynamic>.from(m)),
-        );
+        var list = raw.whereType<Map>().map((m) => Map<String, dynamic>.from(m));
+        // 同一 id 出现多次时只保留第一条，列表与按 id 查到的对象保持一致
+        if (uniqueById.contains(entry.key)) {
+          final seen = <String>{};
+          list = list.where((m) => seen.add(safeStr(m['id']).trim()));
+        }
+        nextCache[entry.key] = List<RowData>.unmodifiable(list);
       }
     }
     _rowsCache = nextCache;
@@ -802,9 +826,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   }
 
   String roomName(String id) {
+    if (id.trim().isEmpty) return '整栋建筑';
     final r = _roomById[id];
     return r == null
-        ? '整栋建筑'
+        ? '已删除的教室（$id）'
         : '${buildingName(safeStr(r['building']))} · ${safeStr(r['name'])}';
   }
 
@@ -880,8 +905,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     super.initState();
     _loadPersistedBookingTemplates();
     for (final ctrl in [reveal, navCtrl, settingsCtrl, profileCtrl, miniCtrl]) {
-      ctrl.addStatusListener((_) {
-        if (mounted) setState(() {});
+      ctrl.addStatusListener((status) {
+        if (!mounted) return;
+        setState(() {
+          // 面板收起时它的 MouseRegion 随之移除，不会再收到 onExit，悬停暂停要在这里复位
+          if (status == AnimationStatus.dismissed) uiHovering = false;
+        });
       });
     }
     globalSearchFocus.addListener(() {
@@ -935,13 +964,16 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       final w = await api.weather();
       // 定时刷新的慢响应不能盖掉之后手动「立即同步」拿到的新数据
       if (mounted && seq == _weatherSeq) {
-        setState(() => weatherInfo = w);
+        setState(() {
+          _weatherInfo = w;
+          _weatherAt = DateTime.now();
+        });
         if (showNotice) {
           message('已同步气象：${safeStr(w['label'], '晴朗')} ${w['tempC'] ?? '--'}°C');
         }
       }
     } catch (_) {
-      if (showNotice && mounted) {
+      if (showNotice && mounted && seq == _weatherSeq) {
         message('天气服务暂不可用');
       }
     }
