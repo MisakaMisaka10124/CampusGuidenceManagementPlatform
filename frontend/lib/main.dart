@@ -397,6 +397,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   int requestVersion = 0;
   final scaffold = GlobalKey<ScaffoldState>();
   final TextEditingController globalSearchCtrl = TextEditingController();
+  final TextEditingController buildingQueryCtrl = TextEditingController();
   final FocusNode globalSearchFocus = FocusNode();
   final TextEditingController roomQueryCtrl = TextEditingController();
 
@@ -1093,6 +1094,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     timeSync.removeListener(_onTimeTick);
     timeSync.dispose();
     globalSearchCtrl.dispose();
+    buildingQueryCtrl.dispose();
     globalSearchFocus.dispose();
     roomQueryCtrl.dispose();
     dataRevision.dispose();
@@ -4364,17 +4366,29 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     ),
   );
 
+  static const _preferredBuildingKinds = ['教学', '生活', '餐饮', '文体', '运动'];
+
   Widget buildingPanel() {
+    final kinds = {for (final b in buildings) safeStr(b['kind'])}..remove('');
+    final categories = [
+      '全部',
+      ..._preferredBuildingKinds.where(kinds.contains),
+      ...(kinds.difference(_preferredBuildingKinds.toSet()).toList()..sort()),
+    ];
+    final cat = categories.contains(category) ? category : '全部';
+    final q = query.trim().toLowerCase();
     final matches = buildings.where((b) {
-      final n = safeStr(b['name']);
+      final n = safeStr(b['name']).toLowerCase();
       final k = safeStr(b['kind']);
-      return n.contains(query) && (category == '全部' || k == category);
+      return (q.isEmpty || n.contains(q) || k.toLowerCase().contains(q)) &&
+          (cat == '全部' || k == cat);
     }).toList();
     return section(
       '建筑目录',
       Column(
         children: [
           TextField(
+            controller: buildingQueryCtrl,
             onChanged: (v) => setState(() => query = v),
             decoration: const InputDecoration(
               prefixIcon: Icon(Icons.search_rounded),
@@ -4387,12 +4401,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             child: ListView(
               scrollDirection: Axis.horizontal,
               children: [
-                for (final v in ['全部', '教学', '生活', '餐饮', '文体', '运动'])
+                for (final v in categories)
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
                     child: ChoiceChip(
                       label: Text(v),
-                      selected: category == v,
+                      selected: cat == v,
                       showCheckmark: false,
                       onSelected: (_) => setState(() => category = v),
                     ),
@@ -4408,6 +4422,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               actionText: '显示全部建筑',
               actionIcon: Icons.filter_alt_off_rounded,
               onAction: () => setState(() {
+                buildingQueryCtrl.clear();
                 query = '';
                 category = '全部';
               }),
