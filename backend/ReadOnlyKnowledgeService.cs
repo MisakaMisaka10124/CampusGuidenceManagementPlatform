@@ -178,6 +178,9 @@ static partial class ReadOnlyKnowledgeService {
     static bool RecurringMaintenanceClash(CampusReadOnlySnapshot snap, RoRoom room, int day, int start, int sw, int ew, int wt) =>
         UpcomingCourseDates(snap, day, sw, ew, wt).Any(d => IsRoomUnderMaintenance(snap, room, d, start));
 
+    static DateOnly DateInWeek(CampusReadOnlySnapshot snap, int week, int day) =>
+        snap.SemesterStart.AddDays((week - 1) * 7 + (day - 1));
+
     static bool CourseActiveOn(CampusReadOnlySnapshot snap, RoCourse c, DateOnly d) {
         if (IsHoliday(snap, d)) return false;
         int w = WeekOfDate(snap, d);
@@ -475,9 +478,7 @@ static partial class ReadOnlyKnowledgeService {
             if (explicitWeekday.HasValue) {
                 tCourses = tCourses.Where(c => CourseActiveOn(snap, c, targetDate)).ToList();
             } else if (weekScoped) {
-                tCourses = tCourses.Where(c =>
-                    scopeWeek >= c.StartWeek && scopeWeek <= c.EndWeek &&
-                    (c.WeekType == 0 || (c.WeekType == 1 && scopeWeek % 2 == 1) || (c.WeekType == 2 && scopeWeek % 2 == 0))).ToList();
+                tCourses = tCourses.Where(c => CourseActiveOn(snap, c, DateInWeek(snap, scopeWeek, c.Day))).ToList();
             }
             var items = tCourses.OrderBy(c => c.Day).ThenBy(c => c.Start).Take(12).Select(c => {
                 var rm = snap.Rooms.FirstOrDefault(r => r.Id == c.Room);
@@ -523,10 +524,10 @@ static partial class ReadOnlyKnowledgeService {
         if (matchedClass != null && classIntent) {
             var cList = snap.Courses.Where(c => string.Equals(c.ClassId, matchedClass.Id, StringComparison.OrdinalIgnoreCase)).ToList();
             if (explicitWeekday.HasValue) cList = cList.Where(c => CourseActiveOn(snap, c, targetDate)).ToList();
-            else if (q.Contains("这周") || q.Contains("本周")) cList = cList.Where(c => WeeksOverlap(curWeek, curWeek, 0, c.StartWeek, c.EndWeek, c.WeekType)
-                && (c.WeekType == 0 || (c.WeekType == 1) == (curWeek % 2 == 1))).ToList();
-            else if (q.Contains("下周")) cList = cList.Where(c => WeeksOverlap(targetWeek, targetWeek, 0, c.StartWeek, c.EndWeek, c.WeekType)
-                && (c.WeekType == 0 || (c.WeekType == 1) == (targetWeek % 2 == 1))).ToList();
+            else if (q.Contains("这周") || q.Contains("本周") || q.Contains("下周")) {
+                int w = q.Contains("下周") ? targetWeek : curWeek;
+                cList = cList.Where(c => CourseActiveOn(snap, c, DateInWeek(snap, w, c.Day))).ToList();
+            }
             var items = cList.OrderBy(c => c.Day).ThenBy(c => c.Start).Take(12).Select(c => {
                 var rm = snap.Rooms.FirstOrDefault(r => r.Id == c.Room);
                 var rLabel = rm != null ? RoomLabel(snap, rm) : c.Room;

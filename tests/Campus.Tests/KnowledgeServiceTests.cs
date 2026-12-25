@@ -46,6 +46,26 @@ public class KnowledgeServiceTests {
     }
 
     [Fact]
+    public async Task WeekScopedScheduleSkipsHolidayAndNextWeekFiltersClass() {
+        var s = Base();
+        s.Users.Add(Teacher("ou1", "欧阳明"));
+        s.Classes.Add(new SchoolClass("c1", "软件一班", "2024", "cs"));
+        s.CalendarEvents.Add(new CalendarEvent(Guid.NewGuid(), "校庆", new DateOnly(2026, 3, 10), new DateOnly(2026, 3, 10), "holiday"));
+        s.Courses.AddRange([
+            new Course("k1", "b1101", 2, 480, 570, "周二课", "c1", "ou1", "欧阳明", 1, 18, 0),
+            new Course("k2", "b1101", 3, 480, 570, "周三课", "c1", "ou1", "欧阳明", 1, 18, 0),
+            new Course("k3", "b1101", 4, 480, 570, "单周课", "c1", "ou1", "欧阳明", 1, 18, 1)
+        ]);
+        var admin = new Account("root", "admin", "管理员", "a", "", "", "s", "h", 0, 0);
+
+        var t = await Ask(s, "欧阳老师这周有什么课", admin);
+        Assert.Equal(["k2"], t.Items.Select(i => i.Id).ToArray());
+
+        var c = await Ask(s, "软件一班下周有什么课", admin);
+        Assert.Equal(["k1", "k2", "k3"], c.Items.Select(i => i.Id).ToArray());
+    }
+
+    [Fact]
     public async Task AccountIdPrefixDoesNotCauseFalseAmbiguity() {
         var s = Base();
         s.Users.AddRange([Teacher("t1", "赵甲"), Teacher("t12", "钱乙")]);
