@@ -174,20 +174,23 @@ class AppleNativeGlassLayer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!Platform.isIOS) return const SizedBox.shrink();
-    return IgnorePointer(
-      child: UiKitView(
-        key: ValueKey(
-          'ios-glass-$dark-$radius-$alpha-$interactive-${tint?.toARGB32()}',
+    // 原生视图被触摸时会向框架要焦点，不排除的话会把输入框的焦点抢走、键盘收起
+    return ExcludeFocus(
+      child: IgnorePointer(
+        child: UiKitView(
+          key: ValueKey(
+            'ios-glass-$dark-$radius-$alpha-$interactive-${tint?.toARGB32()}',
+          ),
+          viewType: 'cn.campusatlas/liquid_glass',
+          creationParams: <String, dynamic>{
+            'radius': radius,
+            'dark': dark,
+            'alpha': ?alpha,
+            'interactive': interactive,
+            'tint': ?tint?.toARGB32(),
+          },
+          creationParamsCodec: const StandardMessageCodec(),
         ),
-        viewType: 'cn.campusatlas/liquid_glass',
-        creationParams: <String, dynamic>{
-          'radius': radius,
-          'dark': dark,
-          'alpha': ?alpha,
-          'interactive': interactive,
-          'tint': ?tint?.toARGB32(),
-        },
-        creationParamsCodec: const StandardMessageCodec(),
       ),
     );
   }
@@ -252,15 +255,17 @@ class _AppleNativeGlassGroupLayerState
   @override
   Widget build(BuildContext context) {
     if (!Platform.isIOS) return const SizedBox.shrink();
-    return UiKitView(
-      viewType: 'cn.campusatlas/liquid_glass_group',
-      creationParams: const <String, dynamic>{},
-      creationParamsCodec: const StandardMessageCodec(),
-      onPlatformViewCreated: _created,
-      // 按钮按下要立刻交给原生，系统的按压形变才会即时出现；非按钮区域由外层 hitTest 过滤掉
-      gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
-        Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new),
-      },
+    return ExcludeFocus(
+      child: UiKitView(
+        viewType: 'cn.campusatlas/liquid_glass_group',
+        creationParams: const <String, dynamic>{},
+        creationParamsCodec: const StandardMessageCodec(),
+        onPlatformViewCreated: _created,
+        // 按钮按下要立刻交给原生，系统的按压形变才会即时出现；非按钮区域由外层 hitTest 过滤掉
+        gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+          Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new),
+        },
+      ),
     );
   }
 }

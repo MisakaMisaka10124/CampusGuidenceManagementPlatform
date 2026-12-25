@@ -63,6 +63,7 @@ Future<void> showQrScanner({
       children: [
         Positioned.fill(
           child: PointerInterceptor(
+            intercepting: interceptScenePointers,
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
               onTap: () => Navigator.of(ctx).maybePop(),
@@ -72,6 +73,7 @@ Future<void> showQrScanner({
         ),
         Center(
           child: PointerInterceptor(
+            intercepting: interceptScenePointers,
             child: _QrScanDialog(
               darkMode: darkMode,
               allowCamera: allowCamera,
