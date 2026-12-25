@@ -313,13 +313,37 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
   // iOS may kill the WebContent process under memory pressure, leaving a blank scene.
   // If it dies before the first commit, webView.url is nil and reload() would do nothing.
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    guard terminationReloads < Self.maxTerminationReloads else { return }
+    guard terminationReloads < Self.maxTerminationReloads else {
+      channel.invokeMethod("onLoadError", arguments: "web content process terminated repeatedly")
+      return
+    }
     terminationReloads += 1
     if isScenePage(webView.url) {
       webView.reload()
     } else if let url = lastSceneURL, isScenePage(url) {
       webView.load(URLRequest(url: url))
     }
+  }
+
+  // 计数只限制连续崩溃：页面成功加载完就清零，之后偶发的回收仍能自动恢复
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    if isScenePage(webView.url) { terminationReloads = 0 }
+  }
+
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    reportLoadFailure(error)
+  }
+
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    reportLoadFailure(error)
+  }
+
+  private func reportLoadFailure(_ error: Error) {
+    let ns = error as NSError
+    // 被新的导航取代或被导航策略拦截不算加载失败
+    if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+    if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }
+    channel.invokeMethod("onLoadError", arguments: ns.localizedDescription)
   }
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -369,11 +393,15 @@ final class AppleGlassGroupFactory: NSObject, FlutterPlatformViewFactory {
   }
 }
 
-/// 只有按钮区域接收触摸，其余位置返回 nil 让触摸穿透。
+/// 只有按钮区域接收触摸，其余位置返回 nil 让触摸穿透；按钮重叠时取最上层的那个。
 private final class GlassGroupContainerView: UIView {
   var buttons: () -> [UIButton] = { [] }
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    for b in buttons() where !b.isHidden && b.frame.contains(point) { return b }
+    guard !isHidden, isUserInteractionEnabled, alpha > 0.01, self.point(inside: point, with: event) else { return nil }
+    for b in buttons().reversed() where !b.isHidden && b.isEnabled && b.alpha > 0.01 {
+      let local = convert(point, to: b)
+      if b.point(inside: local, with: event) { return b }
+    }
     return nil
   }
 }
@@ -384,6 +412,7 @@ final class AppleGlassGroupPlatformView: NSObject, FlutterPlatformView {
   private let channel: FlutterMethodChannel
   private var panels: [String: UIVisualEffectView] = [:]
   private var buttons: [String: UIButton] = [:]
+  private var buttonStyles: [String: String] = [:]
   private var lastSpecs: [[String: Any]] = []
   private var observers: [NSObjectProtocol] = []
 
@@ -395,11 +424,14 @@ final class AppleGlassGroupPlatformView: NSObject, FlutterPlatformView {
     host.frame = container.bounds
     host.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     container.addSubview(host)
-    container.buttons = { [weak self] in self.map { Array($0.buttons.values) } ?? [] }
+    // 按子视图层级顺序返回（越靠后越在上层），命中测试据此逆序查找
+    container.buttons = { [weak self] in
+      self?.host.contentView.subviews.compactMap { $0 as? UIButton } ?? []
+    }
     applyContainerEffect()
 
     channel.setMethodCallHandler { [weak self] call, result in
-      guard let self else { return }
+      guard let self else { result(nil); return }
       if call.method == "setShapes", let list = call.arguments as? [[String: Any]] {
         self.lastSpecs = list
         self.apply(list)
@@ -418,6 +450,7 @@ final class AppleGlassGroupPlatformView: NSObject, FlutterPlatformView {
         self.buttons.values.forEach { $0.removeFromSuperview() }
         self.panels.removeAll()
         self.buttons.removeAll()
+        self.buttonStyles.removeAll()
         self.apply(self.lastSpecs)
       })
     }
@@ -461,10 +494,22 @@ final class AppleGlassGroupPlatformView: NSObject, FlutterPlatformView {
       let tint = Self.color(spec["tint"])
       let view: UIView
       if let symbol = spec["symbol"] as? String {
+        // 同一个 key 从面板换成按钮时先移除旧面板，否则旧视图残留在原位
+        if let old = panels.removeValue(forKey: key) { old.removeFromSuperview() }
         let button = buttons[key] ?? makeButton(key)
-        configure(button, symbol: symbol, dark: dark, tint: tint, active: (spec["active"] as? Bool) ?? false)
+        let active = (spec["active"] as? Bool) ?? false
+        // 形状逐帧下发，样式没变就不重建 configuration，避免每帧重新布局按钮
+        let styleKey = "\(symbol)|\(dark)|\(active)|\(tint?.description ?? "-")|\(UIAccessibility.isReduceTransparencyEnabled)"
+        if buttonStyles[key] != styleKey {
+          configure(button, symbol: symbol, dark: dark, tint: tint, active: active)
+          buttonStyles[key] = styleKey
+        }
         view = button
       } else {
+        if let old = buttons.removeValue(forKey: key) {
+          old.removeFromSuperview()
+          buttonStyles[key] = nil
+        }
         let panel = panels[key] ?? makePanel(key)
         style(panel, dark: dark, tint: tint, alpha: (spec["alpha"] as? NSNumber).map { CGFloat(truncating: $0) })
         view = panel
@@ -476,7 +521,11 @@ final class AppleGlassGroupPlatformView: NSObject, FlutterPlatformView {
       if view.frame != frame { view.frame = frame }
     }
     for (key, v) in panels where !seen.contains(key) { v.removeFromSuperview(); panels[key] = nil }
-    for (key, b) in buttons where !seen.contains(key) { b.removeFromSuperview(); buttons[key] = nil }
+    for (key, b) in buttons where !seen.contains(key) {
+      b.removeFromSuperview()
+      buttons[key] = nil
+      buttonStyles[key] = nil
+    }
   }
 
   private func makePanel(_ key: String) -> UIVisualEffectView {

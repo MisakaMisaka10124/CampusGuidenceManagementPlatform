@@ -14,3 +14,12 @@ ios/Flutter/ephemeral/
 ios/Flutter/ActiveEnv.xcconfig
 *.iml
 ios/Flutter/LocalSigning.xcconfig
+
+# iOS 签名材料与私钥：任何位置都不得入库
+*.p12
+*.mobileprovision
+*.provisionprofile
+*.cer
+*.certSigningRequest
+*.key
+*.pem

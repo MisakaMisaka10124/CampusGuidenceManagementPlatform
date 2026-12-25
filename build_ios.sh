@@ -55,6 +55,10 @@ fi
 # Xcode/flutter build silently use the wrong Bundle ID and display name.
 ACTIVE_ENV="ios/Flutter/ActiveEnv.xcconfig"
 LOCK_DIR="build/.ios-build.lock"
+if [[ -f "${ACTIVE_ENV}" && ! -d "${LOCK_DIR}" ]]; then
+  echo "清理上次构建残留的 ActiveEnv.xcconfig（它会让 Xcode / flutter run 一直沿用那次的环境）" >&2
+  rm -f "${ACTIVE_ENV}"
+fi
 if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
   OTHER_PID="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
   if [[ -n "${OTHER_PID}" ]] && kill -0 "${OTHER_PID}" 2>/dev/null; then

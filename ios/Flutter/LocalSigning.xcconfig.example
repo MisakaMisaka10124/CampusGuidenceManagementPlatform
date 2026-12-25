@@ -2,6 +2,10 @@
 // Copy this file to `LocalSigning.xcconfig` (which is gitignored) and fill in your Apple Team ID.
 // Note: the project file uses `objectVersion = 54`; building requires Xcode 26+ (iOS 26 SDK for UIGlassEffect).
 //
+// LocalSigning.xcconfig is included last by Debug/Profile/Release, so anything set here overrides
+// every configuration. Only override CAMPUS_BUNDLE_ID when your team cannot use the default ID,
+// and keep the `.dev` suffix so a debug build never installs over the production app.
+//
 // DEVELOPMENT_TEAM = YOUR_APPLE_TEAM_ID
-// CAMPUS_BUNDLE_ID = cn.campusatlas.campusAtlas
 // CODE_SIGN_STYLE = Automatic
+// CAMPUS_BUNDLE_ID = cn.campusatlas.campusAtlas.dev

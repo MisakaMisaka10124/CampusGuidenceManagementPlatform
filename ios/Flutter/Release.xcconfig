@@ -3,5 +3,7 @@
 
 // Default environment for this configuration; build_ios.sh may override it via ActiveEnv.xcconfig.
 #include "Prod.xcconfig"
+// ActiveEnv.xcconfig only exists while build_ios.sh is running; if one is left behind after a
+// crash, delete it (or run build_ios.sh once) or every configuration will keep using that environment.
 #include? "ActiveEnv.xcconfig"
 #include? "LocalSigning.xcconfig"
