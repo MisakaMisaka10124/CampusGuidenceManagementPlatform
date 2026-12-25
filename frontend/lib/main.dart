@@ -4856,7 +4856,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                       }
                                       if (!c.mounted) return;
                                       Navigator.of(c).pop();
-                                      if (targetP != 0) go(targetP);
+                                      final annId = safeStr(n['targetId']);
+                                      if (kind == 'announce' && annId.isNotEmpty) {
+                                        _openAnnouncement(annId);
+                                      } else if (targetP != 0) {
+                                        go(targetP);
+                                      }
                                     },
                                     child: Container(
                                       padding: const EdgeInsets.all(13),
