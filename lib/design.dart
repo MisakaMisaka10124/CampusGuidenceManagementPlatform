@@ -1137,6 +1137,15 @@ class GlassDialog extends StatelessWidget {
     final p = CampusPalette.of(context);
     final mini = GlassMiniWindowScope.maybeOf(context);
     final close = onClose ?? mini?.onClose;
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    // 键盘弹起时可视高度很小：按钮跟内容一起滚动，否则按钮会被压在键盘下面够不着
+    final actionsScroll = keyboardInset > 0 && actions.isNotEmpty;
+    final actionBar = Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 8,
+      runSpacing: 8,
+      children: actions,
+    );
     final body = Material(
             color: Colors.transparent,
             child: Glass(
@@ -1172,15 +1181,24 @@ class GlassDialog extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 10),
-                  Flexible(child: SingleChildScrollView(child: content)),
-                  if (actions.isNotEmpty) ...[
-                    const SizedBox(height: 18),
-                    Wrap(
-                      alignment: WrapAlignment.end,
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: actions,
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: actionsScroll
+                          ? Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                content,
+                                const SizedBox(height: 18),
+                                actionBar,
+                              ],
+                            )
+                          : content,
                     ),
+                  ),
+                  if (actions.isNotEmpty && !actionsScroll) ...[
+                    const SizedBox(height: 18),
+                    actionBar,
                   ],
                 ],
               ),
@@ -1192,15 +1210,22 @@ class GlassDialog extends StatelessWidget {
         child: body,
       );
     }
-    return Center(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: maxWidth,
-          maxHeight: MediaQuery.sizeOf(context).height * 0.86,
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18),
-          child: body,
+    final screenH = MediaQuery.sizeOf(context).height;
+    final topSafe = MediaQuery.paddingOf(context).top;
+    final maxH = keyboardInset > 0
+        ? (screenH - keyboardInset - topSafe - 16).clamp(160.0, double.infinity)
+        : screenH * 0.86;
+    return AnimatedPadding(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      padding: EdgeInsets.only(bottom: keyboardInset, top: keyboardInset > 0 ? topSafe : 0),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: maxH),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            child: body,
+          ),
         ),
       ),
     );

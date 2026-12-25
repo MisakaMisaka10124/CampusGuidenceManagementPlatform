@@ -307,7 +307,7 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
                     child: Text(
                       '桌面二维平面沙盘模式',
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 12.5,
                         color: fg.withValues(alpha: 0.72),
                       ),
                     ),
@@ -356,7 +356,7 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
               child: Text(
                 '${b['name'] ?? id}',
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 12.5,
                   fontWeight: FontWeight.w700,
                   color: isSel ? bg : fg,
                 ),

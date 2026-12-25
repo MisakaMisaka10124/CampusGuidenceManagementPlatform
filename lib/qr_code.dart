@@ -422,7 +422,7 @@ Future<void> showShareQrModal({
   required ValueChanged<String> onNotice,
 }) async {
   if (url.isEmpty) {
-    onNotice('当前客户端连接的是本机调试地址，生成的链接他人无法打开；请使用正式服务地址（CAMPUS_API）构建后再分享');
+    onNotice('当前连接的是本机地址，别人打不开这个链接');
     return;
   }
   final qrFits = QrMatrix.fits(url);
@@ -480,7 +480,7 @@ Future<void> showShareQrModal({
                     child: SelectableText(
                       url,
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: HigTokens.footnote,
                         color: p.muted,
                         fontFamily: 'monospace',
                       ),
