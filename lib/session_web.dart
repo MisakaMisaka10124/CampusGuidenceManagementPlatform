@@ -43,25 +43,41 @@ void clearPendingServerLogout() {
 
 bool sessionPersistenceFailed() => false;
 
-/// 同源各窗口共用 Cookie 罐：登录与待吊销登出各写一个带时间戳的标记互相避让，超过 maxAge 视为残留。
-void setCrossWindowMark(String key) {
+/// 同源各窗口共用 Cookie 罐：登录与待吊销登出各写带时间戳的标记互相避让。
+/// 每个请求一个 `key:token` 独立键，只清自己的；重复写入即续期，超过 maxAge 视为残留。
+void setCrossWindowMark(String key, String token) {
   try {
-    web.window.localStorage.setItem(key, DateTime.now().millisecondsSinceEpoch.toString());
+    web.window.localStorage.setItem('$key:$token', DateTime.now().millisecondsSinceEpoch.toString());
   } catch (_) {}
 }
 
-void clearCrossWindowMark(String key) {
+void clearCrossWindowMark(String key, String token) {
   try {
-    web.window.localStorage.removeItem(key);
+    web.window.localStorage.removeItem('$key:$token');
   } catch (_) {}
 }
 
 bool crossWindowMarkFresh(String key, Duration maxAge) {
   try {
-    final at = int.tryParse(web.window.localStorage.getItem(key) ?? '');
-    if (at == null) return false;
-    final age = DateTime.now().millisecondsSinceEpoch - at;
-    return age >= 0 && age < maxAge.inMilliseconds;
+    final storage = web.window.localStorage;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final stale = <String>[];
+    var fresh = false;
+    for (var i = 0; i < storage.length; i++) {
+      final k = storage.key(i);
+      if (k == null || !k.startsWith('$key:')) continue;
+      final at = int.tryParse(storage.getItem(k) ?? '');
+      final age = at == null ? -1 : now - at;
+      if (age >= 0 && age < maxAge.inMilliseconds) {
+        fresh = true;
+      } else {
+        stale.add(k);
+      }
+    }
+    for (final k in stale) {
+      storage.removeItem(k);
+    }
+    return fresh;
   } catch (_) {
     return false;
   }
