@@ -868,7 +868,7 @@ app.MapPost(ApiRoutes.Book, (BookingInput f, HttpContext c) => {
         var summary = repeat > 1
             ? $"{owner} 提交了周期预约（{f.Date:yyyy-MM-dd} 起连续 {repeat} 周 · {State.FormatClock(f.Start)}-{State.FormatClock(f.End)}）"
             : $"{owner} 申请预约 {s.RoomLabel(f.Room)}（{f.Date:yyyy-MM-dd} {State.FormatClock(f.Start)}-{State.FormatClock(f.End)}）：{cleanPurpose}";
-        s.TryNotifyRole("admin", "booking", "新教室预约待审核", summary, "bookings", firstId.ToString(), excludeUser: owner);
+        s.TryNotifyPermission("booking:approve", "booking", "新教室预约待审核", summary, "bookings", firstId.ToString(), excludeUser: owner);
         s.RecordAudit(owner, c.User.FindFirst(ClaimTypes.Role)?.Value ?? "user", "booking.create", "booking", firstId.ToString(), summary);
         s.TouchVersion();
         nextVer = s.Version;
@@ -1035,7 +1035,7 @@ app.MapPost(ApiRoutes.Repair, (RepairInput f, HttpContext c) => {
         s.Repairs.Add(new(repairId, f.Building, room, f.Note.Trim(), owner, CampusClock.Now, "待处理", "", category, urgency, photo, 0, ""));
         var loc = room == "" ? s.BuildingLabel(f.Building) : s.RoomLabel(room);
         var urgPrefix = urgency == "一般" ? "" : $"【{urgency}】";
-        s.TryNotifyRole("admin", "repair", $"{urgPrefix}新设施报修工单（{category}）", $"{owner} 提交报修（{loc}）：{f.Note.Trim()}", "repairs", repairId.ToString(), excludeUser: owner);
+        s.TryNotifyPermission("repair:manage", "repair", $"{urgPrefix}新设施报修工单（{category}）", $"{owner} 提交报修（{loc}）：{f.Note.Trim()}", "repairs", repairId.ToString(), excludeUser: owner);
         s.TouchVersion();
         nextVer = s.Version;
         nextUpdatedAt = s.UpdatedAt;
@@ -1070,7 +1070,7 @@ app.MapPost(ApiRoutes.RepairRate, (RepairRateInput f, HttpContext c) => db.Chang
     var loc = string.IsNullOrEmpty(cur.Room) ? s.BuildingLabel(cur.Building) : s.RoomLabel(cur.Room);
     // 管理员代评不再通知管理员自己这一方
     if (string.Equals(cur.Owner, caller, StringComparison.OrdinalIgnoreCase)) {
-        s.TryNotifyRole("admin", "repair", $"报修工单收到 {f.Rating} 星评价", $"{caller} 对「{loc} · {cur.Note}」给出了 {f.Rating} 星评价{(fb.Length > 0 ? $"：{fb}" : "")}。", "repairs", cur.Id.ToString(), excludeUser: caller);
+        s.TryNotifyPermission("repair:manage", "repair", $"报修工单收到 {f.Rating} 星评价", $"{caller} 对「{loc} · {cur.Note}」给出了 {f.Rating} 星评价{(fb.Length > 0 ? $"：{fb}" : "")}。", "repairs", cur.Id.ToString(), excludeUser: caller);
     }
 })).RequireAuthorization();
 
@@ -3930,6 +3930,13 @@ class State {
         }
     }
 
+    // 管理员与被授予该权限的账号都能处理这类待办，每人只通知一次
+    public void TryNotifyPermission(string permission, string kind, string title, string body, string targetPage, string targetId = "", string? excludeUser = null) {
+        foreach (var u in Users.Where(u => HasPermission(u, permission) && !string.Equals(u.Name, excludeUser, StringComparison.OrdinalIgnoreCase)).ToList()) {
+            TryNotifyUser(u.Name, kind, title, body, targetPage, targetId);
+        }
+    }
+
     public void TryNotifyClass(string classId, string kind, string title, string body, string targetPage, string targetId = "") {
         if (string.IsNullOrWhiteSpace(classId)) return;
         foreach (var u in Users.Where(u => u.Role == "student" && string.Equals(u.ClassId, classId, StringComparison.OrdinalIgnoreCase)).ToList()) {
@@ -4212,8 +4219,8 @@ class State {
                     $"您候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）原占用已释放，系统已自动为您生成预约申请（待审核有效期 {PendingBookingExpireHours} 小时）。",
                     "bookings",
                     newBookingId.ToString());
-                TryNotifyRole(
-                    "admin",
+                TryNotifyPermission(
+                    "booking:approve",
                     "booking",
                     "候补预约自动递补待审核",
                     $"{w.Owner} 候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）已自动递补为待审核预约。",
