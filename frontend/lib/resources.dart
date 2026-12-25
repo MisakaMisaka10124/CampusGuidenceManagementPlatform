@@ -2651,7 +2651,7 @@ extension Resources on _Campus {
     final waitlists = rows('waitlists');
     final bookings = rows('bookings');
     final myAccount = safeStr(data?['user']).toLowerCase();
-    final pendingIds = admin
+    final pendingIds = canApproveBookings
         ? bookings
               .where((b) => safeStr(b['status']) == '待审核')
               .map((b) => safeStr(b['id']))
@@ -2754,7 +2754,7 @@ extension Resources on _Campus {
         ],
         if (signed && waitlists.isNotEmpty) ...[
           section(
-            admin ? '全校教室候补队列' : '我的候补队列',
+            canApproveBookings ? '全校教室候补队列' : '我的候补队列',
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -2815,7 +2815,9 @@ extension Resources on _Campus {
           const SizedBox(height: 16),
         ],
         section(
-          admin ? '预约审核与记录' : '我的预约',
+          canApproveBookings
+              ? '预约审核与记录'
+              : (seesAllBookings ? '全校预约记录' : '我的预约'),
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -2830,7 +2832,7 @@ extension Resources on _Campus {
               else if (bookings.isEmpty)
                 GlassEmptyState(
                   icon: Icons.event_note_rounded,
-                  title: admin ? '当前暂无待审核或历史预约' : '您还没有教室预约记录',
+                  title: seesAllBookings ? '当前暂无待审核或历史预约' : '您还没有教室预约记录',
                   actionText: '找空教室',
                   actionIcon: Icons.bolt_rounded,
                   onAction: () {
@@ -2908,7 +2910,7 @@ extension Resources on _Campus {
                         (st == '待审核' || st == '已通过') &&
                         (isMine || admin) &&
                         !bookingEnded(b);
-                    final selectable = admin && st == '待审核';
+                    final selectable = canApproveBookings && st == '待审核';
                     final bid = safeStr(b['id']);
                     return Container(
                       padding: const EdgeInsets.symmetric(vertical: 8),
@@ -2973,7 +2975,7 @@ extension Resources on _Campus {
                                   spacing: 6,
                                   runSpacing: 6,
                                   children: [
-                                    if (admin && st == '待审核') ...[
+                                    if (canApproveBookings && st == '待审核') ...[
                                       GlassButton(
                                         compact: true,
                                         primary: true,
@@ -3560,7 +3562,9 @@ extension Resources on _Campus {
   Widget repairsPage() {
     final me = safeStr(data?['user']).toLowerCase();
     return section(
-      admin ? '报修工单管理' : '我的设施报修',
+      canManageRepairs
+          ? '报修工单管理'
+          : (seesAllRepairs ? '全校报修工单' : '我的设施报修'),
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -3588,7 +3592,7 @@ extension Resources on _Campus {
                 final cat = safeStr(r['category'], '其他');
                 final urg = safeStr(r['urgency'], '一般');
                 final hasPhoto = r['hasPhoto'] == true;
-                final rating = safeInt(r['rating']);
+                final rating = safeInt(r['rating']).clamp(0, 5);
                 final feedback = safeStr(r['feedback']);
                 final owner = safeStr(r['owner']);
                 final canRate =
@@ -3711,7 +3715,7 @@ extension Resources on _Campus {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      if (admin && st != '已完成')
+                      if (canManageRepairs && st != '已完成')
                         GlassButton(
                           compact: true,
                           primary: true,

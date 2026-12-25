@@ -687,6 +687,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   }
   bool hasPermission(String perm) =>
       admin || permissions.contains('*') || permissions.contains(perm);
+  bool get canApproveBookings => signed && hasPermission('booking:approve');
+  bool get canManageRepairs => signed && hasPermission('repair:manage');
+  bool get canWriteAnnouncements => signed && hasPermission('announce:write');
+  bool get canWriteCourses => signed && hasPermission('course:write');
+  /// 后端给审核人和 analytics:read 下发全校预约与报修，页面按「全校」口径展示。
+  bool get seesAllBookings => canApproveBookings || hasPermission('analytics:read');
+  bool get seesAllRepairs => canManageRepairs || hasPermission('analytics:read');
   int get unreadNotifications => safeInt(data?['unreadNotifications']);
 
   DateTime get campusNow => timeSync.campusNow;
