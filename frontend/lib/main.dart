@@ -2398,7 +2398,22 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
     final showSearchResults =
         globalSearchQuery.trim().isNotEmpty &&
+        !overlayPanelOpen &&
+        !navOpen &&
         (narrow ? searchExpanded : (sidebarOpen && (searchFocused || globalSearchQuery.isNotEmpty)));
+    final searchResultsTop = narrow ? topSafe + 66 : 64.0;
+    final searchResultsMaxH = math.max(
+      120.0,
+      math.min(420.0, screenSize.height - keyboardInset - searchResultsTop - 16),
+    );
+    // 宽屏导航面板跟着按钮定位，可用高度按它实际的顶部算，与锚定小窗同一口径
+    final navTop = (navButtonY - 36).clamp(
+      16.0,
+      math.max(16.0, screenSize.height - 380),
+    ).toDouble();
+    final navMaxH = narrow
+        ? maxPopoverHeight
+        : math.max(160.0, screenSize.height - keyboardInset - navTop - 16);
     final searchHits = showSearchResults
         ? buildGlobalSearchHits(globalSearchQuery)
         : const <_GlobalSearchHit>[];
@@ -2425,12 +2440,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             left: narrow ? 12 : navW + 26,
             right: narrow ? 12 : null,
             width: narrow ? null : 364,
-            top: narrow
-                ? null
-                : (navButtonY - 36).clamp(
-                    16.0,
-                    math.max(16.0, screenSize.height - 380),
-                  ),
+            top: narrow ? null : navTop,
             bottom: narrow ? portraitPopupBottom : null,
             child: FadeTransition(
               opacity: CurvedAnimation(
@@ -2447,7 +2457,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 child: PointerInterceptor(
                   child: wrapUiPauseRegion(
                     ConstrainedBox(
-                      constraints: BoxConstraints(maxHeight: maxPopoverHeight),
+                      constraints: BoxConstraints(maxHeight: navMaxH),
                       child: SingleChildScrollView(
                         child: navigationMiniWindow(),
                       ),
@@ -2669,13 +2679,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         if (showSearchResults)
           Positioned(
             key: const ValueKey('overlay-global-search-results'),
-            top: narrow ? topSafe + 66 : 64,
+            top: searchResultsTop,
             left: narrow ? 14 : navW + 26,
             right: narrow ? 14 : null,
             width: narrow ? null : 390,
             child: PointerInterceptor(
               child: wrapUiPauseRegion(
-                globalSearchResultsCard(searchHits, screenSize.height),
+                globalSearchResultsCard(searchHits, searchResultsMaxH),
               ),
             ),
           ),
@@ -2854,13 +2864,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     ),
   );
 
-  Widget globalSearchResultsCard(List<_GlobalSearchHit> hits, double screenH) {
+  Widget globalSearchResultsCard(List<_GlobalSearchHit> hits, double maxHeight) {
     return Glass(
       radius: HigTokens.rPanel,
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       ConstrainedBox(
         constraints: BoxConstraints(
-          maxHeight: math.min(420, screenH * 0.56),
+          maxHeight: maxHeight,
         ),
         child: hits.isEmpty
             ? GlassEmptyState(
