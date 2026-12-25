@@ -74,6 +74,8 @@ class AndroidSceneWebView(
     private var lastSceneUrl: String? = null
     private var renderRecreations = 0
     private val maxRenderRecreations = 3
+    private var readyToken = 0
+    private val sceneStableMs = 30_000L
 
     private fun loopbackPort(rawUrl: String?): Int = try {
         java.net.URI(rawUrl).port
@@ -108,6 +110,16 @@ class AndroidSceneWebView(
     private fun isScenePage(rawUrl: String?, ignorePin: Boolean = false): Boolean =
         isAllowedLoopbackUrl(rawUrl, ignorePin) && android.net.Uri.parse(rawUrl).path == "/scene.html"
 
+    // 页面加载完不代表场景能稳定运行：收到 ready 且持续一段时间没再崩溃，才清零渲染进程重建计数
+    private fun forwardEvent(msg: String) {
+        val isReady = try { org.json.JSONObject(msg).optString("kind") == "ready" } catch (_: Exception) { false }
+        if (isReady) {
+            val token = ++readyToken
+            mainHandler.postDelayed({ if (!disposed && token == readyToken) renderRecreations = 0 }, sceneStableMs)
+        }
+        channel.invokeMethod("onEvent", msg)
+    }
+
     private fun reportLoadError(reason: String) {
         if (!disposed) channel.invokeMethod("onLoadError", reason)
     }
@@ -133,7 +145,7 @@ class AndroidSceneWebView(
                 isScenePage(source.url) &&
                 msg != null
             ) {
-                channel.invokeMethod("onEvent", msg)
+                forwardEvent(msg)
             }
         }
     }
@@ -159,12 +171,9 @@ class AndroidSceneWebView(
                 // 渲染进程反复死亡时逐次退避（1s、2s、4s），超过上限交给 Dart 显示重试
                 val delayMs = 1000L shl renderRecreations
                 renderRecreations += 1
+                readyToken += 1
                 mainHandler.postDelayed({ if (!disposed) recreateWebView() }, delayMs)
                 return true
-            }
-
-            override fun onPageFinished(view: WebView?, url: String?) {
-                if (!disposed && view === webView && isScenePage(url)) renderRecreations = 0
             }
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
@@ -193,7 +202,7 @@ class AndroidSceneWebView(
                 fun postMessage(msg: String) {
                     mainHandler.post {
                         if (!disposed && view === webView && isScenePage(view.url)) {
-                            channel.invokeMethod("onEvent", msg)
+                            forwardEvent(msg)
                         }
                     }
                 }
