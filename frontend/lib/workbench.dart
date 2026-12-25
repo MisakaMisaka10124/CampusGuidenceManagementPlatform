@@ -2808,7 +2808,7 @@ extension WorkbenchAndTimetable on _Campus {
     return (v >= 0 && v <= 1440) ? v : -1;
   }
 
-  static List<RowData> _importResultRows(Object? raw) => [
+  static List<RowData> _mapRows(Object? raw) => [
     if (raw is List)
       for (final e in raw)
         if (e is Map) Map<String, dynamic>.from(e),
@@ -3106,7 +3106,7 @@ extension WorkbenchAndTimetable on _Campus {
                               if (c.mounted) Navigator.pop(c);
                               return;
                             }
-                            final rowsList = _importResultRows(res['results']);
+                            final rowsList = _mapRows(res['results']);
                             final synced = await refresh();
                             final sumText =
                                 '导入完成：成功 ${res['succeeded'] ?? 0} 条（其中幂等跳过 ${res['skippedDuplicate'] ?? 0} 条），失败 ${res['failed'] ?? 0} 条；已自动向 ${res['distributedClasses'] ?? 0} 个班级（${res['distributedStudents'] ?? 0} 名学生）与 ${res['distributedTeachers'] ?? 0} 名教师分发课表！${synced ? '' : '（提示：刷新界面失败，请手动刷新）'}';
@@ -3125,7 +3125,7 @@ extension WorkbenchAndTimetable on _Campus {
                               if (c.mounted) Navigator.pop(c);
                               return;
                             }
-                            final rowsList = _importResultRows(e.data['results']);
+                            final rowsList = _mapRows(e.data['results']);
                             final errSum = rowsList.isNotEmpty
                                 ? '${e.message}（成功 ${e.data['succeeded'] ?? 0} 条，失败 ${e.data['failed'] ?? rowsList.length} 条）'
                                 : e.message;
@@ -3328,7 +3328,7 @@ extension WorkbenchAndTimetable on _Campus {
                               if (c.mounted) Navigator.pop(c);
                               return;
                             }
-                            final rowsList = _importResultRows(res['results']);
+                            final rowsList = _mapRows(res['results']);
                             final synced = await refresh();
                             final repText =
                                 '导入完成：成功 ${res['succeeded'] ?? 0} 条，失败 ${res['failed'] ?? 0} 条${synced ? '' : '（提示：刷新界面失败，请手动刷新）'}';
@@ -3348,7 +3348,7 @@ extension WorkbenchAndTimetable on _Campus {
                               if (c.mounted) Navigator.pop(c);
                               return;
                             }
-                            final rowsList = _importResultRows(e.data['results']);
+                            final rowsList = _mapRows(e.data['results']);
                             final errRep = rowsList.isNotEmpty
                                 ? '${e.message}（成功 ${e.data['succeeded'] ?? 0} 条，失败 ${e.data['failed'] ?? rowsList.length} 条）'
                                 : e.message;
@@ -3839,6 +3839,15 @@ extension WorkbenchAndTimetable on _Campus {
 
     Future<void> runRecommend(void Function(VoidCallback) setM) async {
       if (recBusy || closed) return;
+      final seatsText = minSeatsCtrl.text.trim();
+      final seats = seatsText.isEmpty ? 0 : int.tryParse(seatsText);
+      if (seats == null || seats < 0 || seats > 1000) {
+        setM(() {
+          recItems = const [];
+          recNote = '最少座位数请填 0 到 1000 的整数';
+        });
+        return;
+      }
       final mySeq = ++recSeq;
       setM(() {
         recBusy = true;
@@ -3849,15 +3858,13 @@ extension WorkbenchAndTimetable on _Campus {
           'date': day(date),
           'start': start,
           'end': end,
-          'minSeats': int.tryParse(minSeatsCtrl.text.trim()) ?? 0,
+          'minSeats': seats,
           'needProjector': recProj,
           'needBoard': recBoard,
           'fromBuildingId': recFromBld,
           'limit': 8,
         });
-        final list = (res['items'] as List? ?? const [])
-            .map((e) => Map<String, dynamic>.from(e as Map))
-            .toList();
+        final list = _mapRows(res['items']);
         if (closed || mySeq != recSeq) return;
         setM(() {
           recItems = list;
@@ -4113,6 +4120,12 @@ extension WorkbenchAndTimetable on _Campus {
                         ),
                     ],
                   ] else if (tab == 'recommend') ...[
+                    label(
+                      '时段：${day(date)} ${clock(start)}–${clock(end)}（与首页所选时段一致）',
+                      size: 13.5,
+                      color: pal.muted,
+                    ),
+                    const SizedBox(height: 8),
                     Row(
                       children: [
                         Expanded(
