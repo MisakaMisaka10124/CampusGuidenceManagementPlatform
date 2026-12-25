@@ -37,6 +37,30 @@ public class AnnouncementAndNoticeTests {
     }
 
     [Fact]
+    public void ScheduledPinIsDroppedWhenPinSlotsAreFull() {
+        var s = new State();
+        s.Users.Add(U("s1", "student"));
+        for (int i = 0; i < State.MaxPinnedAnnouncements; i++) {
+            s.Announcements.Add(new Announcement(Guid.NewGuid(), $"置顶{i}", "正文", "管理员", Now.AddDays(-1), 1, "admin"));
+        }
+        var pub = Now.AddMinutes(-5).ToString("yyyy-MM-dd HH:mm");
+        var id = Guid.NewGuid();
+        s.Announcements.Add(new Announcement(id, "定时置顶", "正文", "管理员", Now.AddHours(-2), 1, "admin", "all", "", pub, ""));
+
+        Assert.True(s.NotifyDueScheduledAnnouncements(Now) > 0);
+        Assert.Equal(0, s.Announcements.Single(a => a.Id == id).Pinned);
+        Assert.Contains(s.Notifications, n => n.Recipient == "s1" && n.Title.StartsWith("校园公告："));
+    }
+
+    [Fact]
+    public void PermissionNotifyReachesAdminsAndGrantedUsersOnce() {
+        var s = new State();
+        s.Users.AddRange([U("admin", "admin"), U("t1", "teacher") with { Permissions = "booking:approve" }, U("t2", "teacher"), U("s1", "student")]);
+        s.TryNotifyPermission("booking:approve", "booking", "待审核", "正文", "bookings", "1", excludeUser: "s1");
+        Assert.Equal(["admin", "t1"], s.Notifications.Select(n => n.Recipient).OrderBy(x => x).ToArray());
+    }
+
+    [Fact]
     public void OldScheduledAnnouncementsAreNotRenotified() {
         var s = new State();
         s.Users.Add(U("s1", "student"));

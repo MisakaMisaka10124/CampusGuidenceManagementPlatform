@@ -1074,7 +1074,7 @@ app.MapPost(ApiRoutes.RepairRate, (RepairRateInput f, HttpContext c) => db.Chang
     }
 })).RequireAuthorization();
 
-const int MaxPinnedAnnouncements = 5;
+const int MaxPinnedAnnouncements = State.MaxPinnedAnnouncements;
 
 static (string Scope, string Value, string PubAt, string ExpAt) ValidateAnnouncementTargeting(
     State s, string? rawScope, string? rawValue, string? rawPub, string? rawExp) {
@@ -1134,7 +1134,7 @@ app.MapPost(ApiRoutes.Announce, (AnnounceInput f, HttpContext c) => db.Change(s 
     var annId = Guid.NewGuid();
     int pinned = f.Pinned != 0 ? 1 : 0;
     if (pinned == 1) {
-        Store.Check(s.Announcements.Count(a => a.Pinned == 1 && State.AnnouncementScheduleStatus(a, now) == "已发布") < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
+        Store.Check(s.Announcements.Count(a => a.Pinned == 1 && State.AnnouncementScheduleStatus(a, now) != "已下架") < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
     }
     var ann = new Announcement(annId, f.Title.Trim(), f.Body.Trim(), authorDisplay, now, pinned, authorId, scope, targetVal, pubStr, expStr);
     s.Announcements.Add(ann);
@@ -1162,7 +1162,7 @@ app.MapPost(ApiRoutes.AnnounceUpdate, (AnnounceUpdateInput f, HttpContext c) => 
     int nextPinned = f.Pinned.HasValue ? (f.Pinned.Value != 0 ? 1 : 0) : cur.Pinned;
     Store.Check(c.User.IsInRole("admin") || State.HasPermission(callerUser, "announce:write"), "当前账号已无公告发布权限，无法编辑公告");
     if (nextPinned == 1) {
-        Store.Check(s.Announcements.Count(a => a.Id != cur.Id && a.Pinned == 1 && State.AnnouncementScheduleStatus(a, CampusClock.Now) == "已发布") < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
+        Store.Check(s.Announcements.Count(a => a.Id != cur.Id && a.Pinned == 1 && State.AnnouncementScheduleStatus(a, CampusClock.Now) != "已下架") < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
     }
     var (scope, targetVal, pubStr, expStr) = ValidateAnnouncementTargeting(
         s,
@@ -3415,6 +3415,8 @@ class State {
     public List<ApiKeyEntry> ApiKeys { get; set; } = [];
     public List<MetaItem> Meta { get; set; } = [];
 
+    public const int MaxPinnedAnnouncements = 5;
+
     // E7: Dynamic operational configuration backed by Meta table with safe bounded defaults
     public int BookingAdvanceDays =>
         int.TryParse(GetMeta("ops.bookingAdvanceDays"), out var v) ? Math.Clamp(v, 7, 365) : 180;
@@ -3798,11 +3800,18 @@ class State {
     /// 定时公告到点后补发通知；只补最近一天内到点的，避免老库升级后把历史公告全部重发一遍。
     public int NotifyDueScheduledAnnouncements(DateTimeOffset now) {
         int sent = 0;
-        foreach (var ann in Announcements) {
+        for (int i = 0; i < Announcements.Count; i++) {
+            var ann = Announcements[i];
             if (!CampusClock.TryParseExpectedEnd(ann.PublishAt, out var pubDt) || pubDt > now || now - pubDt > TimeSpan.FromDays(1)) continue;
             if (AnnouncementScheduleStatus(ann, now) != "已发布") continue;
             var id = ann.Id.ToString();
             if (Notifications.Any(n => n.Kind == "announce" && n.TargetId == id)) continue;
+            // 到点时置顶位已满（例如旧数据），这条按普通公告发布
+            if (ann.Pinned == 1 && Announcements.Count(a => a.Id != ann.Id && a.Pinned == 1 && AnnouncementScheduleStatus(a, now) == "已发布") >= MaxPinnedAnnouncements) {
+                ann = ann with { Pinned = 0 };
+                Announcements[i] = ann;
+                sent++;
+            }
             int before = Notifications.Count;
             NotifyAnnouncement(ann);
             if (Notifications.Count > before) sent++;
