@@ -25,14 +25,24 @@ gradle.taskGraph.whenReady {
     val dartEnv = (project.findProperty("dart-defines") as String?)
         ?.split(",")
         ?.mapNotNull { runCatching { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }.getOrNull() }
-        ?.firstOrNull { it.startsWith("CAMPUS_ENV=") }
+        // 与 Dart 一致：同名 define 重复时以最后一个为准
+        ?.lastOrNull { it.startsWith("CAMPUS_ENV=") }
         ?.removePrefix("CAMPUS_ENV=")
     if (dartEnv != null) {
         val packagingTasks = allTasks.map { it.name }
-        for (flavor in listOf("Dev", "Staging", "Prod")) {
-            val building = packagingTasks.any { it == "package${flavor}Release" || it == "package${flavor}Debug" || it == "sign${flavor}ReleaseBundle" }
-            if (building && dartEnv != flavor.lowercase()) {
-                throw GradleException("[环境] --dart-define=CAMPUS_ENV=$dartEnv 与正在打包的 flavor ${flavor.lowercase()} 不一致，请检查构建参数")
+        val flavorsBuilding = listOf("Dev", "Staging", "Prod").filter { flavor ->
+            packagingTasks.any {
+                it == "package${flavor}Release" || it == "package${flavor}Debug" ||
+                    it == "package${flavor}Profile" || it == "sign${flavor}ReleaseBundle"
+            }
+        }
+        if (flavorsBuilding.size > 1) {
+            logger.warn("[环境] 一次打包了多个 flavor（${flavorsBuilding.joinToString()}），同一份 CAMPUS_ENV=$dartEnv 无法同时匹配，已跳过环境一致性检查；请用 build_android.sh 逐个 flavor 构建")
+        } else {
+            for (flavor in flavorsBuilding) {
+                if (dartEnv != flavor.lowercase()) {
+                    throw GradleException("[环境] --dart-define=CAMPUS_ENV=$dartEnv 与正在打包的 flavor ${flavor.lowercase()} 不一致，请检查构建参数")
+                }
             }
         }
     }
