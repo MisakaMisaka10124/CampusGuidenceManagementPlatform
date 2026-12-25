@@ -37,9 +37,7 @@ concurrency:
   group: release
   cancel-in-progress: false
 
-env:
-  FLUTTER_VERSION: '3.50.1'
-  DOTNET_VERSION: '10.0.x'
+# Flutter / .NET 版本统一写在 .github/tool-versions.env，CI 与发布各自读取，不在这里重复
 
 jobs:
   meta:
@@ -109,7 +107,8 @@ jobs:
             echo "tag=v${version}"
             echo "environment=${env_name}"
             echo "suffix=${suffix}"
-            echo "build_number=${GITHUB_RUN_NUMBER}"
+            # 构建号 = main 提交数 × 100 + 运行序号末两位：换提交必增，工作流改名或重建也不会回退
+            echo "build_number=$(( $(git rev-list --count "${GITHUB_SHA}") * 100 + GITHUB_RUN_NUMBER % 100 ))"
             echo "android_ref=${android_ref}"
             echo "draft=${draft}"
           } >> "${GITHUB_OUTPUT}"
@@ -120,16 +119,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: 读取工具版本
+        run: cat .github/tool-versions.env >> "${GITHUB_ENV}"
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      - name: 分析与构建
+      - name: 分析、测试与构建
         working-directory: frontend
         run: |
+          set -euo pipefail
           flutter pub get
           flutter analyze
+          flutter test
           flutter build web --release --no-web-resources-cdn \
             --dart-define=CAMPUS_ENV=${{ needs.meta.outputs.environment }} \
             --build-name=${{ needs.meta.outputs.build_name }} \
@@ -143,14 +146,29 @@ jobs:
           name: web-build
           path: frontend/build/web
           retention-days: 3
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-web
           path: dist/*
+          if-no-files-found: error
+
+  backend-test:
+    name: 后端单元测试（main）
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: 读取工具版本
+        run: cat .github/tool-versions.env >> "${GITHUB_ENV}"
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - run: dotnet test tests/Campus.Tests/Campus.Tests.csproj
 
   backend:
     name: 后端 ${{ matrix.provider }} ${{ matrix.target.rid }}（main）
-    needs: [meta, web]
+    needs: [meta, web, backend-test]
     runs-on: ${{ matrix.target.os }}
     strategy:
       fail-fast: true
@@ -161,6 +179,8 @@ jobs:
           - { rid: win-x64, os: ubuntu-latest }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: 读取工具版本
+        run: cat .github/tool-versions.env >> "${GITHUB_ENV}"
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
@@ -210,17 +230,20 @@ jobs:
         with:
           name: release-server-${{ matrix.provider }}-${{ matrix.target.rid }}
           path: dist/*
+          if-no-files-found: error
 
   android:
     name: Android（${{ needs.meta.outputs.android_ref }}）
-    needs: meta
+    needs: [meta, backend-test]
     runs-on: ubuntu-latest
     # prod 签名包需要 production 环境审批人放行；staging 环境不设审批
     environment: ${{ needs.meta.outputs.environment == 'prod' && 'production' || 'staging' }}
     outputs:
       sha: ${{ steps.sha.outputs.sha }}
     env:
-      CAMPUS_API: ${{ needs.meta.outputs.environment == 'prod' && vars.CAMPUS_API_PROD || vars.CAMPUS_API_STAGING }}
+      # 不用 a && b || c：prod 变量为空时会悄悄落到 staging 地址
+      API_PROD: ${{ vars.CAMPUS_API_PROD }}
+      API_STAGING: ${{ vars.CAMPUS_API_STAGING }}
       CAMPUS_BUILD_NAME: ${{ needs.meta.outputs.build_name }}
       CAMPUS_BUILD_NUMBER: ${{ needs.meta.outputs.build_number }}
       ENV_NAME: ${{ needs.meta.outputs.environment }}
@@ -246,8 +269,17 @@ jobs:
           if ! main-src/scripts/verify_branch_sync.sh android main-src/frontend .; then
             echo "::error::androidbranch 提交与发布用的 main 提交未同步，请先用 scripts/sync_branches.sh 同步后再发布"; exit 1
           fi
+          cat main-src/.github/tool-versions.env >> "${GITHUB_ENV}"
           # 比对完即删除，避免 flutter analyze 扫到 main 的副本
           rm -rf main-src
+      - name: 选择后端地址
+        run: |
+          set -euo pipefail
+          if [[ "${ENV_NAME}" == "prod" ]]; then api="${API_PROD}"; var=CAMPUS_API_PROD; else api="${API_STAGING}"; var=CAMPUS_API_STAGING; fi
+          if [[ -z "${api}" ]]; then
+            echo "::error::未配置仓库变量 ${var}，拒绝构建 ${ENV_NAME} 包"; exit 1
+          fi
+          echo "CAMPUS_API=${api}" >> "${GITHUB_ENV}"
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
@@ -272,12 +304,17 @@ jobs:
             fi
             exit 0
           fi
+          for v in STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            [[ -n "${!v}" ]] || { echo "::error::已配置 keystore，但缺少对应的 secret（${v}）"; exit 1; }
+          done
           echo "${KEYSTORE_BASE64}" | base64 -d > android/release.jks
+          # key.properties 按 Java properties 解析：反斜杠要转义，否则密码里的 \ 会被吞掉
+          esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g'; }
           {
             echo "storeFile=release.jks"
-            echo "storePassword=${STORE_PASSWORD}"
-            echo "keyAlias=${KEY_ALIAS}"
-            echo "keyPassword=${KEY_PASSWORD}"
+            echo "storePassword=$(esc "${STORE_PASSWORD}")"
+            echo "keyAlias=$(esc "${KEY_ALIAS}")"
+            echo "keyPassword=$(esc "${KEY_PASSWORD}")"
           } > android/key.properties
       - name: 分析与构建
         run: |
@@ -289,11 +326,17 @@ jobs:
       - name: 收集产物
         run: |
           set -euo pipefail
+          shopt -s nullglob
           mkdir -p dist
-          for f in build/app/outputs/flutter-apk/*-release.apk; do
+          apks=(build/app/outputs/flutter-apk/*-release.apk)
+          aabs=(build/app/outputs/bundle/*/*.aab)
+          if (( ${#apks[@]} == 0 || ${#aabs[@]} == 0 )); then
+            echo "::error::没有找到 release APK 或 AAB 产物"; exit 1
+          fi
+          for f in "${apks[@]}"; do
             cp "$f" "dist/campus-android-${VERSION}${SUFFIX}-$(basename "$f" | sed -e 's/^app-//')"
           done
-          for f in build/app/outputs/bundle/*/*.aab; do
+          for f in "${aabs[@]}"; do
             cp "$f" "dist/campus-android-${VERSION}${SUFFIX}-$(basename "$f" | sed -e 's/^app-//')"
           done
           if [[ -d build/symbols/android ]]; then
@@ -307,6 +350,7 @@ jobs:
         with:
           name: release-android
           path: dist/*
+          if-no-files-found: error
 
   smoke:
     name: 冒烟测试（Linux SQLite 单文件包）
@@ -320,14 +364,22 @@ jobs:
       - name: 解压后在无关目录启动，检查首页与 /api/time
         run: |
           set -euo pipefail
-          sudo apt-get install -y -qq libsqlite3-0 >/dev/null
-          unzip -q pkg/*.zip -d pkg
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq libsqlite3-0 unzip >/dev/null
+          shopt -s nullglob
+          zips=(pkg/*.zip)
+          (( ${#zips[@]} == 1 )) || { echo "::error::期望恰好一个服务端 zip，实际 ${#zips[@]} 个"; exit 1; }
+          unzip -q "${zips[0]}" -d pkg
           exe="$(pwd)/pkg/campus-server/backend/Campus"
           mkdir -p /tmp/elsewhere && cd /tmp/elsewhere
           CAMPUS_ADMIN_PASSWORD=smoke-test-pass CAMPUS_ALLOW_HTTP=true "${exe}" > /tmp/campus.log 2>&1 &
           pid=$!
           ok=false
           for _ in $(seq 1 60); do
+            if ! kill -0 "${pid}" 2>/dev/null; then
+              cat /tmp/campus.log
+              echo "::error::服务端进程启动后立即退出"; exit 1
+            fi
             if curl -fsS -o /dev/null http://localhost:5180/ && curl -fsS -o /dev/null http://localhost:5180/api/time; then
               ok=true; break
             fi
@@ -377,4 +429,9 @@ jobs:
           args=(--title "v${VERSION}" --notes-file ../notes.md --target "${GITHUB_SHA}")
           [[ "${DRAFT}" == "true" ]] && args+=(--draft)
           [[ "${ENV_NAME}" == "staging" ]] && args+=(--prerelease)
-          gh release create "${TAG}" "${args[@]}" ./*
+          # 重跑时 Release 已存在：覆盖同名产物，不再因 create 失败中断
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" ./* --clobber
+          else
+            gh release create "${TAG}" "${args[@]}" ./*
+          fi

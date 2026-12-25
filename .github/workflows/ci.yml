@@ -15,9 +15,7 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  FLUTTER_VERSION: '3.50.1'
-  DOTNET_VERSION: '10.0.x'
+# Flutter / .NET 版本见 .github/tool-versions.env
 
 jobs:
   frontend:
@@ -25,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: 读取工具版本
+        run: cat .github/tool-versions.env >> "${GITHUB_ENV}"
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
@@ -44,6 +44,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: 读取工具版本
+        run: cat .github/tool-versions.env >> "${GITHUB_ENV}"
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
