@@ -1,10 +1,14 @@
 pluginManagement {
     val flutterSdkPath =
         run {
+            // 干净克隆没有 local.properties：先在仓库根运行一次 flutter pub get（或 flutter build）自动生成
             val properties = java.util.Properties()
-            file("local.properties").inputStream().use { properties.load(it) }
-            val flutterSdkPath = properties.getProperty("flutter.sdk")
-            require(flutterSdkPath != null) { "flutter.sdk not set in local.properties" }
+            val local = file("local.properties")
+            if (local.isFile) local.inputStream().use { properties.load(it) }
+            val flutterSdkPath = properties.getProperty("flutter.sdk") ?: System.getenv("FLUTTER_ROOT")
+            require(flutterSdkPath != null) {
+                "找不到 Flutter SDK：android/local.properties 缺少 flutter.sdk。请先在仓库根运行 flutter pub get 生成，或设置 FLUTTER_ROOT"
+            }
             flutterSdkPath
         }
 

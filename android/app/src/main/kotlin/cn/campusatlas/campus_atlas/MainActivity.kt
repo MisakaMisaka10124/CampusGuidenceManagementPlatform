@@ -9,7 +9,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -66,9 +68,12 @@ class AndroidSceneWebView(
     @Volatile
     private var disposed = false
 
-    // The loopback asset server picks a random port once; every later page must stay on it.
+    // The loopback asset server picks a random port; every page must stay on the pinned one.
+    // Only Dart (loadUrl) may move the pin, e.g. after the asset server restarts on a new port (same as iOS).
     private var pinnedPort: Int = -1
     private var lastSceneUrl: String? = null
+    private var renderRecreations = 0
+    private val maxRenderRecreations = 3
 
     private fun loopbackPort(rawUrl: String?): Int = try {
         java.net.URI(rawUrl).port
@@ -76,7 +81,7 @@ class AndroidSceneWebView(
         -1
     }
 
-    private fun isAllowedLoopbackUrl(rawUrl: String?): Boolean {
+    private fun isAllowedLoopbackUrl(rawUrl: String?, ignorePin: Boolean = false): Boolean {
         if (rawUrl.isNullOrBlank()) return false
         if (rawUrl.contains('\\')) return false
         return try {
@@ -93,18 +98,22 @@ class AndroidSceneWebView(
                 androidUri.port == port &&
                 javaUri.rawAuthority == "127.0.0.1:$port" &&
                 androidUri.encodedAuthority == "127.0.0.1:$port" &&
-                (pinnedPort == -1 || port == pinnedPort)
+                (ignorePin || pinnedPort == -1 || port == pinnedPort)
         } catch (_: Exception) {
             false
         }
     }
 
     /// Only the scene page itself may talk to Flutter, not other documents on the same server.
-    private fun isScenePage(rawUrl: String?): Boolean =
-        isAllowedLoopbackUrl(rawUrl) && android.net.Uri.parse(rawUrl).path == "/scene.html"
+    private fun isScenePage(rawUrl: String?, ignorePin: Boolean = false): Boolean =
+        isAllowedLoopbackUrl(rawUrl, ignorePin) && android.net.Uri.parse(rawUrl).path == "/scene.html"
+
+    private fun reportLoadError(reason: String) {
+        if (!disposed) channel.invokeMethod("onLoadError", reason)
+    }
 
     private fun loadPinned(url: String) {
-        if (pinnedPort == -1) pinnedPort = loopbackPort(url)
+        pinnedPort = loopbackPort(url)
         lastSceneUrl = url
         installBridge(webView)
         webView.loadUrl(url)
@@ -143,8 +152,29 @@ class AndroidSceneWebView(
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 if (disposed || view !== webView) return true
-                recreateWebView()
+                if (renderRecreations >= maxRenderRecreations) {
+                    reportLoadError("render process gone repeatedly")
+                    return true
+                }
+                // 渲染进程反复死亡时逐次退避（1s、2s、4s），超过上限交给 Dart 显示重试
+                val delayMs = 1000L shl renderRecreations
+                renderRecreations += 1
+                mainHandler.postDelayed({ if (!disposed) recreateWebView() }, delayMs)
                 return true
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                if (!disposed && view === webView && isScenePage(url)) renderRecreations = 0
+            }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                if (disposed || view !== webView || request?.isForMainFrame != true) return
+                reportLoadError(error?.description?.toString() ?: "load failed")
+            }
+
+            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                if (disposed || view !== webView || request?.isForMainFrame != true) return
+                reportLoadError("http ${errorResponse?.statusCode ?: 0}")
             }
         }
         view.settings.apply {
@@ -195,7 +225,7 @@ class AndroidSceneWebView(
             when (call.method) {
                 "loadUrl" -> {
                     val url = call.arguments as? String
-                    if (isScenePage(url)) {
+                    if (isScenePage(url, ignorePin = true)) {
                         loadPinned(url!!)
                         result.success(null)
                     } else {
@@ -210,7 +240,7 @@ class AndroidSceneWebView(
                             "(function(){if(!window.receiveCampusConfig)return false;window.receiveCampusConfig(($wrapped)[0]);return true;})()"
                         ) { applied ->
                             when {
-                                disposed -> Unit
+                                disposed -> result.error("disposed", "scene view already disposed", null)
                                 applied == "true" -> result.success(null)
                                 else -> result.error("not_ready", "scene page has not finished loading", null)
                             }
