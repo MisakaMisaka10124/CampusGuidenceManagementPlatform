@@ -108,8 +108,8 @@ jobs:
             echo "tag=v${version}"
             echo "environment=${env_name}"
             echo "suffix=${suffix}"
-            # 构建号 = main 提交数 × 100 + 运行序号末两位：换提交必增，工作流改名或重建也不会回退
-            echo "build_number=$(( $(git rev-list --count "${GITHUB_SHA}") * 100 + GITHUB_RUN_NUMBER % 100 ))"
+            # 构建号 = main 提交数 × 100000 + 运行序号：换提交必增，同一提交重跑也不会让 versionCode 变小
+            echo "build_number=$(( $(git rev-list --count "${GITHUB_SHA}") * 100000 + GITHUB_RUN_NUMBER ))"
             echo "android_ref=${android_ref}"
             echo "draft=${draft}"
           } >> "${GITHUB_OUTPUT}"
