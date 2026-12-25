@@ -330,6 +330,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       onlyFree = false,
       sidebarOpen = true,
       uiHovering = false,
+      _searchResultsWasShown = false,
       syncStale = false,
       timetableGridMode = true,
       roomFinderMode = true,
@@ -2502,6 +2503,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         !overlayPanelOpen &&
         !navOpen &&
         (narrow ? searchExpanded : (sidebarOpen && (searchFocused || globalSearchQuery.isNotEmpty)));
+    // 结果层被直接移除（只剩空格、窗口变窄、面板盖住）时收不到 onExit，悬停暂停要手动复位
+    if (_searchResultsWasShown && !showSearchResults && uiHovering) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && uiHovering) setState(() => uiHovering = false);
+      });
+    }
+    _searchResultsWasShown = showSearchResults;
     final searchResultsTop = narrow ? topSafe + 66 : 64.0;
     final searchResultsMaxH = math.max(
       120.0,
