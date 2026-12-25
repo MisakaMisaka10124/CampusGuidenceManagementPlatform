@@ -310,6 +310,22 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
     }
   }
 
+  // 资源服务器返回 404/500 时 WebKit 不算加载失败，主框架要按状态码自己回报
+  func webView(
+    _ webView: WKWebView,
+    decidePolicyFor navigationResponse: WKNavigationResponse,
+    decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+  ) {
+    if navigationResponse.isForMainFrame,
+       let http = navigationResponse.response as? HTTPURLResponse,
+       http.statusCode >= 400 {
+      decisionHandler(.cancel)
+      channel.invokeMethod("onLoadError", arguments: "HTTP \(http.statusCode)")
+      return
+    }
+    decisionHandler(.allow)
+  }
+
   // iOS may kill the WebContent process under memory pressure, leaving a blank scene.
   // If it dies before the first commit, webView.url is nil and reload() would do nothing.
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
