@@ -55,6 +55,21 @@ sealed class MySqlDatabase : ICampusDatabase {
         return Convert.ToInt32(cmd.ExecuteScalar()) > 0;
     }
 
+    void DedupeUserCodes() {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var dups = new List<(string Name, string Code)>();
+        using (var cmd = RequireConnection().CreateCommand()) {
+            cmd.Transaction = activeTx;
+            cmd.CommandText = "SELECT Name, Code FROM Users ORDER BY Name";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) {
+                var code = (reader.GetString(1) ?? "").Trim();
+                if (code.Length > 0 && !seen.Add(code)) dups.Add((reader.GetString(0), code));
+            }
+        }
+        foreach (var (name, code) in dups) Execute("UPDATE Users SET Code=@p0 WHERE Name=@p1", $"{code}_{name}", name);
+    }
+
     bool HasIndex(string table, string index) {
         using var cmd = RequireConnection().CreateCommand();
         cmd.Transaction = activeTx;
@@ -96,7 +111,11 @@ sealed class MySqlDatabase : ICampusDatabase {
                 Execute("ALTER TABLE Users ADD COLUMN CodeKey VARCHAR(64) GENERATED ALWAYS AS (NULLIF(Code, '')) VIRTUAL");
             }
             if (HasIndex("Users", "UQ_Users_Code")) Execute("ALTER TABLE Users DROP INDEX UQ_Users_Code");
-            if (!HasIndex("Users", "UQ_Users_CodeKey")) Execute("ALTER TABLE Users ADD UNIQUE KEY UQ_Users_CodeKey (CodeKey)");
+            if (!HasIndex("Users", "UQ_Users_CodeKey")) {
+                // 与 SQLite 一致：旧库里重复的学号先改名去重，否则加唯一键会直接让启动失败
+                DedupeUserCodes();
+                Execute("ALTER TABLE Users ADD UNIQUE KEY UQ_Users_CodeKey (CodeKey)");
+            }
             if (!HasColumn("Users", "Phone")) Execute("ALTER TABLE Users ADD COLUMN Phone VARCHAR(32) NOT NULL DEFAULT ''");
             if (!HasColumn("Users", "SessionVersion")) Execute("ALTER TABLE Users ADD COLUMN SessionVersion INT NOT NULL DEFAULT 1");
             if (!HasColumn("Users", "MustChangePassword")) Execute("ALTER TABLE Users ADD COLUMN MustChangePassword INT NOT NULL DEFAULT 0");

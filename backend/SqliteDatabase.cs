@@ -311,7 +311,7 @@ sealed class SqliteDatabase : ICampusDatabase {
     public bool SupportsFileSnapshot => true;
 
     public void CreateSnapshot(string destPath) {
-        if (File.Exists(destPath)) File.Delete(destPath);
+        if (File.Exists(destPath)) throw new IOException($"快照文件已存在：{Path.GetFileName(destPath)}");
         Execute("VACUUM INTO ?", destPath);
     }
 

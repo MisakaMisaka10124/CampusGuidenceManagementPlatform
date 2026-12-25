@@ -91,3 +91,12 @@ public class CampusTimeParseTests {
         Assert.False(CampusClock.TryParseExpectedEnd(raw, out _));
     }
 }
+
+public class DirtyDateTests {
+    [Fact]
+    public void UnparsableDatesBecomeFarPastNotToday() {
+        Assert.Equal(DateOnly.MinValue, RecordMapping<object>.ParseValue("2026/13/40", typeof(DateOnly)));
+        Assert.Equal(DateTimeOffset.MinValue, RecordMapping<object>.ParseValue("garbage", typeof(DateTimeOffset)));
+        Assert.Equal(new DateOnly(2026, 3, 10), RecordMapping<object>.ParseValue("2026-03-10", typeof(DateOnly)));
+    }
+}

@@ -66,6 +66,10 @@ if (enableForwardedHeaders) {
             Console.Error.WriteLine($"[代理配置警告] 忽略无效的 CAMPUS_KNOWN_NETWORKS 网段：{rawNet}");
         }
     }
+    // ASP.NET Core 默认只信任本机回环地址发来的 X-Forwarded-For：反代在另一台机器或容器里时必须登记它的地址
+    if (knownProxyRaw.Length == 0 && knownNetworkRaw.Length == 0) {
+        Console.Error.WriteLine("[代理配置提示] CAMPUS_TRUST_PROXY=true 但未设置 CAMPUS_KNOWN_PROXIES / CAMPUS_KNOWN_NETWORKS：只有本机（127.0.0.1/::1）上的反向代理会被信任，其他机器上的反代转发的真实 IP 不会生效");
+    }
 }
 
 var keyRepository = new CampusKeyRepository(Path.Combine(directory, "keys"));
@@ -1306,7 +1310,8 @@ management.MapPost(ApiRoutes.AdminSemester, (SemesterInput f, HttpContext c) => 
         var now = CampusClock.Now;
         Store.Text(f.Name, max: 100, label: "学期名称");
         Store.Check(f.TotalWeeks is >= 4 and <= 30, "学期总周数需在 4 至 30 周之间");
-        int examWeek = Math.Clamp(f.ExamStartWeek ?? (f.TotalWeeks - 1), 1, f.TotalWeeks + 1);
+        int examWeek = f.ExamStartWeek ?? (f.TotalWeeks - 1);
+        Store.Check(examWeek >= 1 && examWeek <= f.TotalWeeks + 1, $"考试周起始周须在 1 至 {f.TotalWeeks + 1} 之间");
         var alignedMonday = State.AlignMonday(f.StartDate);
         s.SetMeta("semester.name", f.Name.Trim());
         s.SetMeta("semester.startDate", alignedMonday.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
@@ -1544,7 +1549,8 @@ management.MapPost(ApiRoutes.AdminImportUsers, (BatchUsersInput f, HttpContext c
     var csvRows = new List<(int Row, string Name, string RealName, string Role, string Code, string ClassId, string Password)>();
     int succeeded = 0, failed = 0;
 
-    var autoSnap = db.TryCreateAutoSnapshot("pre-import-users");
+    // 一条都没通过预校验时不建快照，避免挤占备份
+    var autoSnap = prepared.Any(p => p.PreError == null && p.Prehashed != null) ? db.TryCreateAutoSnapshot("pre-import-users") : null;
     db.Change(s => {
         foreach (var item in prepared) {
             if (item.PreError != null || item.Prehashed == null) {
@@ -2440,7 +2446,20 @@ management.MapGet(ApiRoutes.AdminArchives, () => Results.Ok(db.Read(s => new {
 management.MapPost(ApiRoutes.AdminSemesterArchive, (SemesterArchiveInput f, HttpContext c) => {
     Store.Check(f.Confirm, "学期归档与换期属于高危操作，请明确勾选二次确认（confirm = true）");
     var actor = c.User.Identity?.Name ?? "admin";
+    // 参数先校验完再建保护快照，免得填错一次就多一份无用快照
+    if (!string.IsNullOrWhiteSpace(f.NextSemesterName)) Store.Text(f.NextSemesterName, max: 100, label: "新学期名称");
+    if (f.NextTotalWeeks.HasValue) Store.Check(f.NextTotalWeeks.Value is >= 4 and <= 30, "新学期总周数需在 4 至 30 周之间");
+    var (curTotal, curExam) = db.Read(s => (s.TotalWeeks, s.ExamStartWeek));
+    int nextTotal = f.NextTotalWeeks ?? curTotal;
+    int nextExam = f.NextExamStartWeek ?? curExam;
+    Store.Check(nextExam >= 1 && nextExam <= nextTotal + 1,
+        f.NextExamStartWeek.HasValue
+            ? $"考试周起始周须在 1 至 {nextTotal + 1} 之间"
+            : $"当前考试周从第 {curExam} 周开始，超出新学期 {nextTotal} 周，请一并设置考试周起始周");
     var safetySnap = db.TryCreateAutoSnapshot("pre-archive");
+    if (db.SupportsFileSnapshot && safetySnap == null) {
+        return Results.Json(new { error = "无法创建归档前的保护快照，已中止归档，请检查磁盘空间后重试" }, statusCode: 500);
+    }
     Guid archiveId = Guid.Empty;
     long nextVer = 0;
     string archivedName = "";
@@ -2487,7 +2506,7 @@ management.MapPost(ApiRoutes.AdminSemesterArchive, (SemesterArchiveInput f, Http
             s.SetMeta("semester.totalWeeks", f.NextTotalWeeks.Value.ToString(CultureInfo.InvariantCulture));
         }
         if (f.NextExamStartWeek.HasValue) {
-            s.SetMeta("semester.examStartWeek", Math.Clamp(f.NextExamStartWeek.Value, 1, s.TotalWeeks + 1).ToString(CultureInfo.InvariantCulture));
+            s.SetMeta("semester.examStartWeek", f.NextExamStartWeek.Value.ToString(CultureInfo.InvariantCulture));
         }
         if (f.ClearCurrentSemesterData == true) {
             s.Courses.Clear();
@@ -4742,7 +4761,7 @@ class Store : IDisposable {
                 var rotated = RandomPassword();
                 state.Users[i] = Account.Create(
                     u.Name, rotated, u.Role, u.RealName, u.Code, u.ClassId, u.Phone,
-                    sessionVersion: u.SessionVersion + 1, mustChangePassword: 1);
+                    sessionVersion: u.SessionVersion + 1, mustChangePassword: 1, permissions: u.Permissions);
                 Console.WriteLine($"[安全迁移] 已清除账号 {u.Name} 的历史弱口令，新临时密码：{rotated}（首次登录须修改密码）");
                 changed = true;
             }
@@ -5080,17 +5099,25 @@ class Store : IDisposable {
             .ToArray()).Trim('-');
         if (cleanLabel.Length == 0) cleanLabel = "manual";
         if (cleanLabel.Length > 24) cleanLabel = cleanLabel[..24];
-        var stamp = CampusClock.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-        var fileName = $"campus-{stamp}-{cleanLabel}.db";
-        var fullPath = Path.Combine(snapshotsDir, fileName);
+        var stamp = CampusClock.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
+        string fileName, fullPath;
         lock (gate) {
             Directory.CreateDirectory(snapshotsDir);
+            // 同一毫秒同名也不能互相覆盖
+            fileName = $"campus-{stamp}-{cleanLabel}.db";
+            fullPath = Path.Combine(snapshotsDir, fileName);
+            for (int n = 2; File.Exists(fullPath); n++) {
+                fileName = $"campus-{stamp}-{cleanLabel}-{n}.db";
+                fullPath = Path.Combine(snapshotsDir, fileName);
+            }
             db.CreateSnapshot(fullPath);
-            // Keep newest 30 snapshots to prevent unbounded disk growth
+            // 自动快照（pre-*）和手动快照各留最新 30 份：频繁导入不会把手动备份挤掉
             var existing = new DirectoryInfo(snapshotsDir).GetFiles("*.db").OrderByDescending(f => f.LastWriteTimeUtc).ToList();
-            foreach (var oldFile in existing.Skip(30)) {
-                if (keepName != null && string.Equals(oldFile.Name, keepName, StringComparison.OrdinalIgnoreCase)) continue;
-                try { oldFile.Delete(); } catch { }
+            foreach (var group in existing.GroupBy(f => f.Name.Contains("-pre-", StringComparison.OrdinalIgnoreCase))) {
+                foreach (var oldFile in group.Skip(30)) {
+                    if (keepName != null && string.Equals(oldFile.Name, keepName, StringComparison.OrdinalIgnoreCase)) continue;
+                    try { oldFile.Delete(); } catch { }
+                }
             }
         }
         var info = new FileInfo(fullPath);

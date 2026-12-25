@@ -29,10 +29,21 @@ static class RecordMapping<T> {
         _ => throw new InvalidDataException("字段不能为空"),
     };
 
+    // 库里的脏日期不能悄悄变成「今天」：那会让多年前的预约看起来正在占用。改用远古哨兵值并告警
+    static DateOnly DirtyDate(string raw) {
+        Console.Error.WriteLine($"[数据] 无法解析的日期「{raw}」，按 0001-01-01 处理");
+        return DateOnly.MinValue;
+    }
+
+    static DateTimeOffset DirtyTimestamp(string raw) {
+        Console.Error.WriteLine($"[数据] 无法解析的时间「{raw}」，按 0001-01-01 处理");
+        return DateTimeOffset.MinValue;
+    }
+
     public static object ParseValue(string s, Type type) =>
         type == typeof(bool) ? (s == "1" || (bool.TryParse(s, out var bv) && bv)) :
-        type == typeof(DateOnly) ? (DateOnly.TryParseExact(s, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dv) ? dv : DateOnly.FromDateTime(DateTime.UtcNow)) :
-        type == typeof(DateTimeOffset) ? (DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto) ? dto : DateTimeOffset.UtcNow) :
+        type == typeof(DateOnly) ? (DateOnly.TryParseExact(s, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dv) ? dv : DirtyDate(s)) :
+        type == typeof(DateTimeOffset) ? (DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto) ? dto : DirtyTimestamp(s)) :
         type == typeof(Guid) ? Guid.Parse(s) :
         Convert.ChangeType(s, type, CultureInfo.InvariantCulture);
 }
