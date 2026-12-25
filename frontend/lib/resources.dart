@@ -2353,17 +2353,27 @@ extension Resources on _Campus {
         valueListenable: dataRevision,
         builder: (c, _, __) => StatefulBuilder(
           builder: (c, change) {
-            final liveR = _roomById[rid] ?? r;
+            final liveRoom = _roomById[rid];
+            if (liveRoom == null) {
+              return GlassDialog(
+                title: roomName(rid),
+                content: label('该教室已被删除', color: pal.muted),
+                actions: [
+                  GlassButton(text: '关闭', onPressed: () => Navigator.pop(c)),
+                ],
+              );
+            }
+            final RowData liveR = liveRoom;
             final days = List.generate(
               week ? 7 : 1,
               (i) => DateTime(date.year, date.month, date.day + i),
             );
             final curSt = status(liveR, date, start, end);
             final canBookNow =
-                curSt == '空闲' && !isSelectedSlotInPast && isBookableRoom(r);
+                curSt == '空闲' && !isSelectedSlotInPast && isBookableRoom(liveR);
             // Only allow waitlist when room is occupied by a cancellable booking (NOT class or maintenance, F-32)
             final canWaitlistNow =
-                curSt == '已预约' && !isSelectedSlotInPast && isBookableRoom(r);
+                curSt == '已预约' && !isSelectedSlotInPast && isBookableRoom(liveR);
             return GlassDialog(
               maxWidth: 530,
               title: roomName(rid),
@@ -2403,7 +2413,7 @@ extension Resources on _Campus {
                   ),
                   for (final x in rows('courses').where(
                     (x) =>
-                        x['room'] == r['id'] &&
+                        x['room'] == liveR['id'] &&
                         safeInt(x['day']) == d.weekday,
                   ))
                     Builder(
@@ -2437,7 +2447,7 @@ extension Resources on _Campus {
                                       ),
                                       onPressed: () {
                                         Navigator.pop(c);
-                                        editCourse(r, x);
+                                        editCourse(liveR, x);
                                       },
                                     ),
                                     IconButton(
@@ -2459,7 +2469,7 @@ extension Resources on _Campus {
                       },
                     ),
                   for (final x in rows('busy').where(
-                    (x) => x['room'] == r['id'] && x['date'] == day(d),
+                    (x) => x['room'] == liveR['id'] && x['date'] == day(d),
                   ))
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -2470,21 +2480,21 @@ extension Resources on _Campus {
                         tabularFigures: true,
                       ),
                     ),
-                  if (status(r, d, start, end) == '维护中')
+                  if (status(liveR, d, start, end) == '维护中')
                     label('当前时段维护中', size: 14, color: pal.warnColor),
                   if (rows('courses')
                           .where(
                             (x) =>
-                                x['room'] == r['id'] &&
+                                x['room'] == liveR['id'] &&
                                 isCourseActiveOnDate(x, d),
                           )
                           .isEmpty &&
                       rows('busy')
                           .where(
-                            (x) => x['room'] == r['id'] && x['date'] == day(d),
+                            (x) => x['room'] == liveR['id'] && x['date'] == day(d),
                           )
                           .isEmpty &&
-                      status(r, d, 0, 1440) == '空闲')
+                      status(liveR, d, 0, 1440) == '空闲')
                     label('全天空闲', size: 14, color: pal.freeColor),
                 ],
               ],
@@ -2518,7 +2528,7 @@ extension Resources on _Campus {
                 icon: Icons.place_outlined,
                 onPressed: () {
                   Navigator.pop(c);
-                  choose(safeStr(r['building']), locate: true);
+                  choose(safeStr(liveR['building']), locate: true);
                   go(0);
                 },
               ),
@@ -2530,10 +2540,10 @@ extension Resources on _Campus {
                     if (await confirmAction(
                       title: '确认删除教室空间',
                       body:
-                          '确定删除「${roomName(safeStr(r['id']))}」吗？',
+                          '确定删除「${roomName(safeStr(liveR['id']))}」吗？',
                       confirmText: '确认删除',
                     )) {
-                      if (await submit(ApiPaths.adminRoomDelete, {'id': r['id']})) {
+                      if (await submit(ApiPaths.adminRoomDelete, {'id': liveR['id']})) {
                         message('教室已删除');
                       }
                     }
@@ -2543,7 +2553,7 @@ extension Resources on _Campus {
                   text: '编辑教室',
                   onPressed: () {
                     Navigator.pop(c);
-                    editRoom(r);
+                    editRoom(liveR);
                   },
                 ),
               ],
@@ -2552,7 +2562,7 @@ extension Resources on _Campus {
                   text: '添加课程',
                   onPressed: () {
                     Navigator.pop(c);
-                    editCourse(r);
+                    editCourse(liveR);
                   },
                 ),
               GlassButton(text: '关闭', onPressed: () => Navigator.pop(c)),
@@ -2562,7 +2572,7 @@ extension Resources on _Campus {
                   text: '预约此时段',
                   onPressed: () {
                     Navigator.pop(c);
-                    reserve(r);
+                    reserve(liveR);
                   },
                 )
               else if (canWaitlistNow)
@@ -2572,7 +2582,7 @@ extension Resources on _Campus {
                   text: '加入候补',
                   onPressed: () {
                     Navigator.pop(c);
-                    joinWaitlist(r);
+                    joinWaitlist(liveR);
                   },
                 ),
             ],
