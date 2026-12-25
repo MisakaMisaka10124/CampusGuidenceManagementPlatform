@@ -1080,7 +1080,7 @@ static partial class ReadOnlyKnowledgeService {
                 factsBuilder.AppendLine($"- [{it.Kind}] {it.Title} | {it.Subtitle} | 依据：{string.Join("；", it.Reasons)}");
             }
 
-            var sysPrompt = "你是校园数字孪生平台的只读智能查询助手。严格仅基于下方已验证的结构化只读事实作答，禁止编造不存在的教室/课程/时间，禁止输出任何 SQL 或修改数据库的建议，回答简洁清晰（不超过 220 字）。";
+            var sysPrompt = "你是校园数字孪生平台的只读智能查询助手。严格仅基于下方已验证的结构化只读事实作答，禁止编造不存在的教室/课程/时间，禁止输出任何 SQL 或修改数据库的建议，回答简洁清晰（不超过 220 字）。建筑和房间只写名称，不要出现内部编号、字段名或检索过程，也不要写「提示」「注意」一类的说明。";
             var userPrompt = $"用户提问：{question}\n\n已验证只读事实：\n{factsBuilder}";
             IReadOnlyList<LlmMessage> msgs = [new("system", sysPrompt), new("user", userPrompt)];
             return LlmCallOverride != null ? await LlmCallOverride(msgs, cfg, ct) : await SendChatAsync(msgs, cfg, 320, ct);
