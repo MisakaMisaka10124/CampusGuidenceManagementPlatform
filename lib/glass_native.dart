@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'api_config.dart';
 import 'glass_shapes.dart';
 import 'session_native.dart' show resolveCampusAppSupportDir;
+import 'share_link.dart';
 
 /// On iOS, activates Apple's official OS-level UIGlassEffect (Liquid Glass) platform view.
 /// On Android, uses our custom multi-layer Flutter refractive Liquid Glass widget.
@@ -128,7 +129,7 @@ String buildCampusShareUrl(Map<String, String> params, String fallbackOrigin) {
       host == ApiHost.androidEmulatorHost) {
     return '';
   }
-  return base.replace(queryParameters: params).toString();
+  return composeShareUrl(base, params);
 }
 
 Map<String, String> readInitialShareParams() => const {};

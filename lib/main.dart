@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show lerpDouble;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, LogicalKeyboardKey, SystemUiOverlayStyle;
 import 'package:material_ui/material_ui.dart';
@@ -16,6 +17,7 @@ import 'build_config.dart';
 import 'design.dart';
 import 'navigation.dart';
 import 'qr_code.dart';
+import 'qr_scan.dart';
 import 'scene/scene.dart';
 import 'time_sync.dart';
 
@@ -965,40 +967,66 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     if (_deepLinkApplied || buildings.isEmpty) return;
     _deepLinkApplied = true;
     final params = readInitialShareParams();
-    final kind = params['share'] ?? '';
-    if (kind.isEmpty) return;
+    if ((params['share'] ?? '').isEmpty) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (kind == 'building') {
-        final bid = params['id'] ?? '';
-        final b = _buildingById[bid];
-        if (b != null) {
-          choose(bid, locate: true);
-          buildingDetails(b);
-        }
-      } else if (kind == 'room') {
-        final rid = params['id'] ?? '';
-        final r = _roomById[rid];
-        if (r != null) {
-          choose(safeStr(r['building']), locate: true);
-          schedule(r);
-        }
-      } else if (kind == 'route') {
-        final from = params['from'] ?? '';
-        final to = params['to'] ?? '';
-        if (_buildingById.containsKey(from) &&
-            _buildingById.containsKey(to) &&
-            from != to) {
-          setState(() {
-            routeA = from;
-            routeB = to;
-            navigating = true;
-            navFocus++;
-          });
-          message('已加载分享导航：${buildingName(from)} → ${buildingName(to)}');
-        }
-      }
+      if (mounted) openSharedTarget(params);
     });
+  }
+
+  /// 手机竖屏可拍照扫描；电脑只上传图片识别。
+  void openQrScanner({required bool allowCamera}) {
+    closeSettingsPopover();
+    showQrScanner(
+      context: context,
+      darkMode: widget.darkMode,
+      allowCamera: allowCamera,
+      trustedOrigins: [api.resolvedOrigin, if (kIsWeb) Uri.base.origin],
+      onShare: (params) {
+        if (mounted) openSharedTarget(params);
+      },
+    );
+  }
+
+  /// 打开分享链接指向的建筑、教室或路线；网页打开链接与扫码共用。执行时按 id 取最新数据。
+  void openSharedTarget(Map<String, String> params) {
+    final kind = params['share'] ?? '';
+    if (kind == 'building') {
+      final bid = params['id'] ?? '';
+      final b = _buildingById[bid];
+      if (b == null) {
+        message('该建筑已不存在');
+        return;
+      }
+      if (page != 0) go(0);
+      choose(bid, locate: true);
+      buildingDetails(b);
+    } else if (kind == 'room') {
+      final r = _roomById[params['id'] ?? ''];
+      if (r == null) {
+        message('该教室已不存在');
+        return;
+      }
+      if (page != 0) go(0);
+      choose(safeStr(r['building']), locate: true);
+      schedule(r);
+    } else if (kind == 'route') {
+      final from = params['from'] ?? '';
+      final to = params['to'] ?? '';
+      if (!_buildingById.containsKey(from) ||
+          !_buildingById.containsKey(to) ||
+          from == to) {
+        message('分享的路线已失效');
+        return;
+      }
+      if (page != 0) go(0);
+      setState(() {
+        routeA = from;
+        routeB = to;
+        navigating = true;
+        navFocus++;
+      });
+      message('已加载导航：${buildingName(from)} → ${buildingName(to)}');
+    }
   }
 
   @override
@@ -2924,6 +2952,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                               Icons.auto_awesome_outlined,
                               openAiAssistantModal,
                             ),
+                            IconButton(
+                              tooltip: '扫描二维码',
+                              onPressed: () =>
+                                  openQrScanner(allowCamera: false),
+                              icon: Icon(
+                                Icons.qr_code_scanner_rounded,
+                                color: pal.muted,
+                              ),
+                            ),
                             if (hasPermission('evac:run'))
                               miniRailButton(
                                 'evac',
@@ -3060,6 +3097,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               '问答',
               Icons.auto_awesome_outlined,
               openAiAssistantModal,
+            ),
+            _sidebarEntry(
+              icon: Icons.qr_code_scanner_rounded,
+              title: '扫描二维码',
+              active: false,
+              onTap: () => openQrScanner(allowCamera: false),
             ),
             if (hasPermission('evac:run'))
               miniSidebarEntry(
@@ -3579,6 +3622,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 active: page == 2,
                 onTapDown: (d) => revealCenter = d.globalPosition,
                 onTap: () => go(2, fromPortraitSettings: true),
+              ),
+              const SizedBox(height: 9),
+              featureTile(
+                icon: Icons.qr_code_scanner_rounded,
+                title: '扫描二维码',
+                onTap: () => openQrScanner(allowCamera: true),
               ),
               const SizedBox(height: 9),
               if (admin) ...[
