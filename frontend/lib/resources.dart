@@ -3527,8 +3527,10 @@ extension Resources on _Campus {
                                           updateView(() {
                                             dropped = persistBookingTemplates([
                                               _BookingTemplate(
-                                                title: pText.length > 10
-                                                    ? pText.substring(0, 10)
+                                                title: pText.characters.length > 10
+                                                    ? pText.characters
+                                                        .take(10)
+                                                        .toString()
                                                     : (pText.isEmpty
                                                           ? '常用预约'
                                                           : pText),

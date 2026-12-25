@@ -627,6 +627,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   /// 最多保留 [maxBookingTemplates] 个，返回因超出上限被移除的模板，由调用方提示用户。
   List<_BookingTemplate> persistBookingTemplates(List<_BookingTemplate> next) {
+    // 同一房间、时段与用途只留最前面那份，重复保存等于移到最前
+    final seen = <String>{};
+    next = [
+      for (final t in next)
+        if (seen.add('${t.roomId}|${t.start}|${t.end}|${t.purpose}')) t,
+    ];
     final dropped = next.skip(maxBookingTemplates).toList();
     bookingTemplates = next.take(maxBookingTemplates).toList();
     _templatesSeedAllowed = false;
