@@ -90,9 +90,40 @@ public class CampusRoomsTests {
         var s = LegacyState();
         CampusRooms.ApplyMigration(s, Weeks);
         Assert.False(s.IsBookableRoom(s.Rooms.Single(r => r.Id == "main1001")));
-        Assert.False(s.IsBookableRoom(s.Rooms.Single(r => r.Id == "west101")));
         Assert.False(s.IsBookableRoom(s.Rooms.Single(r => r.Id == "arts101")));
+        Assert.False(s.IsBookableRoom(s.Rooms.Single(r => r.Id == "east104")));
+        Assert.False(s.IsBookableRoom(s.Rooms.Single(r => r.Id == "east105")));
+        Assert.True(s.IsBookableRoom(s.Rooms.Single(r => r.Id == "west101")));
         Assert.True(s.IsBookableRoom(s.Rooms.Single(r => r.Id == "west201")));
         Assert.True(s.IsBookableRoom(s.Rooms.Single(r => r.Id == "east601")));
+        Assert.True(s.IsBookableRoom(s.Rooms.Single(r => r.Id == "east301")));
+    }
+
+    [Fact]
+    public void NotebookLabsAreClassroomsButNamedLabsAreNot() {
+        var notebook = CampusRooms.All.Where(r => r.Name.Contains("笔记本实验室")).ToList();
+        Assert.Equal(10, notebook.Count);
+        Assert.All(notebook, r => Assert.Equal("教室", r.Kind));
+        Assert.Equal("实验室", CampusRooms.Classify("大数据可视化实验室"));
+        Assert.Equal("设备间", CampusRooms.Classify("消防控制室"));
+    }
+
+    [Fact]
+    public void NotebookLabsMigrationRunsOnceAndKeepsBookings() {
+        var s = LegacyState();
+        CampusRooms.ApplyMigration(s, Weeks);
+        int i = s.Rooms.FindIndex(r => r.Id == "east301");
+        s.Rooms[i] = s.Rooms[i] with { Kind = "实验室", Equipment = "实验设备" };
+        s.Rooms.Add(new Room("east9001", "east", 9, "9001 软件开发实验室", 40, "实验室", "实验设备"));
+        int coursesBefore = s.Courses.Count;
+
+        Assert.True(CampusRooms.ApplyNotebookLabsMigration(s));
+        Assert.Equal("教室", s.Rooms.Single(r => r.Id == "east301").Kind);
+        Assert.Equal("实验室", s.Rooms.Single(r => r.Id == "east9001").Kind);
+        Assert.Equal(coursesBefore, s.Courses.Count);
+
+        s.Rooms[i] = s.Rooms[i] with { Kind = "实验室" };
+        Assert.False(CampusRooms.ApplyNotebookLabsMigration(s));
+        Assert.Equal("实验室", s.Rooms.Single(r => r.Id == "east301").Kind);
     }
 }

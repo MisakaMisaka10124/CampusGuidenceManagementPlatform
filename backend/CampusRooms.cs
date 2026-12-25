@@ -2,6 +2,7 @@
 /// 门牌规则：相邻的两个奇数门或两个偶数门合成一间，名称写成「101-103」，id 取建筑 id 加第一个门牌号。
 static class CampusRooms {
     public const string MigrationKey = "migration.teachingRoomsV2";
+    public const string NotebookLabsMigrationKey = "migration.notebookLabsAsClassroom";
 
     public static readonly Dictionary<string, int> Floors = new(StringComparer.Ordinal) {
         ["main"] = 10,
@@ -150,7 +151,7 @@ static class CampusRooms {
     }
 
     public static string Classify(string name) {
-        if (name == "教室") return "教室";
+        if (name == "教室" || name.Contains("笔记本实验室")) return "教室";
         if (name.Contains("心理咨询")) return "心理咨询室";
         if (name.Contains("图书馆")) return "图书馆";
         if (name.Contains("自习")) return "自习室";
@@ -254,6 +255,19 @@ static class CampusRooms {
             if (targets.Contains(b.Id)) s.Buildings[i] = b with { Floors = Floors[b.Id] };
         }
         GenerateDemoCourses(s, added.Where(r => r.Kind == "教室").ToList(), weekPattern);
+        return true;
+    }
+
+    /// 笔记本实验室实际按教室使用：只改已存房间的类型和默认设备，不动课程与预约。执行一次后不再运行。
+    public static bool ApplyNotebookLabsMigration(State s) {
+        if (s.GetMeta(NotebookLabsMigrationKey) == "1") return false;
+        s.SetMeta(NotebookLabsMigrationKey, "1");
+        for (int i = 0; i < s.Rooms.Count; i++) {
+            var r = s.Rooms[i];
+            if (r.Kind == "实验室" && r.Name.Contains("笔记本实验室", StringComparison.Ordinal)) {
+                s.Rooms[i] = r with { Kind = "教室", Equipment = DefaultEquipment("教室") };
+            }
+        }
         return true;
     }
 }

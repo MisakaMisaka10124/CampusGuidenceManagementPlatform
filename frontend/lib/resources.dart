@@ -1760,7 +1760,7 @@ extension Resources on _Campus {
 
   Future<void> reserve(RowData r, {String initialPurpose = ''}) async {
     if (!isBookableRoom(r)) {
-      message('只有教学楼的教室、研讨室和自习室可以预约');
+      message('只有教室、自习室、研讨室和图书馆可以预约');
       return;
     }
     if (!await signedIn()) return;
@@ -1882,7 +1882,7 @@ extension Resources on _Campus {
 
   Future<void> joinWaitlist(RowData r) async {
     if (!isBookableRoom(r)) {
-      message('只有教学楼的教室、研讨室和自习室可以预约');
+      message('只有教室、自习室、研讨室和图书馆可以预约');
       return;
     }
     if (!await signedIn()) return;
@@ -2201,7 +2201,8 @@ extension Resources on _Campus {
           safeInt(r['capacity']) >= capacity &&
           safeStr(r['name']).contains(roomQuery) &&
           safeStr(r['equipment']).contains(roomDevice) &&
-          (!onlyFree || status(r, date, start, end) == '空闲');
+          (!onlyFree ||
+              (isBookableRoom(r) && status(r, date, start, end) == '空闲'));
     }).toList();
 
     final padH = narrow ? 12.0 : 28.0;
@@ -2464,7 +2465,9 @@ extension Resources on _Campus {
                 itemBuilder: (ctx, idx) {
                   final r = matches[idx];
                   final isLast = idx == matches.length - 1;
-                  final st = status(r, date, start, end);
+                  final st = isBookableRoom(r)
+                      ? status(r, date, start, end)
+                      : '不开放预约';
                   final stCol = statusColor(st);
                   return Container(
                     decoration: BoxDecoration(
@@ -2702,6 +2705,10 @@ extension Resources on _Campus {
                             );
                             if (rm.isEmpty) {
                               message('模板关联教室不存在');
+                              return;
+                            }
+                            if (!isBookableRoom(rm)) {
+                              message('只有教室、自习室、研讨室和图书馆可以预约');
                               return;
                             }
                             final today = campusToday;
@@ -3023,7 +3030,14 @@ extension Resources on _Campus {
                                             (r) => r['id'] == b['room'],
                                             orElse: () => {},
                                           );
-                                          if (rm.isEmpty) return;
+                                          if (rm.isEmpty) {
+                                            message('该教室已不存在');
+                                            return;
+                                          }
+                                          if (!isBookableRoom(rm)) {
+                                            message('只有教室、自习室、研讨室和图书馆可以预约');
+                                            return;
+                                          }
                                           final prevD = DateTime.tryParse(
                                             safeStr(b['date']),
                                           );

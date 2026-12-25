@@ -345,9 +345,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   bool isTeachingRoom(RowData r) =>
       teachingRoomKinds.contains(safeStr(r['kind']));
 
-  /// 只有教学楼里的教室、研讨室、自习室开放预约，与后端 IsBookableRoom 一致。
+  static const bookableRoomKinds = {'教室', '多媒体教室', '研讨室', '自习室', '图书馆'};
+
+  /// 只有教学楼里的教室、研讨室、自习室和图书馆开放预约，与后端 IsBookableRoom 一致。
   bool isBookableRoom(RowData r) =>
-      isTeachingRoom(r) &&
+      bookableRoomKinds.contains(safeStr(r['kind'])) &&
       safeStr(_buildingById[safeStr(r['building'])]?['kind']) == '教学';
   Map<String, RowData> _classById = const {};
   Map<String, List<RowData>> _coursesByRoom = const {};
@@ -1807,6 +1809,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   Color statusColor(String s) => switch (s) {
     '空闲' => pal.freeColor,
     '维护中' => pal.warnColor,
+    '不开放预约' => pal.muted,
     _ => pal.busyColor,
   };
 
