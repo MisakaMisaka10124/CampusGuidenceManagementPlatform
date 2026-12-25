@@ -2002,7 +2002,7 @@ management.MapPost(ApiRoutes.AdminImport, (ImportInput f, HttpContext c) => {
             try { any |= s.UpsertClass(cl, isEditOnly: false, allowOverwrite: true); } catch (Exception ex) when (ex is InvalidDataException or ConflictDataException) { }
         }
         foreach (var r in rooms) {
-            try { any |= s.UpsertRoom(r); } catch (Exception ex) when (ex is InvalidDataException or ConflictDataException) { }
+            try { any |= s.ImportRoom(r, now); } catch (Exception ex) when (ex is InvalidDataException or ConflictDataException) { }
         }
         foreach (var cItem in courses) {
             try { any |= !s.UpsertCourse(cItem, sendIndividualNotifications: false).Item2; } catch (Exception ex) when (ex is InvalidDataException or ConflictDataException) { }

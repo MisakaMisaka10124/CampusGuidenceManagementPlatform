@@ -45,6 +45,10 @@ public class CampusRoomsTests {
         var before = s.Rooms.Single(r => r.Id == "east203");
         Assert.Throws<InvalidDataException>(() => s.ImportRoom(before with { Kind = "实验室" }, Now));
         Assert.Equal(before, s.Rooms.Single(r => r.Id == "east203"));
+        // 导入前试跑与正式导入同走 ImportRoom：被拦下的行不计为变更，不会白建快照
+        bool any = false;
+        try { any |= s.ImportRoom(before with { Kind = "实验室" }, Now); } catch (InvalidDataException) { }
+        Assert.False(any);
 
         var wid = Guid.NewGuid();
         s.Users.Add(new Account("bob", "student", "Bob", "S1", "c1", "", "s", "h", 0, 0));
