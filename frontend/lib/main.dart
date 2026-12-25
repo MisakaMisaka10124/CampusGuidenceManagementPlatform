@@ -1975,7 +1975,14 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     });
   }
 
-  bool isMaintenanceActiveAt(RowData x, DateTime slotDt) {
+  bool isMaintenanceActiveAt(RowData x, DateTime slotDt) =>
+      isMaintenanceActiveDuring(x, slotDt, slotDt.add(const Duration(minutes: 1)));
+
+  /// 维护从现在持续到预计完成时间，与时段 [slotStart, slotEnd) 有交集才算维护中。
+  bool isMaintenanceActiveDuring(RowData x, DateTime slotStart, DateTime slotEnd) {
+    final now = campusNow;
+    final nowWall = DateTime(now.year, now.month, now.day, now.hour, now.minute);
+    if (!slotEnd.isAfter(nowWall)) return false;
     final rawExp = safeStr(x['expectedEnd']).trim();
     if (rawExp.isEmpty) return true;
     final parsed = DateTime.tryParse(rawExp);
@@ -1993,18 +2000,21 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       expCampus.hour,
       expCampus.minute,
     );
-    return slotDt.isBefore(expWall);
+    return slotStart.isBefore(expWall);
   }
 
   String status(RowData r, DateTime d, int a, int e) {
     final rid = safeStr(r['id']);
     final bid = safeStr(r['building']);
-    final slotDt = DateTime(d.year, d.month, d.day).add(Duration(minutes: a));
+    final dayStart = DateTime(d.year, d.month, d.day);
+    final slotStart = dayStart.add(Duration(minutes: a));
+    final slotEnd = dayStart.add(Duration(minutes: math.max(e, a + 1)));
     final bMaint = _maintByBuilding[bid];
     if (bMaint != null) {
       for (final x in bMaint) {
         final mRoom = safeStr(x['room']);
-        if ((mRoom.isEmpty || mRoom == rid) && isMaintenanceActiveAt(x, slotDt)) {
+        if ((mRoom.isEmpty || mRoom == rid) &&
+            isMaintenanceActiveDuring(x, slotStart, slotEnd)) {
           return '维护中';
         }
       }
