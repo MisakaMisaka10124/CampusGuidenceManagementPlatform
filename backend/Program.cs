@@ -1831,6 +1831,19 @@ app.MapPost(ApiRoutes.AdminRepair, (RepairDecision d, HttpContext c) => {
         s.RecordAudit(caller!.Name, caller.Role, "repair.status", "repair", cur.Id.ToString(), $"推进报修工单「{loc}」状态：{cur.Status} -> {d.Status}", $"{{\"status\":\"{cur.Status}\"}}", $"{{\"status\":\"{d.Status}\"}}");
         if (d.Status == "已完成") {
             s.SweepAndPromoteAllWaitlists(now);
+        } else {
+            // 维修期间落在该空间的已通过预约和候补，提醒当事人另做安排
+            bool Affected(string room, DateOnly date, int start, int end) {
+                if (!(room == cur.Room || (cur.Room == "" && s.Rooms.Any(x => x.Id == room && x.Building == cur.Building)))) return false;
+                var day0 = new DateTimeOffset(date.Year, date.Month, date.Day, 0, 0, 0, CampusClock.ZoneOffset);
+                return day0.AddMinutes(end) > now && day0.AddMinutes(start) < parsedExp;
+            }
+            foreach (var b in s.Bookings.Where(b => b.Status == "已通过" && Affected(b.Room, b.Date, b.Start, b.End)).ToList()) {
+                s.TryNotifyUser(b.Owner, "booking", "预约教室进入维修", $"您预约的 {s.RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {State.FormatClock(b.Start)}-{State.FormatClock(b.End)}）所在空间正在维修{extra}，届时可能无法使用，请留意或改约。", "bookings", b.Id.ToString());
+            }
+            foreach (var w in s.Waitlists.Where(w => w.Status == "候补中" && Affected(w.Room, w.Date, w.Start, w.End)).ToList()) {
+                s.TryNotifyUser(w.Owner, "booking", "候补教室进入维修", $"您候补的 {s.RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {State.FormatClock(w.Start)}-{State.FormatClock(w.End)}）所在空间正在维修{extra}，维修期间不会递补。", "bookings", w.Id.ToString());
+            }
         }
     });
 }).RequireAuthorization();
