@@ -309,7 +309,7 @@ extension WorkbenchAndTimetable on _Campus {
                       text: '新增假期/事件',
                       onPressed: () async {
                         final f = await form('新增校历节假日或考试安排', [
-                          const _Field('title', '事件名称'),
+                          const _Field('title', '事件名称', maxLength: 100),
                           _Field('startDate', '开始日期', initial: day(campusToday)),
                           _Field('endDate', '结束日期', initial: day(campusToday)),
                           const _Field(
@@ -413,7 +413,7 @@ extension WorkbenchAndTimetable on _Campus {
                                     'title',
                                     '事件名称',
                                     initial: safeStr(ev['title']),
-                                    maxLength: 80,
+                                    maxLength: 100,
                                   ),
                                   _Field(
                                     'startDate',

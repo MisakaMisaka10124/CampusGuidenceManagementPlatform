@@ -2343,7 +2343,7 @@ extension Resources on _Campus {
         _Field(
           'purpose',
           '候补借用用途',
-          maxLength: 300,
+          maxLength: 260,
         ),
       ],
       action: '加入候补队列',
