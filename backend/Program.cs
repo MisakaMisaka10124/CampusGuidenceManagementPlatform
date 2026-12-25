@@ -1481,6 +1481,7 @@ management.MapPost(ApiRoutes.AdminUserResetPassword, (AdminResetPasswordInput f,
 management.MapPost(ApiRoutes.AdminImportUsers, (BatchUsersInput f, HttpContext c) => {
     var rows = f.Users ?? [];
     Store.Check(rows.Length > 0, "上传列表为空，请提供至少一条用户记录");
+    Store.Check(Array.IndexOf(rows, null) < 0, $"第 {Array.IndexOf(rows, null) + 1} 条记录为空");
     Store.Check(rows.Length <= 500, "单次批量注册最多支持 500 条记录");
 
     // Pre-validate synchronously, then compute PBKDF2 hashes in parallel outside DB lock (F-17)
@@ -1924,6 +1925,9 @@ management.MapPost(ApiRoutes.AdminImport, (ImportInput f, HttpContext c) => {
     var classes = f.Classes ?? [];
     var rooms = f.Rooms ?? [];
     var courses = f.Courses ?? [];
+    Store.Check(Array.IndexOf(classes, null) < 0, $"第 {Array.IndexOf(classes, null) + 1} 条班级记录为空");
+    Store.Check(Array.IndexOf(rooms, null) < 0, $"第 {Array.IndexOf(rooms, null) + 1} 条教室记录为空");
+    Store.Check(Array.IndexOf(courses, null) < 0, $"第 {Array.IndexOf(courses, null) + 1} 条课程记录为空");
     bool hasAnyItems = classes.Length > 0 || rooms.Length > 0 || courses.Length > 0;
     if (!hasAnyItems) {
         return Results.Json(new { error = "导入内容为空：至少需要一条班级、教室或课程记录（修改学期起点请使用学期设置）" }, statusCode: 400);
@@ -1986,7 +1990,8 @@ management.MapPost(ApiRoutes.AdminImport, (ImportInput f, HttpContext c) => {
         }
 
         bool semesterChanged = false;
-        if (f.SemesterStartDate.HasValue && actualMutations > 0) {
+        // 学期起点独立生效：即使本次所有行都幂等跳过，也不能声称导入成功却忽略它
+        if (f.SemesterStartDate.HasValue) {
             var aligned = State.AlignMonday(f.SemesterStartDate.Value);
             var formatted = aligned.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             if (s.GetMeta("semester.startDate") != formatted) {
@@ -2117,6 +2122,10 @@ app.MapPost(ApiRoutes.AiCourseConflicts, (CourseConflictRequest req, HttpContext
     if (caller == null || caller.Role == "disabled" || !(caller.Role is "admin" or "teacher" or "dept_admin" || State.HasPermission(caller, "course:write"))) {
         return Results.Forbid();
     }
+    Store.Check(!string.IsNullOrWhiteSpace(req.Room) && !string.IsNullOrWhiteSpace(req.Name) && !string.IsNullOrWhiteSpace(req.ClassId),
+        "请填写课程名称、教室和班级");
+    Store.Slot(req.Start, req.End);
+    Store.Check(req.Day is >= 1 and <= 7, "星期须为 1 至 7");
     var snap = db.Read(s => s.ToReadOnlySnapshot(caller, CampusClock.Now));
     var analysis = ReadOnlyKnowledgeService.AnalyzeCourseConflicts(snap, req);
     return Results.Ok(analysis);
@@ -2128,7 +2137,7 @@ app.MapGet(ApiRoutes.AiInsights, (HttpContext c) => {
         return Results.Forbid();
     }
     var snap = db.Read(s => s.ToReadOnlySnapshot(caller, CampusClock.Now));
-    return Results.Ok(ReadOnlyKnowledgeService.BuildInsights(snap));
+    return Results.Ok(ReadOnlyKnowledgeService.BuildInsights(snap, partialScope: !State.HasPermission(caller, "analytics:read")));
 }).RequireAuthorization();
 
 // ============================================================================

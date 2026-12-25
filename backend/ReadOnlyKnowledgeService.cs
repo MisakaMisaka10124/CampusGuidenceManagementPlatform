@@ -136,6 +136,9 @@ static partial class ReadOnlyKnowledgeService {
 
     static bool IsTeachingRoom(RoRoom r) => State.TeachingRoomKinds.Contains(r.Kind);
 
+    static bool IsBookableRoom(CampusReadOnlySnapshot snap, RoRoom r) =>
+        State.BookableRoomKinds.Contains(r.Kind) && snap.Buildings.Any(b => b.Id == r.Building && b.Kind == "教学");
+
     static int WeekOfDate(CampusReadOnlySnapshot snap, DateOnly d) {
         int diff = d.DayNumber - snap.SemesterStart.DayNumber;
         return diff < 0 ? 0 : (diff / 7) + 1;
@@ -188,11 +191,8 @@ static partial class ReadOnlyKnowledgeService {
 
     static bool Overlaps(int a0, int a1, int b0, int b1) => a0 < b1 && b0 < a1;
 
-    static bool WeeksOverlap(int s1, int e1, int t1, int s2, int e2, int t2) {
-        if (e1 < s2 || e2 < s1) return false;
-        if (t1 != 0 && t2 != 0 && t1 != t2) return false;
-        return true;
-    }
+    // 与排课冲突检查同一口径：逐周比对，第 3-3 周单周课与第 4-4 周双周课不算重叠
+    static bool WeeksOverlap(int s1, int e1, int t1, int s2, int e2, int t2) => State.WeeksOverlap(s1, e1, t1, s2, e2, t2);
 
     static string RoomLabel(CampusReadOnlySnapshot snap, RoRoom r) {
         var b = snap.Buildings.FirstOrDefault(x => x.Id == r.Building);
@@ -685,11 +685,19 @@ static partial class ReadOnlyKnowledgeService {
     public static AiStructuredItem[] RecommendRooms(CampusReadOnlySnapshot snap, RoomRecommendRequest req, out string notice) {
         notice = "";
         var today = DateOnly.FromDateTime(snap.CampusNow.DateTime);
-        DateOnly date = (!string.IsNullOrWhiteSpace(req.Date) && DateOnly.TryParseExact(req.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
-            ? parsed : today;
+        DateOnly date = today;
+        if (!string.IsNullOrWhiteSpace(req.Date)) {
+            if (!DateOnly.TryParseExact(req.Date.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date)) {
+                notice = $"日期「{req.Date}」格式不对，应为 YYYY-MM-DD";
+                return [];
+            }
+        }
         int nowMin = Math.Clamp(snap.CampusNow.Hour * 60 + snap.CampusNow.Minute, 480, 1230);
         int start = Math.Clamp(req.Start ?? nowMin, 480, 1320);
         int end = Math.Clamp(req.End ?? (start + 90), start + 30, 1380);
+        if ((req.Start.HasValue && req.Start != start) || (req.End.HasValue && req.End != end)) {
+            notice = $"开放时间为 08:00-23:00，已按 {Clock(start)}-{Clock(end)} 查询";
+        }
         if (IsSlotInPast(snap, date, end)) {
             notice = "所查时段已经过去，无法再预约";
             return [];
@@ -723,7 +731,7 @@ static partial class ReadOnlyKnowledgeService {
 
         var scored = new List<AiStructuredItem>();
         foreach (var r in snap.Rooms) {
-            if (!IsTeachingRoom(r)) continue;
+            if (!IsBookableRoom(snap, r)) continue;
             if (r.Capacity < minSeats) continue;
             if (req.NeedProjector && !r.Equipment.Contains("投影", StringComparison.OrdinalIgnoreCase)) continue;
             if (req.NeedBoard && !r.Equipment.Contains("白板", StringComparison.OrdinalIgnoreCase) && !r.Equipment.Contains("黑板", StringComparison.OrdinalIgnoreCase)) continue;
@@ -911,7 +919,8 @@ static partial class ReadOnlyKnowledgeService {
     }
 
     // --- D4 Anomaly Alerts + D6 Semester Utilization Optimization + T-AI5 Insights ---
-    public static object BuildInsights(CampusReadOnlySnapshot snap) {
+    /// <param name="partialScope">调用者没有 analytics:read 时快照已按权限裁剪，结果需标明只含其可见数据。</param>
+    public static object BuildInsights(CampusReadOnlySnapshot snap, bool partialScope = false) {
         var today = DateOnly.FromDateTime(snap.CampusNow.DateTime);
         var teachingRooms = snap.Rooms.Where(IsTeachingRoom).ToList();
         var alerts = new List<object>();
@@ -943,10 +952,13 @@ static partial class ReadOnlyKnowledgeService {
         int worstPeriodFree = int.MaxValue;
         string worstLabel = "";
         int peakDay = 1;
+        // 按本周实际在上的课统计：跳过不在周次范围、单双周不符和停课假期的课
+        var weekMonday = today.AddDays(1 - (today.DayOfWeek == DayOfWeek.Sunday ? 7 : (int)today.DayOfWeek));
         for (int dow = 1; dow <= 5; dow++) {
+            var dayDate = weekMonday.AddDays(dow - 1);
             foreach (var (ps, pe, plabel) in StandardPeriods.Take(4)) {
                 int busyCount = teachingRooms.Count(r =>
-                    snap.Courses.Any(c => c.Room == r.Id && c.Day == dow && Overlaps(c.Start, c.End, ps, pe)));
+                    snap.Courses.Any(c => c.Room == r.Id && CourseActiveOn(snap, c, dayDate) && Overlaps(c.Start, c.End, ps, pe)));
                 int freeCount = teachingRooms.Count - busyCount;
                 if (freeCount < worstPeriodFree) {
                     worstPeriodFree = freeCount;
@@ -1059,7 +1071,7 @@ static partial class ReadOnlyKnowledgeService {
         return new {
             generatedAt = snap.CampusNow.ToString("O", CultureInfo.InvariantCulture),
             semester = snap.SemesterName,
-            estimationDisclaimer = "人流与负载预测基于课表排班与标准班级人数（约 42 人/班）估算，非实时物理传感器监测数据。",
+            estimationNotice = partialScope ? "只统计你有权查看的预约和报修" : "",
             alerts,
             optimizations,
             buildingUtilization = buildingUtil,
@@ -1105,7 +1117,8 @@ static partial class ReadOnlyKnowledgeService {
                     role = m.Role == "assistant" ? "model" : "user",
                     parts = new[] { new { text = i == 0 && sys.Length > 0 ? $"{sys}\n\n{m.Content}" : m.Content } }
                 }).ToArray();
-                req.Content = new StringContent(JsonSerializer.Serialize(new { contents }), Encoding.UTF8, "application/json");
+                var generationConfig = new { temperature = 0.2, maxOutputTokens = maxTokens };
+                req.Content = new StringContent(JsonSerializer.Serialize(new { contents, generationConfig }), Encoding.UTF8, "application/json");
             } else {
                 req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.ApiKey);
                 var body = new {
@@ -1135,9 +1148,11 @@ static partial class ReadOnlyKnowledgeService {
             // Parse Gemini format
             if (root.TryGetProperty("candidates", out var cands) && cands.ValueKind == JsonValueKind.Array && cands.GetArrayLength() > 0
                 && cands[0].TryGetProperty("content", out var gContent)
-                && gContent.TryGetProperty("parts", out var parts) && parts.ValueKind == JsonValueKind.Array && parts.GetArrayLength() > 0
-                && parts[0].TryGetProperty("text", out var textEl) && textEl.ValueKind == JsonValueKind.String) {
-                var text = textEl.GetString() ?? "";
+                && gContent.TryGetProperty("parts", out var parts) && parts.ValueKind == JsonValueKind.Array) {
+                // 长回答会被拆成多段 parts，要全部拼起来
+                var text = string.Concat(parts.EnumerateArray()
+                    .Where(p => p.ValueKind == JsonValueKind.Object && p.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
+                    .Select(p => p.GetProperty("text").GetString()));
                 if (!string.IsNullOrWhiteSpace(text)) return (true, text, "");
             }
             return (false, "", "外部大模型返回格式无法解析，已降级为本地规则引擎");

@@ -89,4 +89,38 @@ public class KnowledgeServiceTests {
             new CourseConflictRequest(null, "b1101", 1, 600, 690, "数学", "", null, null, 1, 18, 0, null, null));
         Assert.Contains(a.Conflicts, c => c.Type == "考试周");
     }
+    [Fact]
+    public void RecommendSkipsNonBookableRoomsAndRejectsBadDate() {
+        var s = Base();
+        s.Buildings.Add(new Building("arts", "艺体中心", "文体", 3, 20, 20));
+        s.Rooms.AddRange([
+            new Room("arts101", "arts", 1, "101", 80, "多媒体教室", "投影"),
+            new Room("b1102", "b1", 1, "办公室", 10, "办公室", "投影")
+        ]);
+        var snap = s.ToReadOnlySnapshot(null, Now);
+        var items = ReadOnlyKnowledgeService.RecommendRooms(snap, new RoomRecommendRequest("2026-03-11", 600, 660, 0, false, false, null, null, 10));
+        Assert.Equal(["b1101", "b2101"], items.Select(i => i.RoomId).OrderBy(x => x).ToArray());
+
+        Assert.Empty(ReadOnlyKnowledgeService.RecommendRooms(snap, new RoomRecommendRequest("2026/03/11", 600, 660, 0, false, false, null, null, 10), out var notice));
+        Assert.Contains("格式不对", notice);
+
+        ReadOnlyKnowledgeService.RecommendRooms(snap, new RoomRecommendRequest("2026-03-11", 300, 400, 0, false, false, null, null, 10), out var clamped);
+        Assert.Contains("已按", clamped);
+    }
+
+    [Fact]
+    public void InsightsPeakIgnoresCoursesOutsideCurrentWeek() {
+        var s = Base();
+        // 当前是第 2 周（双周）：只在第 1 周或只在单周上的课不应算进高峰
+        for (int d = 1; d <= 5; d++) {
+            s.Courses.Add(new Course($"c{d}", "b1101", d, 480, 570, "单周课", "cls", "t", "t", 1, 20, 1));
+            s.Courses.Add(new Course($"e{d}", "b2101", d, 480, 570, "第一周课", "cls", "t", "t", 1, 1, 0));
+        }
+        var json = System.Text.Json.JsonSerializer.Serialize(ReadOnlyKnowledgeService.BuildInsights(s.ToReadOnlySnapshot(null, Now)));
+        Assert.DoesNotContain("peak-congestion", json);
+
+        var relaxed = new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        var partial = System.Text.Json.JsonSerializer.Serialize(ReadOnlyKnowledgeService.BuildInsights(s.ToReadOnlySnapshot(null, Now), partialScope: true), relaxed);
+        Assert.Contains("只统计你有权查看", partial);
+    }
 }
