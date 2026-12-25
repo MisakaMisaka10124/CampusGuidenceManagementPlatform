@@ -4358,21 +4358,23 @@ extension WorkbenchAndTimetable on _Campus {
       await showGlassModal<void>(
         builder: (ctx) => StatefulBuilder(
           builder: (c, setModalState) {
+            RowData currentParams() => {
+              'room': pickedRoom,
+              'day': pickedDay,
+              'start': pickedStart,
+              'end': pickedEnd,
+              'name': nameCtrl.text.trim().isEmpty ? '拟排课程' : nameCtrl.text.trim(),
+              'classId': pickedClass,
+              'teacherId': pickedTeacher,
+              'startWeek': startW,
+              'endWeek': endW,
+              'weekType': weekType,
+              'requiredEquipment': equipCtrl.text.trim(),
+            };
+
             Future<void> runCheck() async {
               if (busy || closed) return;
-              final params = <String, dynamic>{
-                'room': pickedRoom,
-                'day': pickedDay,
-                'start': pickedStart,
-                'end': pickedEnd,
-                'name': nameCtrl.text.trim().isEmpty ? '拟排课程' : nameCtrl.text.trim(),
-                'classId': pickedClass,
-                'teacherId': pickedTeacher,
-                'startWeek': startW,
-                'endWeek': endW,
-                'weekType': weekType,
-                'requiredEquipment': equipCtrl.text.trim(),
-              };
+              final params = currentParams();
               setModalState(() {
                 busy = true;
                 errMsg = '';
@@ -4394,12 +4396,14 @@ extension WorkbenchAndTimetable on _Campus {
               }
             }
 
-            final conflicts = (analysis?['conflicts'] as List? ?? const [])
-                .map((e) => Map<String, dynamic>.from(e as Map))
-                .toList();
-            final proposals = (analysis?['proposals'] as List? ?? const [])
-                .map((e) => Map<String, dynamic>.from(e as Map))
-                .toList();
+            final conflicts = _mapRows(analysis?['conflicts']);
+            final proposals = _mapRows(analysis?['proposals']);
+            final now = currentParams();
+            final stale = analysis != null &&
+                now.entries.any((e) => analyzedParams[e.key] != e.value);
+            final weekChoices = {
+              for (int w = 1; w <= totalSemesterWeeks; w++) '$w': '第$w周',
+            };
 
             return GlassDialog(
               maxWidth: 640,
@@ -4414,6 +4418,7 @@ extension WorkbenchAndTimetable on _Campus {
                         flex: 2,
                         child: TextField(
                           controller: nameCtrl,
+                          onChanged: (_) => setModalState(() {}),
                           decoration: const InputDecoration(labelText: '课程名称'),
                         ),
                       ),
@@ -4421,6 +4426,7 @@ extension WorkbenchAndTimetable on _Campus {
                       Expanded(
                         child: TextField(
                           controller: equipCtrl,
+                          onChanged: (_) => setModalState(() {}),
                           decoration: const InputDecoration(labelText: '所需设备'),
                         ),
                       ),
@@ -4496,9 +4502,56 @@ extension WorkbenchAndTimetable on _Campus {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: GlassSelectField(
+                          title: '起始周',
+                          value: '$startW',
+                          choices: weekChoices,
+                          expanded: true,
+                          showLabelCaption: true,
+                          onChanged: (v) => setModalState(() {
+                            startW = int.tryParse(v) ?? 1;
+                            if (endW < startW) endW = startW;
+                          }),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: GlassSelectField(
+                          title: '结束周',
+                          value: '$endW',
+                          choices: weekChoices,
+                          expanded: true,
+                          showLabelCaption: true,
+                          onChanged: (v) => setModalState(() {
+                            endW = int.tryParse(v) ?? totalSemesterWeeks;
+                            if (startW > endW) startW = endW;
+                          }),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: GlassSelectField(
+                          title: '单双周',
+                          value: '$weekType',
+                          choices: const {'0': '每周', '1': '单周', '2': '双周'},
+                          expanded: true,
+                          showLabelCaption: true,
+                          onChanged: (v) => setModalState(() => weekType = int.tryParse(v) ?? 0),
+                        ),
+                      ),
+                    ],
+                  ),
                   if (errMsg.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     label(errMsg, size: HigTokens.footnote, color: pal.busyColor),
+                  ],
+                  if (stale) ...[
+                    const SizedBox(height: 8),
+                    label('条件已修改，下方结果是修改前的，请重新检测', size: 13, color: pal.warnColor),
                   ],
                   if (analysis != null) ...[
                     const SizedBox(height: 12),
@@ -4563,7 +4616,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   compact: true,
                                   primary: true,
                                   text: '采纳并排课',
-                                  onPressed: () async {
+                                  onPressed: stale ? null : () async {
                                     final ok = await confirmAction(
                                       title: '确认采纳调课方案',
                                       body: '将《${safeStr(analyzedParams['name'])}》正式排入 ${safeStr(p['roomLabel'])}（星期${'一二三四五六日'[(safeInt(p['day'], 1) - 1).clamp(0, 6)]} ${clock(safeInt(p['start']))}-${clock(safeInt(p['end']))}），确定写入课表吗？',
