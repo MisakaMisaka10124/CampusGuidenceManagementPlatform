@@ -5251,6 +5251,9 @@ class Store : IDisposable {
                 }
                 // 开放同步密钥是凭据而非业务数据：回滚不能让已吊销/已停用的旧密钥复活，也不丢回滚后新建的密钥
                 restored.ApiKeys = [.. current.ApiKeys];
+                // LLM 密钥同理：沿用当前的密文和已清除标记，已撤销的 Key 不随快照回来
+                restored.Meta.RemoveAll(m => m.Key is "ops.llmApiKeyEnc" or "ops.llmApiKeyCleared");
+                restored.Meta.AddRange(current.Meta.Where(m => m.Key is "ops.llmApiKeyEnc" or "ops.llmApiKeyCleared"));
                 restored.RecordAudit(actor, "admin", "backup.restore", "snapshot", name,
                     $"管理员从快照「{name}」执行事务级数据回滚（回滚前自动保护快照：{safetySnap}），并吊销全部用户会话");
                 restored.TouchVersion(Math.Max(current.Version, restored.Version) + 1);
