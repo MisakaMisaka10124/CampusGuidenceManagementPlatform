@@ -1766,98 +1766,149 @@ extension Resources on _Campus {
       message('请先在用户管理中创建至少一名教师账号');
       return;
     }
+    final roomId = safeStr(r['id']);
 
+    // 原课程引用的班级或教师已删除时保留原值并标出，不能悄悄换成列表第一项
     final existingClassId = safeStr(course?['classId']);
-    final initialClassId = course == null
-        ? classOptions.keys.first
-        : existingClassId;
     final existingTeacherId = safeStr(course?['teacherId']);
-    final initialTeacherId = course == null
-        ? teacherOptions.keys.first
-        : existingTeacherId;
+    final classMissing =
+        existingClassId.isNotEmpty && !classOptions.containsKey(existingClassId);
+    final teacherMissing = existingTeacherId.isNotEmpty &&
+        !teacherOptions.containsKey(existingTeacherId);
+    final classChoices = {
+      if (classMissing) existingClassId: '（已删除）$existingClassId',
+      ...classOptions,
+    };
+    final teacherChoices = {
+      if (teacherMissing)
+        existingTeacherId:
+            '（已删除）${safeStr(course?['teacher'], existingTeacherId)}',
+      ...teacherOptions,
+    };
+    final origStart = safeInt(course?['start'], start).clamp(0, 1439);
+    final origEnd = safeInt(course?['end'], end).clamp(1, 1440);
+    Map<String, String> timeChoices(int orig, bool Function(int) keep) {
+      final mins = {
+        for (final k in slots.keys) int.parse(k),
+        orig,
+      }.where(keep).toList()
+        ..sort();
+      return {for (final m in mins) '$m': clock(m)};
+    }
 
-    final f = await form(course == null ? '新增课程安排' : '编辑课程安排', [
-      _Field('name', '课程名称', initial: safeStr(course?['name'])),
-      _Field(
-        'classId',
-        '上课班级',
-        initial: initialClassId,
-        options: classOptions,
-      ),
-      _Field(
-        'teacherId',
-        '任课教师',
-        initial: initialTeacherId,
-        options: teacherOptions,
-      ),
-      _Field(
-        'day',
-        '星期',
-        initial: '${safeInt(course?['day'], date.weekday)}',
-        options: {for (int i = 1; i <= 7; i++) '$i': '星期${'一二三四五六日'[i - 1]}'},
-      ),
-      _Field(
-        'start',
-        '开始时间',
-        initial: '${safeInt(course?['start'], start)}',
-        options: {
-          for (final e in slots.entries)
-            if (int.parse(e.key) < 1440) e.key: e.value,
-        },
-      ),
-      _Field(
-        'end',
-        '结束时间',
-        initial: '${safeInt(course?['end'], end)}',
-        options: {
-          for (final e in slots.entries)
-            if (int.parse(e.key) > 0) e.key: e.value,
-        },
-      ),
-      _Field(
-        'startWeek',
-        '起始教学周',
-        initial: '${safeInt(course?['startWeek'], 1).clamp(1, totalSemesterWeeks)}',
-        options: {
-          for (int w = 1; w <= totalSemesterWeeks; w++) '$w': '第 $w 周起',
-        },
-      ),
-      _Field(
-        'endWeek',
-        '结束教学周',
-        initial:
-            '${safeInt(course?['endWeek'], math.min(18, totalSemesterWeeks)).clamp(1, totalSemesterWeeks)}',
-        options: {
-          for (int w = 1; w <= totalSemesterWeeks; w++) '$w': '至第 $w 周止',
-        },
-      ),
-      _Field(
-        'weekType',
-        '单双周上课规则',
-        initial: '${safeInt(course?['weekType'], 0)}',
-        options: const {
-          '0': '每周上课',
-          '1': '仅单周上课',
-          '2': '仅双周上课',
-        },
-      ),
-    ]);
-    if (f != null) {
+    var draft = <String, String>{
+      'name': safeStr(course?['name']),
+      'classId': course == null ? classOptions.keys.first : existingClassId,
+      'teacherId': course == null ? teacherOptions.keys.first : existingTeacherId,
+      'day': '${safeInt(course?['day'], date.weekday).clamp(1, 7)}',
+      'start': '$origStart',
+      'end': '$origEnd',
+      'startWeek': '${safeInt(course?['startWeek'], 1).clamp(1, totalSemesterWeeks)}',
+      'endWeek':
+          '${safeInt(course?['endWeek'], math.min(18, totalSemesterWeeks)).clamp(1, totalSemesterWeeks)}',
+      'weekType': '${safeInt(course?['weekType'], 0).clamp(0, 2)}',
+    };
+
+    while (true) {
+      final f = await form(course == null ? '新增课程安排' : '编辑课程安排', [
+        _Field('name', '课程名称', initial: draft['name']!, maxLength: 128),
+        _Field('classId', '上课班级', initial: draft['classId']!, options: classChoices),
+        _Field(
+          'teacherId',
+          '任课教师',
+          initial: draft['teacherId']!,
+          options: teacherChoices,
+        ),
+        _Field(
+          'day',
+          '星期',
+          initial: draft['day']!,
+          options: {for (int i = 1; i <= 7; i++) '$i': '星期${'一二三四五六日'[i - 1]}'},
+        ),
+        _Field(
+          'start',
+          '开始时间',
+          initial: draft['start']!,
+          options: timeChoices(origStart, (m) => m < 1440),
+        ),
+        _Field(
+          'end',
+          '结束时间',
+          initial: draft['end']!,
+          options: timeChoices(origEnd, (m) => m > 0),
+        ),
+        _Field(
+          'startWeek',
+          '起始教学周',
+          initial: draft['startWeek']!,
+          options: {
+            for (int w = 1; w <= totalSemesterWeeks; w++) '$w': '第 $w 周起',
+          },
+        ),
+        _Field(
+          'endWeek',
+          '结束教学周',
+          initial: draft['endWeek']!,
+          options: {
+            for (int w = 1; w <= totalSemesterWeeks; w++) '$w': '至第 $w 周止',
+          },
+        ),
+        _Field(
+          'weekType',
+          '单双周上课规则',
+          initial: draft['weekType']!,
+          options: const {
+            '0': '每周上课',
+            '1': '仅单周上课',
+            '2': '仅双周上课',
+          },
+        ),
+      ]);
+      if (f == null) return;
+      draft = {...draft, ...f};
+      final st = int.parse(f['start']!);
+      final en = int.parse(f['end']!);
+      final sw = int.parse(f['startWeek']!);
+      final ew = int.parse(f['endWeek']!);
+      final String? problem;
+      if (!_roomById.containsKey(roomId)) {
+        message('该教室已被删除，未保存');
+        return;
+      } else if (course != null &&
+          !rows('courses').any((x) => safeStr(x['id']) == safeStr(course['id']))) {
+        message('该课程已被删除，未保存');
+        return;
+      } else if (!classOptions.containsKey(f['classId'])) {
+        problem = '原上课班级已删除，请重新选择班级';
+      } else if (!teacherOptions.containsKey(f['teacherId'])) {
+        problem = '原任课教师已删除，请重新选择教师';
+      } else if (en <= st) {
+        problem = '结束时间须晚于开始时间';
+      } else if (ew < sw) {
+        problem = '结束教学周不能早于起始教学周';
+      } else {
+        problem = null;
+      }
+      if (problem != null) {
+        message(problem);
+        continue;
+      }
       if (await submit(ApiPaths.adminCourse, {
         'id': safeStr(course?['id']),
-        'room': r['id'],
+        'room': roomId,
         'name': f['name'],
         'classId': f['classId'],
         'teacherId': f['teacherId'],
         'day': int.parse(f['day']!),
-        'start': int.parse(f['start']!),
-        'end': int.parse(f['end']!),
-        'startWeek': int.parse(f['startWeek']!),
-        'endWeek': int.parse(f['endWeek']!),
+        'start': st,
+        'end': en,
+        'startWeek': sw,
+        'endWeek': ew,
         'weekType': int.parse(f['weekType']!),
       })) {
         message('课程已保存');
       }
+      return;
     }
   }
 
