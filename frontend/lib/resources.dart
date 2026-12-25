@@ -222,7 +222,12 @@ extension Resources on _Campus {
 
   Future<bool> account() async {
     if (signed) {
-      updateView(() => profileOpen = true);
+      // 竖屏没有个人资料浮层，个人资料在「更多」里
+      if (_wasNarrow) {
+        if (!settingsOpen) toggleSettingsPopover();
+      } else if (!profileOpen) {
+        toggleProfile(narrow: false);
+      }
       return true;
     }
     return await showGlassModal<bool>(
@@ -233,44 +238,58 @@ extension Resources on _Campus {
 
   Future<void> changePassword({bool forced = false}) async {
     if (!signed) return;
-    final f = await form(
-      forced ? '首次登录请修改初始密码' : '修改登录密码',
-      const [
-        _Field(
-          'oldPassword',
-          '当前密码',
-          hidden: true,
-          preserveWhitespace: true,
-        ),
-        _Field(
-          'newPassword',
-          '新密码',
-          hidden: true,
-          preserveWhitespace: true,
-          minLength: 8,
-          maxLength: 128,
-        ),
-      ],
-      action: '更新密码',
-      dismissible: !forced,
-      escapeAction: forced ? '退出登录' : null,
-    );
-    if (f != null && f[formEscapeKey] == '1') {
-      await logout();
-      return;
-    }
-    if (f != null) {
-      if (await submit(ApiPaths.password, f)) {
-        message('密码已修改');
-      } else if (forced && mustChangePassword) {
-        await changePassword(forced: true);
+    var draft = const <String, String>{};
+    while (true) {
+      final f = await form(
+        forced ? '首次登录请修改初始密码' : '修改登录密码',
+        [
+          _Field(
+            'oldPassword',
+            '当前密码',
+            initial: draft['oldPassword'] ?? '',
+            hidden: true,
+            preserveWhitespace: true,
+          ),
+          _Field(
+            'newPassword',
+            '新密码',
+            initial: draft['newPassword'] ?? '',
+            hidden: true,
+            preserveWhitespace: true,
+            minLength: 8,
+            maxLength: 128,
+          ),
+        ],
+        action: '更新密码',
+        dismissible: !forced,
+        escapeAction: forced ? '退出登录' : null,
+      );
+      if (f != null && f[formEscapeKey] == '1') {
+        await logout();
+        return;
       }
-    } else if (forced && signed && mustChangePassword) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && signed && mustChangePassword) {
-          changePassword(forced: true);
+      if (f == null) {
+        if (forced && signed && mustChangePassword) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && signed && mustChangePassword) {
+              changePassword(forced: true);
+            }
+          });
         }
-      });
+        return;
+      }
+      if (await submit(ApiPaths.password, f)) {
+        // 刷新失败时本地仍是「须改密」，这里直接清掉，避免改完还被反复拦截
+        final cur = data;
+        if (cur != null && cur['mustChangePassword'] == true) {
+          updateView(() => data = {...cur, 'mustChangePassword': false});
+        }
+        message('密码已修改');
+        return;
+      }
+      // 失败时带着刚填的内容重开，原因已由 submit 提示
+      if (!signed) return;
+      draft = f;
     }
   }
 
