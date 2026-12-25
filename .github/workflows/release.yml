@@ -309,16 +309,16 @@ jobs:
             [[ -n "${!v}" ]] || { echo "::error::已配置 keystore，但缺少对应的 secret（${v}）"; exit 1; }
           done
           echo "${KEYSTORE_BASE64}" | base64 -d > android/release.jks
-          # key.properties 按 Java properties（ISO-8859-1）解析：去掉首尾空白，反斜杠要转义，非 ASCII 写成 \uXXXX
+          # key.properties 按 Java properties（ISO-8859-1）解析：反斜杠要转义，空格和非 ASCII 写成 \uXXXX（Java 会吞掉值开头的空白，空格必须转义才能原样保留）
           esc() {
             python3 - "$1" <<'PY'
           import sys
-          v = sys.argv[1].strip().replace("\\", "\\\\")
+          v = sys.argv[1].replace("\\", "\\\\")
           b = v.encode("utf-16-be")
           out = []
           for i in range(0, len(b), 2):
               u = int.from_bytes(b[i:i + 2], "big")
-              out.append(chr(u) if 0x20 <= u < 0x7f else "\\u%04x" % u)
+              out.append(chr(u) if 0x21 <= u < 0x7f else "\\u%04x" % u)
           sys.stdout.write("".join(out))
           PY
           }
