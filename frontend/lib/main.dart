@@ -2140,12 +2140,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     final navW = sidebarOpen ? 268.0 : 68.0;
     final topSafe = MediaQuery.paddingOf(context).top;
     final bottomSafe = MediaQuery.paddingOf(context).bottom;
-    final portraitPopupBottom = 94.0 + bottomSafe;
+    // Scaffold 已按键盘高度收缩 body：键盘弹起时浮层贴着键盘上沿，可用高度也要扣掉键盘
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final portraitPopupBottom = keyboardInset > 0 ? 8.0 : 94.0 + bottomSafe;
     // 「更多」、个人资料或小窗打开时，左上角搜索和右上角通知铃让位，不压在面板上
     final overlayPanelOpen = settingsOpen || profileOpen || miniKind.isNotEmpty;
     final maxPopoverHeight = math.max(
-      220.0,
+      160.0,
       screenSize.height -
+          keyboardInset -
           (narrow ? portraitPopupBottom + topSafe + 16 : 56),
     );
 
@@ -2224,7 +2227,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 ).toDouble();
           final miniMaxH = narrow
               ? maxPopoverHeight
-              : math.max(220.0, screenSize.height - miniTop - 16);
+              : math.max(160.0, screenSize.height - keyboardInset - miniTop - 16);
           final miniW = math.min(
             switch (miniKind) {
               'weather' => 440.0,
