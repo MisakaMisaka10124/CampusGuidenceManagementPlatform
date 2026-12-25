@@ -5190,8 +5190,13 @@ extension WorkbenchAndTimetable on _Campus {
                                           'name': safeStr(snap['name']),
                                         });
                                         if (c.mounted) Navigator.of(c).pop();
-                                        await refresh();
-                                        message('${safeStr(res['message'], '回滚已完成')}；全部会话已吊销，请重新登录');
+                                        // 回滚后服务端已吊销全部会话，刷新失败也不能保留旧的管理员视图
+                                        try {
+                                          await api.clearLocalSession();
+                                        } catch (_) {}
+                                        _clearLocalAuthView();
+                                        final synced = await refresh();
+                                        message('${safeStr(res['message'], '回滚已完成')}；请重新登录${synced ? '' : '（公开数据刷新失败）'}');
                                       } catch (e) {
                                         message(e.toString().replaceFirst('Exception: ', ''));
                                       } finally {
