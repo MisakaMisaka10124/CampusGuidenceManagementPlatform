@@ -122,6 +122,16 @@ public class KnowledgeServiceTests {
     }
 
     [Fact]
+    public void RecommendRejectsDatesBeyondAdvanceLimit() {
+        var s = Base();
+        s.SetMeta("ops.bookingAdvanceDays", "7");
+        var snap = s.ToReadOnlySnapshot(null, Now);
+        Assert.Empty(ReadOnlyKnowledgeService.RecommendRooms(snap, new RoomRecommendRequest("2026-03-20", 600, 660, 0, false, false, null, null, 10), out var notice));
+        Assert.Contains("2026-03-17", notice);
+        Assert.NotEmpty(ReadOnlyKnowledgeService.RecommendRooms(snap, new RoomRecommendRequest("2026-03-17", 600, 660, 0, false, false, null, null, 10)));
+    }
+
+    [Fact]
     public void RecommendSkipsNonBookableRoomsAndRejectsBadDate() {
         var s = Base();
         s.Buildings.Add(new Building("arts", "艺体中心", "文体", 3, 20, 20));

@@ -3702,7 +3702,8 @@ class State {
             signed ? caller!.ClassId : "",
             canReadBookings,
             canReadRepairs,
-            roBuildings, roRooms, roClasses, roTeachers, roCourses, roBookings, roRepairs, roAnnouncements, roCalendar);
+            roBuildings, roRooms, roClasses, roTeachers, roCourses, roBookings, roRepairs, roAnnouncements, roCalendar,
+            BookingAdvanceDays);
     }
 
     public static string FormatClock(int m) => $"{(m / 60):D2}:{(m % 60):D2}";

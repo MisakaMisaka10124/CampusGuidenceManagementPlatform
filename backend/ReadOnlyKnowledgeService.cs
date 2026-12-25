@@ -38,7 +38,8 @@ sealed record CampusReadOnlySnapshot(
     IReadOnlyList<RoBooking> Bookings,
     IReadOnlyList<RoRepair> Repairs,
     IReadOnlyList<RoAnnouncement> Announcements,
-    IReadOnlyList<RoCalendarEvent> CalendarEvents
+    IReadOnlyList<RoCalendarEvent> CalendarEvents,
+    int BookingAdvanceDays = 180
 );
 
 sealed record LlmRuntimeConfig(bool Enabled, string Endpoint, string Model, string ApiKey);
@@ -703,6 +704,10 @@ static partial class ReadOnlyKnowledgeService {
         }
         if (IsSlotInPast(snap, date, end)) {
             notice = "所查时段已经过去，无法再预约";
+            return [];
+        }
+        if (date > today.AddDays(snap.BookingAdvanceDays)) {
+            notice = $"仅支持预约未来 {snap.BookingAdvanceDays} 天内的时段（最晚 {today.AddDays(snap.BookingAdvanceDays):yyyy-MM-dd}）";
             return [];
         }
         if (date == today) {
