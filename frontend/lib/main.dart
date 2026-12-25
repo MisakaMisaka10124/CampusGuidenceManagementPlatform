@@ -1133,36 +1133,44 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         if (cal is Map) {
           timeSync.absorbBackendFallback(
             cal['epochMs'],
-            cal['source'] as String?,
-            cal['warning'] as String?,
-            cal['calibrated'] as bool?,
+            cal['source']?.toString(),
+            cal['warning']?.toString(),
+            cal['calibrated'] is bool ? cal['calibrated'] as bool : null,
           );
         }
         final needsForcedPwd =
             fresh['user'] != null && fresh['mustChangePassword'] == true;
-        setState(() {
-          data = fresh;
-          _rebuildDataIndexes(fresh);
-          _refreshEvacRoutesIfBuildingsChanged();
-          error = '';
-          syncStale = false;
-          if (!needsForcedPwd) _promptedForcePassword = false;
-          final curW = currentAcademicWeek;
-          if (viewingWeek <= 0 || (!_userPinnedWeek && _lastAcademicWeek != curW)) {
-            viewingWeek = curW;
-          }
-          _lastAcademicWeek = curW;
-          if (DateTime(date.year, date.month, date.day).isBefore(campusToday)) {
-            date = campusToday;
-          }
-          // Allow visitors to view guided sign-in pages for Timetable (2) & Bookings (4); reset Repair (5) or Admin Workbench (7) when unauthorized
-          if ((page == 5 && fresh['user'] == null) ||
-              (page == 7 && fresh['admin'] != true)) {
-            page = 0;
-            _targetPage = 0;
-            reveal.value = 0;
-          }
-        });
+        final prevData = data;
+        try {
+          setState(() {
+            data = fresh;
+            _rebuildDataIndexes(fresh);
+            _refreshEvacRoutesIfBuildingsChanged();
+            error = '';
+            syncStale = false;
+            if (!needsForcedPwd) _promptedForcePassword = false;
+            final curW = currentAcademicWeek;
+            if (viewingWeek <= 0 || (!_userPinnedWeek && _lastAcademicWeek != curW)) {
+              viewingWeek = curW;
+            }
+            _lastAcademicWeek = curW;
+            if (DateTime(date.year, date.month, date.day).isBefore(campusToday)) {
+              date = campusToday;
+            }
+            // Allow visitors to view guided sign-in pages for Timetable (2) & Bookings (4); reset Repair (5) or Admin Workbench (7) when unauthorized
+            if ((page == 5 && fresh['user'] == null) ||
+                (page == 7 && fresh['admin'] != true)) {
+              page = 0;
+              _targetPage = 0;
+              reveal.value = 0;
+            }
+          });
+        } catch (_) {
+          // 新数据格式异常导致索引重建中途失败：退回上一份完整数据，不留半更新状态
+          data = prevData;
+          _rebuildDataIndexes(prevData);
+          rethrow;
+        }
         _applyInitialDeepLinkIfNeeded();
         if (needsForcedPwd && !_promptedForcePassword) {
           _promptedForcePassword = true;
