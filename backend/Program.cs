@@ -4105,7 +4105,8 @@ class State {
                     "booking",
                     "候补排队已过期",
                     $"您候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）已超过开始时间，自动过期。",
-                    "bookings");
+                    "bookings",
+                    w.Id.ToString());
             }
         }
         // Sweep all active waitlists so freed slots from expired bookings OR expired maintenance repairs are promoted
@@ -4191,7 +4192,8 @@ class State {
                     "booking",
                     "候补排队已过期",
                     $"您候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）已超过开始时间，自动过期。",
-                    "bookings");
+                    "bookings",
+                    w.Id.ToString());
                 continue;
             }
 
