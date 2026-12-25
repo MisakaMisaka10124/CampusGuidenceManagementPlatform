@@ -16,6 +16,7 @@ import 'booking_template_store.dart';
 import 'build_config.dart';
 import 'design.dart';
 import 'navigation.dart';
+import 'photo_compress.dart' show PhotoAccessDeniedException;
 import 'qr_code.dart';
 import 'qr_scan.dart';
 import 'scene/scene.dart';

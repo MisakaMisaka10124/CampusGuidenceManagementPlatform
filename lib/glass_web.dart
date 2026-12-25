@@ -121,7 +121,7 @@ Future<String?> downloadTextFile(
 }
 
 /// B7: Pick a local image file in browser and compress via offscreen Canvas to JPEG <= 180KB data URL.
-Future<String?> pickLocalImageDataUrl() async {
+Future<String?> pickLocalImageDataUrl({bool camera = false}) async {
   final completer = Completer<String?>();
   final input = web.HTMLInputElement()
     ..type = 'file'
