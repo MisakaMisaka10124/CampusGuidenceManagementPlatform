@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
@@ -86,15 +87,23 @@ class CampusApi {
 
   static const _signingInMark = 'campus_signing_in';
   static const _logoutFlushingMark = 'campus_logout_flushing';
+  // 标记在发请求前刚续期，新鲜期须长于单个请求的超时
+  static final _crossWindowMarkTtl = ApiHost.longRequestTimeout + Duration(seconds: 30);
+  static final _markRandom = Random();
+
+  static String _newMarkToken() =>
+      '${DateTime.now().microsecondsSinceEpoch}-${_markRandom.nextInt(1 << 30)}';
 
   // 先写自己的标记再看对方的：另一窗口正在登录就本次不发，留到下次刷新，避免旧登出响应清掉它的新会话
   Future<void> _flushAcrossWindows() async {
-    setCrossWindowMark(_logoutFlushingMark);
+    final token = _newMarkToken();
+    setCrossWindowMark(_logoutFlushingMark, token);
     try {
-      if (crossWindowMarkFresh(_signingInMark, ApiHost.longRequestTimeout)) return;
+      if (crossWindowMarkFresh(_signingInMark, _crossWindowMarkTtl)) return;
+      setCrossWindowMark(_logoutFlushingMark, token);
       await send(ApiPaths.logout, {});
     } finally {
-      clearCrossWindowMark(_logoutFlushingMark);
+      clearCrossWindowMark(_logoutFlushingMark, token);
     }
   }
 
@@ -275,6 +284,7 @@ class CampusApi {
       } catch (_) {}
     }
     final signInDone = isSignIn ? Completer<void>() : null;
+    final markToken = isSignIn ? _newMarkToken() : null;
     if (signInDone != null) _signingIn = signInDone.future;
     final epochAtStart = _authEpoch;
     var logoutUnreachable = false;
@@ -284,13 +294,15 @@ class CampusApi {
       if (isLogout || isSignIn) clearPendingServerLogout();
     }
     try {
-      if (isSignIn) {
-        setCrossWindowMark(_signingInMark);
+      if (markToken != null) {
+        setCrossWindowMark(_signingInMark, markToken);
         final deadline = DateTime.now().add(ApiHost.longRequestTimeout);
-        while (crossWindowMarkFresh(_logoutFlushingMark, ApiHost.longRequestTimeout) &&
+        while (crossWindowMarkFresh(_logoutFlushingMark, _crossWindowMarkTtl) &&
             DateTime.now().isBefore(deadline)) {
           await Future<void>.delayed(const Duration(milliseconds: 200));
+          setCrossWindowMark(_signingInMark, markToken);
         }
+        setCrossWindowMark(_signingInMark, markToken);
       }
       final r = await _guard(
         client.post(
@@ -335,7 +347,7 @@ class CampusApi {
       rethrow;
     } finally {
       if (signInDone != null) {
-        clearCrossWindowMark(_signingInMark);
+        clearCrossWindowMark(_signingInMark, markToken!);
         if (identical(_signingIn, signInDone.future)) _signingIn = null;
         signInDone.complete();
       }
