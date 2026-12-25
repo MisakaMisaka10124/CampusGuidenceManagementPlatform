@@ -40,7 +40,7 @@ CAMPUS_API=https://真实域名 ./build_android.sh prod appbundle
 
 原生部分：Android 12+ 系统启动页样式在 `android/app/src/main/res/values-v31`、`values-night-v31`（图标用自适应图标前景）；预测性返回已在 Manifest 开启。
 
-原生壳（`android/`）归本分支所有，改动直接在这里提交并在这里构建验证。干净克隆后先运行一次 `flutter pub get` 生成 `android/local.properties`（也可设置 `FLUTTER_ROOT`）。权限：`CAMERA` 用于扫码，相册选图走系统选择器，不需要存储权限；拒绝相机后需在系统设置里重新打开。三维场景页面加载失败或渲染进程连续崩溃（重建按 1s、2s、4s 退避，最多 3 次）会通知 Dart 显示重试。Gradle 一次打包多个 flavor 时跳过 `CAMPUS_ENV` 一致性检查并给出警告，请用 `build_android.sh` 逐个 flavor 构建。
+原生壳（`android/`）归本分支所有，改动直接在这里提交并在这里构建验证。干净克隆后先运行一次 `flutter pub get` 生成 `android/local.properties`（也可设置 `FLUTTER_ROOT`）。权限：`CAMERA` 用于扫码和报修拍照，相册选图走系统选择器，不需要存储权限；拒绝相机后需在系统设置里重新打开。三维场景页面加载失败或渲染进程连续崩溃（重建按 1s、2s、4s 退避，最多 3 次）会通知 Dart 显示重试。Gradle 一次打包多个 flavor 时跳过 `CAMPUS_ENV` 一致性检查并给出警告，请用 `build_android.sh` 逐个 flavor 构建。
 
 也可直接调用 `flutter` CLI：
 

@@ -4,9 +4,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:image_picker/image_picker.dart';
 
 import 'api_config.dart';
 import 'glass_shapes.dart';
+import 'photo_compress.dart';
 import 'session_native.dart' show resolveCampusAppSupportDir;
 import 'share_link.dart';
 
@@ -116,7 +118,23 @@ Future<String?> downloadTextFile(
     null;
 
 /// B7: 原生端未接入相册插件，返回 null；调用方需提示用户改用 Web 端上传照片。
-Future<String?> pickLocalImageDataUrl() async => null;
+/// 拍照或从相册选图，压成 JPEG data URL；取消返回 null，权限被拒抛 [PhotoAccessDeniedException]。
+Future<String?> pickLocalImageDataUrl({bool camera = false}) async {
+  final XFile? file;
+  try {
+    file = await ImagePicker().pickImage(
+      source: camera ? ImageSource.camera : ImageSource.gallery,
+      maxWidth: 1600,
+      maxHeight: 1600,
+      imageQuality: 90,
+    );
+  } on PlatformException catch (e) {
+    if (e.code.contains('access_denied')) throw const PhotoAccessDeniedException();
+    return null;
+  }
+  if (file == null) return null;
+  return compute(compressPhotoDataUrl, await file.readAsBytes());
+}
 
 /// A8: Build absolute deep-link URL pointing to the configured backend web origin
 /// (the backend hosts the Web build, so the link opens in any browser).

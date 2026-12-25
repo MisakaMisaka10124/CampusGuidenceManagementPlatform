@@ -3569,6 +3569,28 @@ extension Resources on _Campus {
     }
   }
 
+  /// App 端选择照片来源：true 拍照，false 相册，null 取消。
+  Future<bool?> _choosePhotoSource() => showGlassModal<bool>(
+    builder: (c) => GlassDialog(
+      maxWidth: 410,
+      title: '添加现场照片',
+      content: const SizedBox.shrink(),
+      actions: [
+        GlassButton(
+          icon: Icons.photo_library_outlined,
+          text: '从相册选择',
+          onPressed: () => Navigator.pop(c, false),
+        ),
+        GlassButton(
+          primary: true,
+          icon: Icons.photo_camera_outlined,
+          text: '拍照',
+          onPressed: () => Navigator.pop(c, true),
+        ),
+      ],
+    ),
+  );
+
   Future<void> _loadAndPreviewRepairPhoto(String repairId, String caption) async {
     try {
       final res = await api.getJson(ApiPaths.repairPhoto, {'id': repairId});
@@ -3806,19 +3828,28 @@ extension Resources on _Campus {
                         onPressed: busy
                             ? null
                             : () async {
+                                var camera = false;
                                 if (!supportsBrowserFileUpload) {
-                                  message('当前 App 端暂不支持选择相册照片，请在网页端提交带照片的报修，或仅填写文字描述');
+                                  final source = await _choosePhotoSource();
+                                  if (source == null) return;
+                                  camera = source;
+                                }
+                                final String? picked;
+                                try {
+                                  picked = await pickLocalImageDataUrl(camera: camera);
+                                } on PhotoAccessDeniedException {
+                                  message(camera ? '没有相机权限，请在系统设置中打开' : '没有相册权限，请在系统设置中打开');
                                   return;
                                 }
-                                final picked = await pickLocalImageDataUrl();
                                 if (picked == null) {
                                   if (photoData.isEmpty) {
                                     message('未选择照片或图片压缩失败');
                                   }
                                   return;
                                 }
+                                final data = picked;
                                 if (c.mounted) {
-                                  setModalState(() => photoData = picked);
+                                  setModalState(() => photoData = data);
                                 }
                               },
                       ),
