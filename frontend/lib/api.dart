@@ -247,6 +247,13 @@ class CampusApi {
     final isLogout = normalized == ApiPaths.logout;
     final isSignIn =
         normalized == ApiPaths.login || normalized == ApiPaths.register;
+    // Web 的 Cookie 罐不经过序号合并：在途的待吊销登出晚于登录返回会删掉新会话 Cookie
+    final flushing = _flushing;
+    if (isSignIn && flushing != null) {
+      try {
+        await flushing;
+      } catch (_) {}
+    }
     final epochAtStart = _authEpoch;
     var logoutUnreachable = false;
     // 只有确认拿到服务端的正常应答后才算登录/登出生效，代理返回的 200 网页或空体不算
