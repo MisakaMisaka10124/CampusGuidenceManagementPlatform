@@ -20,16 +20,27 @@
 set -euo pipefail
 
 APPLY=false
-TARGET="all"
+TARGET=""
+SAW_DRY=false
 for arg in "$@"; do
   case "$arg" in
     --apply) APPLY=true ;;
-    --dry-run|-n) APPLY=false ;;
-    android|ios|all) TARGET="$arg" ;;
+    --dry-run|-n) SAW_DRY=true ;;
+    android|ios|all)
+      if [[ -n "$TARGET" && "$TARGET" != "$arg" ]]; then
+        echo "错误：只能指定一个目标（android、ios 或 all），收到 ${TARGET} 和 ${arg}" >&2
+        exit 2
+      fi
+      TARGET="$arg" ;;
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "未知参数：$arg" >&2; exit 2 ;;
   esac
 done
+TARGET="${TARGET:-all}"
+if [[ "$APPLY" == "true" && "$SAW_DRY" == "true" ]]; then
+  echo "错误：--apply 与 --dry-run 不能同时使用" >&2
+  exit 2
+fi
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -38,9 +49,12 @@ if [[ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]]; then
   echo "错误：请在 main 分支上运行。" >&2
   exit 1
 fi
-if [[ "$APPLY" == "true" && -n "$(git status --porcelain)" ]]; then
-  echo "错误：main 工作区有未提交改动，请先提交。" >&2
-  exit 1
+if [[ -n "$(git status --porcelain -- frontend)" ]]; then
+  if [[ "$APPLY" == "true" ]]; then
+    echo "错误：main 工作区有未提交改动，请先提交。" >&2
+    exit 1
+  fi
+  echo "警告：frontend/ 有未提交改动，dry-run 按工作区内容比对，结果与提交后的 main 可能不同。" >&2
 fi
 
 # 新鲜度：先取远端最新引用；apply 时取不到就拒绝，dry-run 只提示
@@ -64,6 +78,13 @@ MIRROR_DIRS=(lib web fonts)
 SHARED_FILES=(pubspec.yaml pubspec.lock)
 
 RSYNC_EXCLUDES=(--exclude .DS_Store --exclude '._*')
+# main 上被 .gitignore 忽略的构建产物（如 web/scene-assets.build/）不能镜像到分支
+ignored_excludes() {
+  local d="$1" p
+  while IFS= read -r p; do
+    [[ -n "$p" ]] && printf '%s\0' "--exclude=/${p#frontend/$d/}"
+  done < <(git ls-files -o -i --exclude-standard --directory -- "frontend/$d")
+}
 FAILED=0
 TMP_DIRS=()
 cleanup_tmp() {
@@ -117,17 +138,22 @@ sync_branch() {
     echo "错误：${wt} 的 HEAD 与本地分支 ${branch} 不一致，拒绝写入。" >&2
     FAILED=1
     return
-  elif [[ "$APPLY" == "true" && -n "$(git -C "$wt" status --porcelain)" ]]; then
-    echo "错误：${wt} 有未提交改动，请先处理。" >&2
-    FAILED=1
-    return
+  elif [[ -n "$(git -C "$wt" status --porcelain)" ]]; then
+    if [[ "$APPLY" == "true" ]]; then
+      echo "错误：${wt} 有未提交改动，请先处理。" >&2
+      FAILED=1
+      return
+    fi
+    echo "警告：${wt} 有未提交改动，下列差异包含这些改动。" >&2
   fi
 
   local flag=(-a --itemize-changes "${RSYNC_EXCLUDES[@]}")
   [[ "$APPLY" == "true" ]] || flag+=(--dry-run)
 
   for d in "${MIRROR_DIRS[@]}"; do
-    rsync "${flag[@]}" --delete "$src/$d/" "$wt/$d/" | sed "s#^#  [$d] #"
+    local extra=()
+    while IFS= read -r -d '' x; do extra+=("$x"); done < <(ignored_excludes "$d")
+    rsync "${flag[@]}" ${extra[@]+"${extra[@]}"} --delete "$src/$d/" "$wt/$d/" | sed "s#^#  [$d] #"
   done
   for f in "${SHARED_FILES[@]}"; do
     if [[ ! -f "$src/$f" ]]; then
