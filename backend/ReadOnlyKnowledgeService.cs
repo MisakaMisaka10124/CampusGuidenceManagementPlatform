@@ -878,6 +878,11 @@ static partial class ReadOnlyKnowledgeService {
         var examNote = spansExam ? $"；周次截至第 {altEw} 周，考试周（第 {snap.ExamStartWeek} 周起）不排课"
             : insideExam ? $"；注意：所选周次在考试周内（第 {snap.ExamStartWeek} 周起），教学教室届时统一用于考场"
             : "";
+        // 与落库校验同一口径：收窄后的周次里没有匹配的单/双周就给不出可采纳的方案
+        bool altHasWeeks = WeeksOverlap(sw, altEw, wt, sw, altEw, wt);
+        if (!altHasWeeks) {
+            conflicts.Add(new("周次", "medium", $"{(spansExam ? "考试周前的" : "")}第 {sw}-{altEw} 周内没有{(wt == 1 ? "单周" : "双周")}教学周，无法给出替代方案，请调整起止周或单双周", ""));
+        }
 
         bool IsCandidateFree(RoRoom candRoom, int candDay, int candStart, int candEnd) {
             if (!IsTeachingRoom(candRoom)) return false;
@@ -903,7 +908,7 @@ static partial class ReadOnlyKnowledgeService {
         bool hasTeacherOrClassConflict = conflicts.Any(x => x.Type is "教师" or "班级");
 
         // Strategy 1: Alternative Room in same time slot (if teacher & class are free)
-        if (!hasTeacherOrClassConflict) {
+        if (altHasWeeks && !hasTeacherOrClassConflict) {
             var altRooms = snap.Rooms
                 .Where(r => r.Id != req.Room && IsCandidateFree(r, req.Day, req.Start, req.End))
                 .OrderByDescending(r => targetRoom != null && r.Building == targetRoom.Building ? 1 : 0)
@@ -921,7 +926,7 @@ static partial class ReadOnlyKnowledgeService {
         var roomForSlot = (targetRoom != null && IsTeachingRoom(targetRoom))
             ? targetRoom
             : snap.Rooms.FirstOrDefault(r => IsTeachingRoom(r) && (!req.MinCapacity.HasValue || r.Capacity >= req.MinCapacity.Value));
-        if (roomForSlot != null) {
+        if (altHasWeeks && roomForSlot != null) {
             for (int dOffset = 0; dOffset < 7 && proposals.Count < 3; dOffset++) {
                 int candDay = ((req.Day - 1 + dOffset) % 7) + 1;
                 foreach (var (ps, pe, plabel) in StandardPeriods) {
