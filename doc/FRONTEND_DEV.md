@@ -10,7 +10,7 @@
 ```text
 frontend/
 ├── pubspec.yaml                  # 依赖声明、字体（Campus Sans）、三维资产打包配置与版本号（当前 1.1.3+113）
-├── test/                         # 单元与组件测试（flutter test）：公告范围、预约模板、Cookie 合并、边缘右滑返回、格式化、键盘弹窗、导航数据、扫码、分享链接、授时
+├── test/                         # 单元与组件测试（flutter test）：公告范围、预约模板、Cookie 合并、边缘右滑返回、格式化、键盘弹窗、导航数据、扫码、分享链接、照片压缩、授时
 ├── lib/
 │   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含 RBAC hasPermission、O(1) 索引缓存与局部刷新）、锚定小窗（天气/问答/疏散，`showMiniWindow` 与导航等浮层互斥）、全局搜索、通知中心、建筑目录
 │   ├── design.dart               # Apple HIG Liquid Glass 设计系统（HigTokens、CampusPalette、Glass、GlassCircleButton、GlassButton、GlassSelectField、GlassSegmentedControl、GlassDialog、GlassSkeletonView、GlassEmptyState）
@@ -18,6 +18,7 @@ frontend/
 │   ├── glass_native.dart         # 原生端应用私有支持目录偏好/预约模板持久化、文本读取与深链辅助
 │   ├── qr_code.dart              # 零依赖纯 Dart ISO/IEC 18004 二维码编码器与 Apple Liquid Glass 分享弹窗（A8）
 │   ├── qr_scan.dart              # 扫码：手机拍照 / 相册选图，电脑上传图片；分享链接交给 openSharedTarget 在应用内打开
+│   ├── photo_compress.dart       # 报修照片压缩（网页与 App 同一规则：长边 800 起逐档缩小、JPEG 质量 72/50、不超过 300000 字符）与权限被拒异常
 │   ├── share_link.dart           # 分享链接生成（composeShareUrl，带子路径的完整网址）与扫码结果分类（classifyScan，只在本平台主机上带 share 参数时才在应用内打开）
 │   ├── announcement_scope.dart   # 公告编辑器投放范围初值：编辑旧公告时保留原范围与目标班级，新建时教师只能选授课班级
 │   ├── booking_template_store.dart # 预约模板按账号分组存储、旧版不分账号数据迁移与损坏内容备份
@@ -76,7 +77,7 @@ frontend/
 >
 > **管理工作台入口**：`canOpenWorkbench`（已登录且为管理员，或有 `analytics:read` / `audit:read`）决定入口显示与页面 7 是否可停留；刷新后权限失效会自动退回首页。页面标题管理员为「管理工作台」，其余为「工作台」。
 >
-> **分享与扫码**：分享二维码编码 `composeShareUrl` 生成的完整网址（`https://域名/子路径/?share=building|room|route&…`），网页打开链接与扫码都进入 `openSharedTarget`，执行时按 id 取最新数据，目标不存在时提示而不跳转。手机「更多」里扫码（拍照 / 相册），电脑左侧栏上传图片识别；Web 端摄像头识别库从 CDN 加载。Android 需要 `CAMERA` 权限，iOS 需要相机与相册用途说明，二者都写在各自分支的原生壳里。
+> **分享与扫码**：分享二维码编码 `composeShareUrl` 生成的完整网址（`https://域名/子路径/?share=building|room|route&…`），网页打开链接与扫码都进入 `openSharedTarget`，执行时按 id 取最新数据，目标不存在时提示而不跳转。手机「更多」里扫码（拍照 / 相册），电脑左侧栏上传图片识别；Web 端摄像头识别库从 CDN 加载。报修现场照片：网页端选本地文件，App 端可拍照或从相册选（`image_picker`），权限被拒时提示去系统设置打开。Android 需要 `CAMERA` 权限，iOS 需要相机与相册用途说明（扫码和报修共用），二者都写在各自分支的原生壳里。
 >
 > **弹窗异步约定**：`showGlassModal` 内的首次加载放在 `WidgetsBinding.instance.addPostFrameCallback` 中触发，不要在 `build` 里直接请求；异步回调更新弹窗状态时使用 `workbench.dart` 的 `guardSetter(context, setModalState)`，避免弹窗关闭后继续 `setState`。
 
