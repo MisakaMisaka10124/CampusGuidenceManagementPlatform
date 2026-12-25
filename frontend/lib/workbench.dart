@@ -4679,6 +4679,7 @@ extension WorkbenchAndTimetable on _Campus {
     RowData? report;
     bool loading = true;
     bool requested = false;
+    bool exporting = false;
     String err = '';
 
     await showGlassModal<void>(
@@ -4705,12 +4706,8 @@ extension WorkbenchAndTimetable on _Campus {
           final sum = report?['summary'] is Map
               ? Map<String, dynamic>.from(report!['summary'] as Map)
               : const <String, dynamic>{};
-          final bStats = (report?['buildingStats'] as List? ?? const [])
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
-          final repCats = (report?['repairByCategory'] as List? ?? const [])
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
+          final bStats = _mapRows(report?['buildingStats']);
+          final repCats = _mapRows(report?['repairByCategory']);
 
           return GlassDialog(
             maxWidth: 660,
@@ -4764,7 +4761,13 @@ extension WorkbenchAndTimetable on _Campus {
                             ],
                           ),
                           const SizedBox(height: 12),
-                          label('各建筑空间利用率与运维概览', size: 13.5, weight: FontWeight.w700),
+                          label(
+                            bStats.length > 10
+                                ? '各建筑利用率与运维（前 10 栋，共 ${bStats.length} 栋，完整数据见导出报表）'
+                                : '各建筑利用率与运维（共 ${bStats.length} 栋）',
+                            size: 13.5,
+                            weight: FontWeight.w700,
+                          ),
                           const SizedBox(height: 6),
                           for (final b in bStats.take(10))
                             Padding(
@@ -4833,8 +4836,9 @@ extension WorkbenchAndTimetable on _Campus {
               GlassButton(
                 primary: true,
                 icon: Icons.download_rounded,
-                text: '导出报表',
-                onPressed: () async {
+                text: exporting ? '导出中…' : '导出报表',
+                onPressed: exporting ? null : () async {
+                  setModalState(() => exporting = true);
                   try {
                     final csv = await api.getText(ApiPaths.adminAnalyticsExport);
                     final saved = await downloadTextFile(
@@ -4849,6 +4853,8 @@ extension WorkbenchAndTimetable on _Campus {
                     }
                   } catch (e) {
                     message(e.toString().replaceFirst('Exception: ', ''));
+                  } finally {
+                    if (c.mounted) setModalState(() => exporting = false);
                   }
                 },
               ),
