@@ -23,6 +23,7 @@ backend/data/
 .env.*
 *.env
 !.env.example
+!.github/tool-versions.env
 appsettings.json
 appsettings.*.json
 backend/appsettings.json
