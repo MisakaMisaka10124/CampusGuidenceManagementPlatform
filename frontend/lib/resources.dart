@@ -336,7 +336,14 @@ extension Resources on _Campus {
           'role',
           '账号角色',
           initial: 'teacher',
-          options: {'teacher': '教师', 'student': '学生', 'admin': '管理员'},
+          options: {
+            'teacher': '教师',
+            'student': '学生',
+            'dept_admin': '院系管理员',
+            'maintainer': '维修专员',
+            'observer': '只读观察员',
+            'admin': '系统管理员',
+          },
         ),
         const _Field('realName', '真实姓名', maxLength: 64),
         const _Field('code', '工号 / 学号', minLength: 2, maxLength: 64),
@@ -362,15 +369,17 @@ extension Resources on _Campus {
   }
 
   Future<void> manageRoles() async {
-    final users = rows('accounts');
     var keyword = '';
     var roleFilter = '';
-    final chosen = await showGlassModal<RowData>(
+    final picked = await showGlassModal<RowData>(
       builder: (c) => GlassDialog(
         title: '用户管理',
         maxWidth: 520,
-        content: StatefulBuilder(
+        content: ValueListenableBuilder<int>(
+          valueListenable: dataRevision,
+          builder: (_, __, ___) => StatefulBuilder(
           builder: (ctx, setList) {
+            final users = rows('accounts');
             final kw = keyword.trim().toLowerCase();
             final shown = users.where((user) {
               final role = safeStr(user['role']);
@@ -396,14 +405,20 @@ extension Resources on _Campus {
                   onChanged: (v) => setList(() => keyword = v),
                 ),
                 const SizedBox(height: 10),
-                GlassSegmentedControl<String>(
+                GlassSelectField(
+                  title: '按角色筛选',
                   value: roleFilter,
-                  segments: const [
-                    ('', '全部', null),
-                    ('teacher', '教师', null),
-                    ('student', '学生', null),
-                    ('admin', '管理员', null),
-                  ],
+                  choices: const {
+                    '': '全部角色',
+                    'student': '学生',
+                    'teacher': '教师',
+                    'dept_admin': '院系管理员',
+                    'maintainer': '维修专员',
+                    'observer': '只读观察员',
+                    'admin': '系统管理员',
+                    'disabled': '已停用',
+                  },
+                  expanded: true,
                   onChanged: (v) => setList(() => roleFilter = v),
                 ),
                 const SizedBox(height: 6),
@@ -445,6 +460,7 @@ extension Resources on _Campus {
               ],
             );
           },
+          ),
         ),
         actions: [
           GlassButton(
@@ -467,7 +483,16 @@ extension Resources on _Campus {
         ],
       ),
     );
-    if (chosen == null) return;
+    if (picked == null) return;
+    final pickedName = safeStr(picked['name']).toLowerCase();
+    final chosen = rows('accounts').firstWhere(
+      (u) => safeStr(u['name']).toLowerCase() == pickedName,
+      orElse: () => const {},
+    );
+    if (chosen.isEmpty) {
+      message('该账号已不存在');
+      return manageRoles();
+    }
     final targetName = safeStr(chosen['name']);
     final isSelf = targetName.toLowerCase() == safeStr(data?['user']).toLowerCase();
     final classOpts = {
@@ -489,7 +514,7 @@ extension Resources on _Campus {
       ),
       _Field(
         'role',
-        '目标角色与状态',
+        isSelf ? '目标角色与状态（不能修改自己的角色）' : '目标角色与状态',
         initial: safeStr(chosen['role']),
         options: const {
           'student': '学生',
@@ -512,6 +537,10 @@ extension Resources on _Campus {
     // 取消编辑时回到用户列表，而不是直接关掉整个用户管理
     if (f == null) return manageRoles();
     if (f['action'] == 'permissions') {
+      if (isSelf) {
+        message('不能修改自己的角色或权限，请由其他管理员操作');
+        return;
+      }
       await _editUserPermissionsModal(chosen);
       return;
     }
@@ -523,11 +552,11 @@ extension Resources on _Campus {
         confirmText: '确认重置',
       );
       if (!ok) return;
-      try {
-        final res = await api.send(ApiPaths.adminUserResetPassword, {
+      {
+        final res = await submitForResult(ApiPaths.adminUserResetPassword, {
           'name': targetName,
         });
-        await refresh();
+        if (res == null) return;
         final tempPwd = safeStr(res['temporaryPassword'], safeStr(res['tempPassword']));
         if (!mounted) return;
         await showGlassModal<void>(
@@ -568,8 +597,12 @@ extension Resources on _Campus {
                 icon: Icons.copy_rounded,
                 text: '复制临时密码',
                 onPressed: () async {
-                  await Clipboard.setData(ClipboardData(text: tempPwd));
-                  message('已复制临时密码到剪贴板');
+                  try {
+                    await Clipboard.setData(ClipboardData(text: tempPwd));
+                    message('已复制临时密码到剪贴板');
+                  } catch (_) {
+                    message('复制失败，请手动选中密码复制');
+                  }
                 },
               ),
               GlassButton(
@@ -580,8 +613,6 @@ extension Resources on _Campus {
             ],
           ),
         );
-      } catch (e) {
-        message(e.toString().replaceFirst('Exception: ', ''));
       }
       return;
     }
@@ -594,6 +625,10 @@ extension Resources on _Campus {
       if (ok && await submit(ApiPaths.adminUserDelete, {'id': targetName})) {
         message('已删除用户 $targetName');
       }
+      return;
+    }
+    if (isSelf && f['role'] != safeStr(chosen['role'])) {
+      message('不能修改自己的角色，请由其他管理员操作');
       return;
     }
     if (f['role'] == 'student' && safeStr(f['classId']).trim().isEmpty) {
@@ -621,11 +656,20 @@ extension Resources on _Campus {
     };
     final targetName = safeStr(user['name']);
     String pickedRole = safeStr(user['role'], 'student');
-    final selected = safeStr(user['permissions'])
+    final tokens = safeStr(user['permissions'])
         .split(',')
-        .map((e) => e.trim())
-        .where(allPermLabels.containsKey)
+        .map((e) => e.trim().toLowerCase())
+        .where((e) => e.isNotEmpty)
         .toSet();
+    final selected = tokens.where(allPermLabels.containsKey).toSet();
+    // 后端只接受这几项权限标识，库里遗留的其他标识保存时会被移除，先在弹窗里说明
+    final unknown = tokens.difference(allPermLabels.keys.toSet());
+    final classOpts = {
+      for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
+    };
+    String classId = classOpts.containsKey(safeStr(user['classId']))
+        ? safeStr(user['classId'])
+        : (classOpts.isNotEmpty ? classOpts.keys.first : '');
     bool busy = false;
 
     await showGlassModal<void>(
@@ -653,6 +697,28 @@ extension Resources on _Campus {
                 },
                 onChanged: (v) => setModalState(() => pickedRole = v),
               ),
+              if (pickedRole == 'student') ...[
+                const SizedBox(height: 10),
+                if (classOpts.isEmpty)
+                  label('还没有班级，学生账号须先在班级管理中添加班级', size: 13.5, color: pal.busyColor)
+                else
+                  GlassSelectField(
+                    title: '学生所属班级',
+                    value: classId,
+                    choices: classOpts,
+                    expanded: true,
+                    showLabelCaption: true,
+                    onChanged: (v) => setModalState(() => classId = v),
+                  ),
+              ],
+              if (unknown.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                label(
+                  '以下权限标识无法识别，保存后将移除：${unknown.join('、')}',
+                  size: 13.5,
+                  color: pal.warnColor,
+                ),
+              ],
               const SizedBox(height: 10),
               for (final entry in allPermLabels.entries)
                 CheckboxListTile(
@@ -680,7 +746,7 @@ extension Resources on _Campus {
             GlassButton(
               primary: true,
               text: busy ? '保存中…' : '保存权限配置',
-              onPressed: busy
+              onPressed: busy || (pickedRole == 'student' && classId.isEmpty)
                   ? null
                   : () async {
                       setModalState(() => busy = true);
@@ -688,9 +754,7 @@ extension Resources on _Campus {
                         'name': targetName,
                         'role': pickedRole,
                         'permissions': selected.join(','),
-                        if (pickedRole == 'student' &&
-                            safeStr(user['classId']).isNotEmpty)
-                          'classId': safeStr(user['classId']),
+                        if (pickedRole == 'student') 'classId': classId,
                       });
                       if (!c.mounted) return;
                       setModalState(() => busy = false);

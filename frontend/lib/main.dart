@@ -1329,7 +1329,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   /// 最近一次 submit 失败的原因，弹窗里提交失败时据此回填错误提示。
   String lastSubmitError = '';
 
-  Future<bool> submit(String path, RowData body) async {
+  Future<bool> submit(String path, RowData body) async =>
+      await submitForResult(path, body) != null;
+
+  /// 与 submit 同样走强制改密门和防重复锁，成功时返回服务端应答，失败返回 null。
+  Future<RowData?> submitForResult(String path, RowData body) async {
     lastSubmitError = '';
     final normalizedPath = path.trim().replaceFirst(RegExp(r'^/+'), '');
     if (mustChangePassword &&
@@ -1337,7 +1341,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       lastSubmitError = '请先修改初始密码';
       message('请先修改初始密码');
       changePassword(forced: true);
-      return false;
+      return null;
     }
     // Lock per identical request so a double tap is ignored, while approving a second
     // item on the same endpoint is still sent.
@@ -1347,26 +1351,27 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     } catch (_) {
       lastSubmitError = '提交内容格式有误';
       message(lastSubmitError);
-      return false;
+      return null;
     }
     if (_inFlightSubmits.contains(lockKey)) {
       lastSubmitError = '该操作正在提交中，请稍候';
       message(lastSubmitError);
-      return false;
+      return null;
     }
     _inFlightSubmits.add(lockKey);
+    final RowData res;
     try {
-      await api.send(path, body);
+      res = await api.send(path, body);
     } catch (e) {
       lastSubmitError = e.toString().replaceFirst('Exception: ', '');
       message(lastSubmitError);
-      return false;
+      return null;
     } finally {
       _inFlightSubmits.remove(lockKey);
     }
     final synced = await refresh();
     if (!synced) message('操作已写入服务器，但同步最新数据失败，请稍后手动刷新');
-    return true;
+    return res;
   }
 
   // --- Global Search Activation & Indexing (A2 Custom Layout) ---
