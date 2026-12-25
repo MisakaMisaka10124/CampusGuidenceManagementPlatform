@@ -1414,6 +1414,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     setState(() {
       searchExpanded = false;
       searchFocused = false;
+      // 结果层直接移除时收不到 onExit，悬停暂停要在这里复位
+      uiHovering = false;
       if (clearText) {
         globalSearchQuery = '';
         globalSearchCtrl.clear();
@@ -2920,7 +2922,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 actionIcon: Icons.refresh_rounded,
                 onAction: () {
                   globalSearchCtrl.clear();
-                  setState(() => globalSearchQuery = '');
+                  setState(() {
+                    globalSearchQuery = '';
+                    uiHovering = false;
+                  });
                 },
               )
             : Column(
