@@ -5326,6 +5326,8 @@ class Store : IDisposable {
                 }
             }
             Check(restored.Users.Any(u => u.Role == "admin"), "快照校验失败：目标快照缺少有效管理员账号，已中止回滚");
+            // 旧版本快照要补齐与启动时相同的数据迁移，否则要等下次重启才生效
+            MigrateExistingData(restored);
             db.Transaction(true, () => {
                 var current = Load();
                 // 快照里的会话版本可能低于当前值，直接恢复会让已注销/已吊销的旧 Cookie 重新生效，因此全员吊销
