@@ -2182,10 +2182,12 @@ extension Resources on _Campus {
     String repeatEndStr(int weeks) =>
         day(snapDate.add(Duration(days: (weeks - 1) * 7)));
 
+    final purposeInit = initialPurpose.isNotEmpty ? initialPurpose : _purposeDraft;
+    _purposeDraft = '';
     final f = await form(
       '预约 ${roomName(snapRoomId)} · ${day(snapDate)} ${clock(snapStart)}-${clock(snapEnd)}',
       [
-        _Field('purpose', '预约用途', initial: initialPurpose, maxLength: 260, maxLines: 3),
+        _Field('purpose', '预约用途', initial: purposeInit, maxLength: 260, maxLines: 3),
         _Field(
           'repeatWeeks',
           '预约周期',
@@ -2212,6 +2214,7 @@ extension Resources on _Campus {
     if (f == null) return;
     final blocked = _recheckSlot(snapRoomId, snapDate, snapStart, snapEnd, '空闲');
     if (blocked != null) {
+      _purposeDraft = f['purpose'] ?? '';
       message(blocked);
       return;
     }
@@ -2337,13 +2340,15 @@ extension Resources on _Campus {
       message('仅「已预约」时段开放候补；上课或维护时段不可候补');
       return;
     }
+    final purposeInit = initialPurpose.isNotEmpty ? initialPurpose : _purposeDraft;
+    _purposeDraft = '';
     final f = await form(
       '加入候补 · ${roomName(snapRoomId)} · ${day(snapDate)} ${clock(snapStart)}-${clock(snapEnd)}',
       [
         _Field(
           'purpose',
           '候补借用用途',
-          initial: initialPurpose,
+          initial: purposeInit,
           maxLength: 260,
         ),
       ],
@@ -2352,6 +2357,7 @@ extension Resources on _Campus {
     if (f == null) return;
     final blocked = _recheckSlot(snapRoomId, snapDate, snapStart, snapEnd, '已预约');
     if (blocked != null) {
+      _purposeDraft = f['purpose'] ?? '';
       message(blocked == '该时段当前状态为「空闲」，请重新选择'
           ? '该时段已空出，可以直接预约'
           : blocked);

@@ -158,6 +158,13 @@ void clearPendingServerLogout() {
 bool sessionPersistenceFailed() =>
     _activeMobileSession?._persistFailed ?? false;
 
+// 原生端只有一个窗口，跨窗口标记无需实现
+void setCrossWindowMark(String key) {}
+
+void clearCrossWindowMark(String key) {}
+
+bool crossWindowMarkFresh(String key, Duration maxAge) => false;
+
 class MobileSession extends http.BaseClient {
   final http.Client inner = http.Client();
   final bool Function(Uri target)? isTrustedOrigin;

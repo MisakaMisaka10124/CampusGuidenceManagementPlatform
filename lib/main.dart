@@ -330,6 +330,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       onlyFree = false,
       sidebarOpen = true,
       uiHovering = false,
+      _searchResultsWasShown = false,
       syncStale = false,
       timetableGridMode = true,
       roomFinderMode = true,
@@ -367,6 +368,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   final ValueNotifier<int> dataRevision = ValueNotifier<int>(0);
   final ValueNotifier<int> clockRevision = ValueNotifier<int>(0);
   final Set<String> _inFlightSubmits = <String>{};
+  /// 预约/候补提交前因时段状态变化被拦下时暂存的用途，下次打开表单时带回。
+  String _purposeDraft = '';
   Map<String, List<RowData>> _rowsCache = const {};
   Map<String, RowData> _buildingById = const {};
   Map<String, RowData> _roomById = const {};
@@ -1215,6 +1218,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           setState(() {
             data = fresh;
             _rebuildDataIndexes(fresh);
+            // 同一账号被收回疏散权限时清除入口随之消失，覆盖层要一并撤下
+            if (evacActive && !hasPermission('evac:run')) {
+              evacActive = false;
+              evacRoutes = const [];
+            }
             _refreshEvacRoutesIfBuildingsChanged();
             error = '';
             syncStale = false;
@@ -1275,6 +1283,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   void _clearPrivateCaches() {
     _authEpoch++;
     _bookingSelection.clear();
+    _purposeDraft = '';
     lastUserImportSummary = '';
     lastUserImportExportToken = '';
     lastUserImportCsvCache = '';
@@ -2502,6 +2511,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         !overlayPanelOpen &&
         !navOpen &&
         (narrow ? searchExpanded : (sidebarOpen && (searchFocused || globalSearchQuery.isNotEmpty)));
+    // 结果层被直接移除（只剩空格、窗口变窄、面板盖住）时收不到 onExit，悬停暂停要手动复位
+    if (_searchResultsWasShown && !showSearchResults && uiHovering) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && uiHovering) setState(() => uiHovering = false);
+      });
+    }
+    _searchResultsWasShown = showSearchResults;
     final searchResultsTop = narrow ? topSafe + 66 : 64.0;
     final searchResultsMaxH = math.max(
       120.0,
