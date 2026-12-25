@@ -3192,6 +3192,21 @@ extension Resources on _Campus {
                             reserve(rm, initialPurpose: tpl.purpose);
                           },
                         ),
+                        IconButton(
+                          tooltip: '删除模板',
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(
+                            Icons.close_rounded,
+                            size: 18,
+                            color: pal.muted,
+                          ),
+                          onPressed: () => updateView(() {
+                            persistBookingTemplates([
+                              for (final t in bookingTemplates)
+                                if (!identical(t, tpl)) t,
+                            ]);
+                          }),
+                        ),
                       ],
                     ),
                   ),
