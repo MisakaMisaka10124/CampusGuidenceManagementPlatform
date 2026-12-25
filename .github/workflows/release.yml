@@ -100,6 +100,11 @@ jobs:
           if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
             echo "::error::发布提交 ${GITHUB_SHA} 不在 main 上，后端与 Web 只能从 main 发布"; exit 1
           fi
+          git fetch --tags --force origin
+          last_tag="$(git for-each-ref --count=1 --sort=-creatordate --merged origin/main --format='%(refname:short)' 'refs/tags/v*')"
+          if [[ -n "${last_tag}" ]] && ! git merge-base --is-ancestor "${last_tag}^{commit}" "${GITHUB_SHA}"; then
+            echo "::error::最近的发布 ${last_tag} 不在 ${GITHUB_SHA} 的历史里：从更早的 main 提交发布会让构建号变小，安卓无法覆盖安装，请从 main 最新提交发布"; exit 1
+          fi
           suffix=""
           [[ "${env_name}" == "staging" ]] && suffix="-staging"
           {
