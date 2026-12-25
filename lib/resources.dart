@@ -14,6 +14,7 @@ class _Field {
   final bool decimal;
   final num? minValue;
   final num? maxValue;
+  final String? Function(String value)? validate;
 
   const _Field(
     this.key,
@@ -31,6 +32,7 @@ class _Field {
     this.decimal = false,
     this.minValue,
     this.maxValue,
+    this.validate,
   });
 
   /// 初始值与校验同一口径：去空白、超长截断，选项不在列表里时落到第一个有效选项。
@@ -151,6 +153,10 @@ extension Resources on _Campus {
                                   return '${f.label}不能大于 ${f.maxValue}';
                                 }
                               }
+                              if (f.validate != null &&
+                                  (check.isNotEmpty || !f.optional)) {
+                                return f.validate!(check);
+                              }
                               return null;
                             },
                           )
@@ -256,8 +262,8 @@ extension Resources on _Campus {
             initial: draft['newPassword'] ?? '',
             hidden: true,
             preserveWhitespace: true,
-            minLength: 8,
             maxLength: 128,
+            validate: passwordRuleError,
           ),
         ],
         action: '更新密码',
@@ -301,13 +307,15 @@ extension Resources on _Campus {
         '姓名',
         initial: safeStr(data?['realName']),
         maxLength: 64,
+        validate: personNameError,
       ),
       _Field(
         'phone',
         '手机号',
         initial: safeStr(data?['phone']),
         optional: true,
-        maxLength: 20,
+        maxLength: 11,
+        validate: (v) => mainlandMobileError(v, optional: true),
       ),
     ]);
     if (f != null && await submit(ApiPaths.profile, f)) {
@@ -320,51 +328,74 @@ extension Resources on _Campus {
       '': '不分配',
       for (final c in classes) safeStr(c['id']): safeStr(c['name']),
     };
-    final f = await form(
-      '创建校园账号',
-      [
-        const _Field('name', '登录账号', minLength: 2, maxLength: 32),
-        const _Field(
-          'password',
-          '初始密码',
-          hidden: true,
-          preserveWhitespace: true,
-          minLength: 8,
-          maxLength: 128,
-        ),
-        const _Field(
-          'role',
-          '账号角色',
-          initial: 'teacher',
-          options: {
-            'teacher': '教师',
-            'student': '学生',
-            'dept_admin': '院系管理员',
-            'maintainer': '维修专员',
-            'observer': '只读观察员',
-            'admin': '系统管理员',
-          },
-        ),
-        const _Field('realName', '真实姓名', maxLength: 64),
-        const _Field('code', '工号 / 学号', minLength: 2, maxLength: 64),
-        _Field(
-          'classId',
-          '学生所属班级',
-          initial: classes.isNotEmpty ? safeStr(classes.first['id']) : '',
-          options: classOpts,
-          optional: true,
-        ),
-        const _Field('phone', '手机号', optional: true, maxLength: 20),
-      ],
-      action: '创建账号',
-    );
-    if (f == null) return;
-    if (f['role'] == 'student' && safeStr(f['classId']).trim().isEmpty) {
-      message('学生账号必须选择有效的所属班级');
-      return;
-    }
-    if (await submit(ApiPaths.adminUser, f)) {
-      message('账号已创建（首次登录将要求修改初始密码）');
+    var draft = const <String, String>{};
+    while (true) {
+      final f = await form(
+        '创建校园账号',
+        [
+          _Field('name', '登录账号', initial: draft['name'] ?? '', minLength: 2, maxLength: 32),
+          _Field(
+            'password',
+            '初始密码',
+            initial: draft['password'] ?? '',
+            hidden: true,
+            preserveWhitespace: true,
+            maxLength: 128,
+            validate: passwordRuleError,
+          ),
+          _Field(
+            'role',
+            '账号角色',
+            initial: draft['role'] ?? 'teacher',
+            options: const {
+              'teacher': '教师',
+              'student': '学生',
+              'dept_admin': '院系管理员',
+              'maintainer': '维修专员',
+              'observer': '只读观察员',
+              'admin': '系统管理员',
+            },
+          ),
+          _Field(
+            'realName',
+            '真实姓名',
+            initial: draft['realName'] ?? '',
+            maxLength: 64,
+            validate: personNameError,
+          ),
+          _Field('code', '工号 / 学号', initial: draft['code'] ?? '', minLength: 2, maxLength: 64),
+          _Field(
+            'classId',
+            '学生所属班级',
+            initial: draft['classId'] ??
+                (classes.isNotEmpty ? safeStr(classes.first['id']) : ''),
+            options: classOpts,
+            optional: true,
+          ),
+          _Field(
+            'phone',
+            '手机号',
+            initial: draft['phone'] ?? '',
+            optional: true,
+            maxLength: 11,
+            validate: (v) => mainlandMobileError(v, optional: true),
+          ),
+        ],
+        action: '创建账号',
+      );
+      if (f == null) return;
+      if (f['role'] == 'student' && safeStr(f['classId']).trim().isEmpty) {
+        message('学生账号必须选择有效的所属班级');
+        draft = f;
+        continue;
+      }
+      if (await submit(ApiPaths.adminUser, f)) {
+        message('账号已创建（首次登录将要求修改初始密码）');
+        return;
+      }
+      // 失败时带着刚填的内容重开，原因已由 submit 提示
+      if (!signed) return;
+      draft = f;
     }
   }
 
@@ -1793,23 +1824,24 @@ extension Resources on _Campus {
     }
   }
 
-  Future<void> editRoom([RowData? r]) async {
+  Future<void> editRoom([RowData? r, Map<String, String>? draft]) async {
+    String d(String key, String fallback) => draft?[key] ?? fallback;
     final f = await form(r == null ? '添加教室' : '编辑教室', [
       _Field(
         'building',
         '所属建筑',
-        initial: safeStr(r?['building']).isNotEmpty
+        initial: d('building', safeStr(r?['building']).isNotEmpty
             ? safeStr(r?['building'])
-            : (roomBuilding.isEmpty ? 'main' : roomBuilding),
+            : (roomBuilding.isEmpty ? 'main' : roomBuilding)),
         options: {
           for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
         },
       ),
-      _Field('name', '教室编号', initial: safeStr(r?['name']), maxLength: 64),
+      _Field('name', '教室编号', initial: d('name', safeStr(r?['name'])), maxLength: 64),
       _Field(
         'floor',
         '楼层',
-        initial: '${safeInt(r?['floor'], 1).clamp(1, 99)}',
+        initial: d('floor', '${safeInt(r?['floor'], 1).clamp(1, 99)}'),
         numeric: true,
         minValue: 1,
         maxValue: 99,
@@ -1817,7 +1849,7 @@ extension Resources on _Campus {
       _Field(
         'capacity',
         '座位数',
-        initial: '${safeInt(r?['capacity'], 40).clamp(1, 2000)}',
+        initial: d('capacity', '${safeInt(r?['capacity'], 40).clamp(1, 2000)}'),
         numeric: true,
         minValue: 1,
         maxValue: 2000,
@@ -1825,17 +1857,17 @@ extension Resources on _Campus {
       _Field(
         'kind',
         '教室类型',
-        initial: safeStr(r?['kind']).isNotEmpty
+        initial: d('kind', safeStr(r?['kind']).isNotEmpty
             ? safeStr(r?['kind'])
-            : '多媒体教室',
+            : '多媒体教室'),
         options: roomKindOptions(safeStr(r?['kind'])),
       ),
       _Field(
         'equipment',
         '设备配置',
-        initial: safeStr(r?['equipment']).isNotEmpty
+        initial: d('equipment', safeStr(r?['equipment']).isNotEmpty
             ? safeStr(r?['equipment'])
-            : '白板',
+            : '白板'),
         maxLength: 300,
       ),
     ]);
@@ -1861,6 +1893,9 @@ extension Resources on _Campus {
         'capacity': int.parse(f['capacity']!),
       })) {
         message(r == null ? '教室已添加' : '教室已更新');
+      } else if (signed) {
+        // 失败时带着刚填的内容重开，原因已由 submit 提示
+        editRoom(r, f);
       }
     }
   }
@@ -2027,8 +2062,11 @@ extension Resources on _Campus {
         'weekType': int.parse(f['weekType']!),
       })) {
         message('课程已保存');
+        return;
       }
-      return;
+      // 失败时带着刚填的内容重开，原因已由 submit 提示
+      if (!signed) return;
+      draft = f;
     }
   }
 
@@ -2101,6 +2139,8 @@ extension Resources on _Campus {
     final live = _roomById[roomId];
     if (live == null) return '该教室已不存在';
     if (!isBookableRoom(live)) return '该教室已不开放预约';
+    final rule = bookingRuleBlock(live, d);
+    if (rule != null) return rule;
     final today = campusToday;
     if (d.isBefore(today) ||
         (d.isAtSameMomentAs(today) && a < campusNow.hour * 60 + campusNow.minute)) {
@@ -2132,6 +2172,11 @@ extension Resources on _Campus {
         (snapDate.isAtSameMomentAs(today) &&
             snapStart < (campusNow.hour * 60 + campusNow.minute))) {
       message('不能预约今天已过去的时段，请调整预约日期或开始时间');
+      return;
+    }
+    final ruleBlock = bookingRuleBlock(r, snapDate);
+    if (ruleBlock != null) {
+      message(ruleBlock);
       return;
     }
     String repeatEndStr(int weeks) =>
@@ -2178,6 +2223,7 @@ extension Resources on _Campus {
     if (_inFlightSubmits.contains(ApiPaths.book)) return;
     _inFlightSubmits.add(ApiPaths.book);
     final rep = int.tryParse(f['repeatWeeks'] ?? '1') ?? 1;
+    String? retryPurpose;
     try {
       final res = await api.send(ApiPaths.book, {
         'room': snapRoomId,
@@ -2246,11 +2292,17 @@ extension Resources on _Campus {
         );
       } else {
         message(e.message);
+        retryPurpose = f['purpose'];
       }
     } catch (e) {
       message(e.toString().replaceFirst('Exception: ', ''));
+      retryPurpose = f['purpose'];
     } finally {
       _inFlightSubmits.remove(ApiPaths.book);
+    }
+    // 被拒后带着刚填的用途重开；时段已不可约时 reserve 开头的检查会直接提示
+    if (retryPurpose != null && signed) {
+      reserve(r, initialPurpose: retryPurpose);
     }
   }
 
@@ -2276,6 +2328,11 @@ extension Resources on _Campus {
       message('不能候补今天已过去的时段');
       return;
     }
+    final ruleBlock = bookingRuleBlock(r, snapDate);
+    if (ruleBlock != null) {
+      message(ruleBlock);
+      return;
+    }
     if (status(_roomById[snapRoomId] ?? r, snapDate, snapStart, snapEnd) != '已预约') {
       message('仅「已预约」时段开放候补；上课或维护时段不可候补');
       return;
@@ -2286,7 +2343,7 @@ extension Resources on _Campus {
         _Field(
           'purpose',
           '候补借用用途',
-          maxLength: 300,
+          maxLength: 260,
         ),
       ],
       action: '加入候补队列',
@@ -2312,7 +2369,7 @@ extension Resources on _Campus {
 
   Future<void> chooseDate() async {
     final today = campusToday;
-    final lastDate = DateTime(today.year + 2, 12, 31);
+    final lastDate = today.add(Duration(days: bookingAdvanceDays));
     final cur = DateTime(date.year, date.month, date.day);
     final initial = cur.isBefore(today)
         ? today
@@ -2608,7 +2665,9 @@ extension Resources on _Campus {
           safeStr(r['name']).toLowerCase().contains(nameQ) &&
           safeStr(r['equipment']).toLowerCase().contains(deviceQ) &&
           (!onlyFree ||
-              (isBookableRoom(r) && status(r, date, start, end) == '空闲'));
+              (isBookableRoom(r) &&
+                  bookingRuleBlock(r, date) == null &&
+                  status(r, date, start, end) == '空闲'));
     }).toList();
 
     final padH = narrow ? 12.0 : 28.0;
@@ -2881,7 +2940,7 @@ extension Resources on _Campus {
                 itemBuilder: (ctx, idx) {
                   final r = matches[idx];
                   final isLast = idx == matches.length - 1;
-                  final st = isBookableRoom(r)
+                  final st = isBookableRoom(r) && bookingRuleBlock(r, date) == null
                       ? status(r, date, start, end)
                       : '不开放预约';
                   final stCol = statusColor(st);
@@ -3078,7 +3137,7 @@ extension Resources on _Campus {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (signed && !admin && bookingTemplates.isNotEmpty) ...[
+        if (signed && bookingTemplates.isNotEmpty) ...[
           section(
             '常用预约模板',
             Wrap(
@@ -3154,9 +3213,25 @@ extension Resources on _Campus {
                               date = targetDate;
                               start = tpl.start;
                               end = tpl.end;
+                              _userPickedSlot = true;
                             });
                             reserve(rm, initialPurpose: tpl.purpose);
                           },
+                        ),
+                        IconButton(
+                          tooltip: '删除模板',
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(
+                            Icons.close_rounded,
+                            size: 18,
+                            color: pal.muted,
+                          ),
+                          onPressed: () => updateView(() {
+                            persistBookingTemplates([
+                              for (final t in bookingTemplates)
+                                if (!identical(t, tpl)) t,
+                            ]);
+                          }),
                         ),
                       ],
                     ),
@@ -3508,8 +3583,10 @@ extension Resources on _Campus {
                                           updateView(() {
                                             dropped = persistBookingTemplates([
                                               _BookingTemplate(
-                                                title: pText.length > 10
-                                                    ? pText.substring(0, 10)
+                                                title: pText.characters.length > 10
+                                                    ? pText.characters
+                                                        .take(10)
+                                                        .toString()
                                                     : (pText.isEmpty
                                                           ? '常用预约'
                                                           : pText),
@@ -3839,6 +3916,9 @@ extension Resources on _Campus {
                                   picked = await pickLocalImageDataUrl(camera: camera);
                                 } on PhotoAccessDeniedException {
                                   message(camera ? '没有相机权限，请在系统设置中打开' : '没有相册权限，请在系统设置中打开');
+                                  return;
+                                } catch (_) {
+                                  message('图片读取或压缩失败，请换一张照片');
                                   return;
                                 }
                                 if (picked == null) {
@@ -4464,9 +4544,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                 onChanged: (v) => password = v,
                 validator: (v) {
                   if (v == null || v.isEmpty) return '请输入密码';
-                  if (isRegister && (v.length < 8 || v.length > 128)) {
-                    return '注册密码长度须为 8 至 128 位';
-                  }
+                  if (isRegister) return passwordRuleError(v);
                   return null;
                 },
               ),
@@ -4476,8 +4554,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                   enabled: !submitting,
                   decoration: const InputDecoration(labelText: '真实姓名'),
                   onChanged: (v) => realName = v.trim(),
-                  validator: (v) =>
-                      (v == null || v.trim().isEmpty) ? '请填写真实姓名' : null,
+                  validator: (v) => personNameError(v ?? ''),
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
@@ -4492,8 +4569,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                   enabled: !submitting,
                   decoration: const InputDecoration(labelText: '手机号'),
                   onChanged: (v) => phone = v.trim(),
-                  validator: (v) =>
-                      (v == null || v.trim().length < 7) ? '请填写有效手机号' : null,
+                  validator: (v) => mainlandMobileError(v ?? ''),
                 ),
                 const SizedBox(height: 12),
                 if (classMap.isNotEmpty)
