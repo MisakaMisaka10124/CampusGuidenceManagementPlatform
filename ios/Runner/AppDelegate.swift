@@ -194,6 +194,8 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
   private var lastSceneURL: URL?
   private var terminationReloads = 0
   private static let maxTerminationReloads = 3
+  private var readyToken = 0
+  private static let sceneStableSeconds: TimeInterval = 30
 
   private static func isSceneURL(_ url: URL?) -> Bool {
     guard isAllowedLoopback(url),
@@ -210,7 +212,6 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
 
   private func loadPinned(_ url: URL) {
     pinnedPort = url.port
-    terminationReloads = 0
     lastSceneURL = url
     webView.load(URLRequest(url: url))
   }
@@ -334,16 +335,12 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
       return
     }
     terminationReloads += 1
+    readyToken += 1
     if isScenePage(webView.url) {
       webView.reload()
     } else if let url = lastSceneURL, isScenePage(url) {
       webView.load(URLRequest(url: url))
     }
-  }
-
-  // 计数只限制连续崩溃：页面成功加载完就清零，之后偶发的回收仍能自动恢复
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    if isScenePage(webView.url) { terminationReloads = 0 }
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -373,6 +370,17 @@ final class CampusSceneWebView: NSObject, FlutterPlatformView, WKScriptMessageHa
           isScenePage(message.frameInfo.request.url),
           let body = message.body as? String else {
       return
+    }
+    // 计数只限制连续崩溃：页面加载完不算数，场景发出 ready 且稳定一段时间没再崩溃才清零
+    if let data = body.data(using: .utf8),
+       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       obj["kind"] as? String == "ready" {
+      readyToken += 1
+      let token = readyToken
+      DispatchQueue.main.asyncAfter(deadline: .now() + Self.sceneStableSeconds) { [weak self] in
+        guard let self = self, token == self.readyToken else { return }
+        self.terminationReloads = 0
+      }
     }
     channel.invokeMethod("onEvent", arguments: body)
   }
