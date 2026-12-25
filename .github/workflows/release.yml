@@ -36,6 +36,7 @@ permissions:
 concurrency:
   group: release
   cancel-in-progress: false
+  queue: max
 
 # Flutter / .NET 版本统一写在 .github/tool-versions.env，CI 与发布各自读取，不在这里重复
 
