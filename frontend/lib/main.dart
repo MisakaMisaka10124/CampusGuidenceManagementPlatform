@@ -1286,6 +1286,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     adminSelectedClassId = '';
     adminSelectedTeacherId = '';
     adminSelectedRoomId = '';
+    // 疏散推演的清除入口需要权限，换账号（主动登出、会话失效或另一窗口换号）后下一位使用者清不掉，一并撤下
+    evacActive = false;
+    evacRoutes = const [];
   }
 
   static const _guestStateKeys = {
@@ -1305,9 +1308,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     closeNavPopover();
     closeSettingsPopover();
     closeProfilePopover();
-    // 疏散推演的清除入口需要权限，下一位使用者清不掉，登出时一并撤下
-    evacActive = false;
-    evacRoutes = const [];
     if (data == null) return;
     final old = data!;
     final cleared = <String, dynamic>{
