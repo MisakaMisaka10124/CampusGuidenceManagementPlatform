@@ -21,6 +21,7 @@ class _LocalSceneAssetServer {
   static const Set<String> _allowedPaths = {
     'scene.html',
     'scene.js',
+    'favicon.svg',
     'scene-assets/scene.json',
     'scene-assets/campus.bin.gz',
     'scene-assets/materials.jpg',
@@ -37,7 +38,14 @@ class _LocalSceneAssetServer {
       try {
         final srv = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         _server = srv;
-        srv.listen((HttpRequest req) async {
+        // 服务被系统回收（如进入后台后端口失效）时清掉记录，下次重新启动而不是继续拿死端口
+        void reset() {
+          if (identical(_server, srv)) {
+            _server = null;
+            _starting = null;
+          }
+        }
+        srv.listen(onDone: reset, onError: (Object _) => reset(), (HttpRequest req) async {
           try {
             var path = req.uri.path;
             if (path == '/' || path.isEmpty) path = '/scene.html';
@@ -144,6 +152,8 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
   }
 
   void _onPlatformViewCreated(int id) {
+    _channel?.setMethodCallHandler(null);
+    _sceneReady = false;
     final ch = MethodChannel('cn.campusatlas/scene_webview_$id');
     _channel = ch;
     ch.setMethodCallHandler((call) async {
@@ -173,6 +183,8 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
       _sendFailures = 0;
     }).catchError((Object _) {
       // A transient refusal keeps the scene ready; only a page reload (next 'ready') resets it.
+      // 期间已发出更新的配置时不能清它的标记
+      if (_lastSentPayload != payload) return;
       _lastSentPayload = '';
       if (!mounted || ++_sendFailures > 3) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {

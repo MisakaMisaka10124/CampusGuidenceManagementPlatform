@@ -26,6 +26,7 @@ flutter:
   assets:
     - web/scene.html
     - web/scene.js
+    - web/favicon.svg
     - web/scene-assets/scene.json
     - web/scene-assets/campus.bin.gz
     - web/scene-assets/materials.jpg
