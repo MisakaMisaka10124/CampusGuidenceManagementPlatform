@@ -110,7 +110,7 @@ dotnet run --project backend/Campus.csproj -p:DatabaseProvider=MySql --urls http
 - **Android 提交校验**：注入签名之前，先确认 Android 提交在 `androidbranch` 上（手动指定的 `android_ref` 也只能是它或它的历史提交），再用 `scripts/verify_branch_sync.sh` 与发布用的 main 提交逐文件比对哈希，未同步直接拒绝。
 - **产物**：`campus-server-<sqlite|mysql>-<linux-x64|win-x64>-*.zip`（自带 .NET 运行环境的单文件后端，内置 Web 前端与启动脚本，无需安装 .NET；SQLite 版使用系统 SQLite 库，Linux 需要 `libsqlite3.so.0`，如 `apt install libsqlite3-0`；警告视为错误）、`campus-web-*.zip`、Android 的 apk 与 aab（含混淆符号表）、`SHA256SUMS.txt`。staging 产物文件名带 `-staging`。Release 说明记录各产物来自哪个分支的哪个提交。
 - **冒烟测试**：发布前在无关目录直接启动 Linux SQLite 单文件包，首页与 `/api/time` 都返回 200、数据目录落在可执行文件旁才继续。
-- **版本号**：tag 或手动输入的版本作为版本名（Web 与 Android 的构建名取 `X.Y.Z` 部分），构建号为「发布提交在 main 上的提交数 × 100000 + 运行序号」，换提交必然递增，同一提交重跑也不会变小。Web 包按所选环境注入 `CAMPUS_ENV`。本地构建不传 `--build-name/--build-number` 时使用 `pubspec.yaml` 中的版本号。
+- **版本号**：tag 或手动输入的版本作为版本名（Web 与 Android 的构建名取 `X.Y.Z` 部分），构建号为「发布提交在 main 上的提交数 × 100000 + 运行序号」，换提交必然递增，同一提交重跑也不会变小；若最近一次发布的 tag 不在本次提交的历史里（即从更早的 main 提交补发），流水线直接拒绝，避免构建号倒退。Web 包按所选环境注入 `CAMPUS_ENV`。本地构建不传 `--build-name/--build-number` 时使用 `pubspec.yaml` 中的版本号。
 - **测试**：发布流水线自己会跑前端 `flutter test` 与后端单元测试，不依赖 CI 是否通过；任何产物缺失都会报错，重跑时已存在的 Release 改为覆盖上传同名产物。
 - **审批**：prod 发布的 Android 构建与 Release 创建绑定 `production` 环境，需在 Settings → Environments → production 配置审批人后才会被拦下等待放行。所有 action 都钉到 commit SHA。
 - **仓库变量（Settings → Variables）**：`CAMPUS_API_PROD`、`CAMPUS_API_STAGING`（移动端后端地址，必须是 https 真实域名；占位域名会被构建脚本拒绝）。
