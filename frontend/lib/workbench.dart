@@ -5174,28 +5174,41 @@ extension WorkbenchAndTimetable on _Campus {
     List<RowData> keys = const [];
     RowData? ssoInfo;
     String freshPlainKey = '';
+    String freshKeyId = '';
+    String keysError = '';
     bool loading = true;
     bool busy = false;
 
     int fetchSeq = 0;
     Future<void> fetch(void Function(VoidCallback) setM) async {
       final seq = ++fetchSeq;
-      setM(() => loading = true);
+      setM(() {
+        loading = true;
+        keysError = '';
+      });
+      // 密钥列表与单点登录状态分开取，一边失败不影响另一边，也不能把读取失败显示成「暂无密钥」
+      List<RowData>? nextKeys;
+      String nextError = '';
       try {
         final kRes = await api.getJson(ApiPaths.adminApiKeys);
-        final sRes = await api.getJson(ApiPaths.ssoStatus);
-        if (seq != fetchSeq) return;
-        setM(() {
-          keys = (kRes['items'] as List? ?? const [])
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
-          ssoInfo = sRes;
-          loading = false;
-        });
-      } catch (_) {
-        if (seq != fetchSeq) return;
-        setM(() => loading = false);
+        final items = kRes['items'];
+        nextKeys = items is List
+            ? [for (final e in items.whereType<Map>()) Map<String, dynamic>.from(e)]
+            : const [];
+      } catch (e) {
+        nextError = '读取密钥列表失败：${e.toString().replaceFirst('Exception: ', '')}';
       }
+      RowData? nextSso;
+      try {
+        nextSso = await api.getJson(ApiPaths.ssoStatus);
+      } catch (_) {}
+      if (seq != fetchSeq) return;
+      setM(() {
+        if (nextKeys != null) keys = nextKeys;
+        keysError = nextError;
+        if (nextSso != null) ssoInfo = nextSso;
+        loading = false;
+      });
     }
 
     try {
@@ -5279,17 +5292,21 @@ extension WorkbenchAndTimetable on _Campus {
                                 }
                                 setModalState(() => busy = true);
                                 try {
-                                  final res = await api.send(ApiPaths.adminApiKey, {
+                                  final res = await submitForResult(ApiPaths.adminApiKey, {
                                     'name': keyNameCtrl.text.trim(),
                                     'scope': scope,
                                   });
+                                  if (res == null || !c.mounted) return;
                                   keyNameCtrl.clear();
+                                  final plain = safeStr(res['apiKey']);
                                   setModalState(() {
-                                    freshPlainKey = safeStr(res['apiKey']);
+                                    freshPlainKey = plain;
+                                    freshKeyId = safeStr(res['id']);
                                   });
+                                  if (plain.isEmpty) {
+                                    message('密钥已签发，但服务器没有返回明文；如需使用请吊销后重新签发');
+                                  }
                                   await fetch(guardSetter(c, setModalState));
-                                } catch (e) {
-                                  message(e.toString().replaceFirst('Exception: ', ''));
                                 } finally {
                                   if (c.mounted) setModalState(() => busy = false);
                                 }
@@ -5334,6 +5351,19 @@ extension WorkbenchAndTimetable on _Campus {
                   const SizedBox(height: 6),
                   if (loading)
                     const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                  else if (keysError.isNotEmpty)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: label(keysError, size: HigTokens.subhead, color: pal.busyColor),
+                        ),
+                        GlassButton(
+                          compact: true,
+                          text: '重试',
+                          onPressed: () => fetch(guardSetter(c, setModalState)),
+                        ),
+                      ],
+                    )
                   else if (keys.isEmpty)
                     label('暂无密钥', size: HigTokens.subhead, color: pal.muted)
                   else
@@ -5365,8 +5395,27 @@ extension WorkbenchAndTimetable on _Campus {
                               compact: true,
                               text: '吊销',
                               onPressed: () async {
+                                final name = safeStr(k['name']);
+                                final sure = await confirmAction(
+                                  title: '吊销接口密钥',
+                                  body: '确定吊销「$name」吗？使用该密钥的同步程序将立即失效。',
+                                  confirmText: '吊销',
+                                );
+                                if (!sure || !c.mounted) return;
                                 if (await submit(ApiPaths.adminApiKeyDelete, {'id': k['id']})) {
-                                  message('已吊销密钥 ${safeStr(k['name'])}');
+                                  message('已吊销密钥 $name');
+                                  final prefix = safeStr(k['keyPrefix']).replaceAll('…', '');
+                                  final kid = safeStr(k['id']);
+                                  // 吊销的正是刚签发的那把时，不再展示它的明文
+                                  if (c.mounted &&
+                                      freshPlainKey.isNotEmpty &&
+                                      ((freshKeyId.isNotEmpty && freshKeyId == kid) ||
+                                          (prefix.isNotEmpty && freshPlainKey.startsWith(prefix)))) {
+                                    setModalState(() {
+                                      freshPlainKey = '';
+                                      freshKeyId = '';
+                                    });
+                                  }
                                   await fetch(guardSetter(c, setModalState));
                                 }
                               },
