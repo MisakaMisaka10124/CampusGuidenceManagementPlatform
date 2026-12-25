@@ -1047,16 +1047,26 @@ extension Resources on _Campus {
                         me.isNotEmpty &&
                         authorId.isNotEmpty &&
                         authorId == me);
-                return Container(
+                final focused =
+                    _focusAnnouncementId != null &&
+                    safeStr(a['id']) == _focusAnnouncementId;
+                return AnimatedContainer(
+                  key: focused ? _focusAnnouncementKey : null,
+                  duration: const Duration(milliseconds: 250),
                   margin: const EdgeInsets.only(bottom: 10),
                   padding: const EdgeInsets.all(15),
                   decoration: BoxDecoration(
-                    color: isPinned ? pal.cardFill : pal.inputFill,
+                    color: focused
+                        ? pal.accentSoft
+                        : (isPinned ? pal.cardFill : pal.inputFill),
                     borderRadius: BorderRadius.circular(HigTokens.rCard),
                     border: Border.all(
-                      color: isPinned
-                          ? pal.accent.withValues(alpha: 0.38)
-                          : pal.glassBorder,
+                      color: focused
+                          ? pal.accent
+                          : (isPinned
+                                ? pal.accent.withValues(alpha: 0.38)
+                                : pal.glassBorder),
+                      width: focused ? 1.5 : 1,
                     ),
                   ),
                   child: Row(

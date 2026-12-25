@@ -1384,30 +1384,86 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   /// Computes the nearest active class date for course [c] (respecting startWeek/endWeek,
   /// odd/even week parity, and holiday suspensions) for accurate search navigation (F-25).
   DateTime _nearestCourseDate(RowData c) {
+    final upcoming = _upcomingCourseDate(c);
+    if (upcoming != null) return upcoming;
+    // 本学期已上完：落到最近一次上过的那天，而不是学期第一次
     final targetWeekday = safeInt(c['day'], 1).clamp(1, 7);
-    final today = campusToday;
     final sw = safeInt(c['startWeek'], 1).clamp(1, totalSemesterWeeks);
     final ew = safeInt(c['endWeek'], totalSemesterWeeks).clamp(sw, totalSemesterWeeks);
-    final curW = currentAcademicWeek;
-
-    for (int w = math.max(sw, curW); w <= ew; w++) {
-      if (!courseMatchesWeek(c, w)) continue;
-      final candidate = semesterStartMonday.add(
-        Duration(days: (w - 1) * 7 + (targetWeekday - 1)),
-      );
-      if (!candidate.isBefore(today) && holidayOn(candidate) == null) {
-        return candidate;
-      }
-    }
-    for (int w = sw; w <= ew; w++) {
+    for (int w = ew; w >= sw; w--) {
       if (!courseMatchesWeek(c, w)) continue;
       final candidate = semesterStartMonday.add(
         Duration(days: (w - 1) * 7 + (targetWeekday - 1)),
       );
       if (holidayOn(candidate) == null) return candidate;
     }
+    final today = campusToday;
     final diff = (targetWeekday - today.weekday + 7) % 7;
     return today.add(Duration(days: diff));
+  }
+
+  /// 课程之后最近一次真正上课的日期；今天的已经下课就不算，本学期没有了返回 null。
+  DateTime? _upcomingCourseDate(RowData c) {
+    final targetWeekday = safeInt(c['day'], 1).clamp(1, 7);
+    final today = campusToday;
+    final now = campusNow;
+    final nowMin = now.hour * 60 + now.minute;
+    final sw = safeInt(c['startWeek'], 1).clamp(1, totalSemesterWeeks);
+    final ew = safeInt(c['endWeek'], totalSemesterWeeks).clamp(sw, totalSemesterWeeks);
+    for (int w = math.max(sw, currentAcademicWeek); w <= ew; w++) {
+      if (!courseMatchesWeek(c, w)) continue;
+      final candidate = semesterStartMonday.add(
+        Duration(days: (w - 1) * 7 + (targetWeekday - 1)),
+      );
+      if (candidate.isBefore(today) || holidayOn(candidate) != null) continue;
+      if (candidate == today && safeInt(c['end']) <= nowMin) continue;
+      return candidate;
+    }
+    return null;
+  }
+
+  /// 搜索命中排序：名称完全一致、名称开头、名称包含、其他字段包含依次靠后；不命中返回 -1。
+  static int _searchRank(String q, String primary, Iterable<String> others) {
+    final p = primary.toLowerCase();
+    if (p == q) return 0;
+    if (p.startsWith(q)) return 1;
+    if (p.contains(q)) return 2;
+    for (final o in others) {
+      if (o.toLowerCase().contains(q)) return 3;
+    }
+    return -1;
+  }
+
+  static List<_GlobalSearchHit> _topHits(
+    List<(int, _GlobalSearchHit)> bucket,
+    int quota,
+  ) {
+    final indexed = [
+      for (var i = 0; i < bucket.length; i++) (bucket[i].$1, i, bucket[i].$2),
+    ]..sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2));
+    return [for (final e in indexed.take(quota)) e.$3];
+  }
+
+  String? _focusAnnouncementId;
+  final GlobalKey _focusAnnouncementKey = GlobalKey();
+
+  void _openAnnouncement(String id) {
+    setState(() => _focusAnnouncementId = id);
+    go(6);
+    Future.delayed(const Duration(milliseconds: 450), () {
+      final ctx = _focusAnnouncementKey.currentContext;
+      if (!mounted || ctx == null) return;
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 300),
+        alignment: 0.1,
+      );
+    });
+    Future.delayed(const Duration(seconds: 4), () {
+      if (mounted && _focusAnnouncementId == id) {
+        setState(() => _focusAnnouncementId = null);
+      }
+    });
   }
 
   void _focusCourseSlotAndOpenRoom(RowData c, RowData rm) {
@@ -1436,20 +1492,18 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     final nowMin = (now.hour * 60 + now.minute).clamp(0, 1439);
     final curW = currentAcademicWeek;
 
-    // 1. Buildings (independent quota: 6)
-    int bCount = 0;
+    // 每类先按匹配程度排序，再取配额
+    final bucket = <(int, _GlobalSearchHit)>[];
     for (final b in buildings) {
-      if (bCount >= 6) break;
       final bid = safeStr(b['id']);
       final name = safeStr(b['name']);
       final kind = safeStr(b['kind']);
-      if (name.toLowerCase().contains(q) ||
-          kind.toLowerCase().contains(q) ||
-          bid.toLowerCase().contains(q)) {
-        bCount++;
+      final rank = _searchRank(q, name, [kind, bid]);
+      if (rank >= 0) {
         final occ = buildingSceneData(b);
         final st = safeStr(occ['occState']);
-        hits.add(
+        bucket.add((
+          rank,
           _GlobalSearchHit(
             category: '建筑',
             icon: Icons.apartment_rounded,
@@ -1464,14 +1518,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               buildingDetails(b);
             },
           ),
-        );
+        ));
       }
     }
+    hits.addAll(_topHits(bucket, 6));
+    bucket.clear();
 
-    // 2. Classrooms (independent quota: 8)
-    int rCount = 0;
     for (final r in rooms) {
-      if (rCount >= 8) break;
       final rid = safeStr(r['id']);
       final rName = safeStr(r['name']);
       final bId = safeStr(r['building']);
@@ -1479,14 +1532,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       final equip = safeStr(r['equipment']);
       final kind = safeStr(r['kind']);
       final fullLabel = '$bName $rName';
-      if (rName.toLowerCase().contains(q) ||
-          rid.toLowerCase().contains(q) ||
-          fullLabel.toLowerCase().contains(q) ||
-          equip.toLowerCase().contains(q) ||
-          kind.toLowerCase().contains(q)) {
-        rCount++;
+      final rank = _searchRank(q, rName, [rid, fullLabel, equip, kind]);
+      if (rank >= 0) {
         final st = status(r, today, nowMin, nowMin + 1);
-        hits.add(
+        bucket.add((
+          rank,
           _GlobalSearchHit(
             category: '教室',
             icon: Icons.meeting_room_rounded,
@@ -1506,21 +1556,19 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               });
             },
           ),
-        );
+        ));
       }
     }
+    hits.addAll(_topHits(bucket, 8));
+    bucket.clear();
 
-    // 3. Teachers (independent quota: 6; count strictly active courses in currentAcademicWeek, F-37)
-    int tCount = 0;
+    // 教师：本周节数只算本周真正上课的（F-37）
     for (final t in rows('teachers')) {
-      if (tCount >= 6) break;
       final tid = safeStr(t['id']);
       final tName = safeStr(t['name']);
       final tCode = safeStr(t['code']);
-      if (tName.toLowerCase().contains(q) ||
-          tid.toLowerCase().contains(q) ||
-          tCode.toLowerCase().contains(q)) {
-        tCount++;
+      final rank = _searchRank(q, tName, [tid, tCode]);
+      if (rank >= 0) {
         final teacherCourses = rows('courses')
             .where((c) => safeStr(c['teacherId']).toLowerCase() == tid.toLowerCase())
             .toList();
@@ -1531,7 +1579,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           );
           return holidayOn(d) == null;
         }).length;
-        hits.add(
+        bucket.add((
+          rank,
           _GlobalSearchHit(
             category: '教师',
             icon: Icons.person_rounded,
@@ -1547,12 +1596,23 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 });
                 go(2);
               } else {
-                final activeFirst = teacherCourses.firstWhere(
-                  (c) => courseMatchesWeek(c, curW),
-                  orElse: () => teacherCourses.isNotEmpty
-                      ? teacherCourses.first
-                      : const {},
-                );
+                // 跳到该教师最近要上的一节课
+                RowData activeFirst = const {};
+                DateTime? soonest;
+                for (final c in teacherCourses) {
+                  final d = _upcomingCourseDate(c);
+                  if (d == null) continue;
+                  if (soonest == null ||
+                      d.isBefore(soonest) ||
+                      (d == soonest &&
+                          safeInt(c['start']) < safeInt(activeFirst['start']))) {
+                    soonest = d;
+                    activeFirst = c;
+                  }
+                }
+                if (activeFirst.isEmpty && teacherCourses.isNotEmpty) {
+                  activeFirst = teacherCourses.first;
+                }
                 if (activeFirst.isNotEmpty) {
                   final rm = _roomById[safeStr(activeFirst['room'])];
                   if (rm != null) {
@@ -1564,30 +1624,31 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               }
             },
           ),
-        );
+        ));
       }
     }
+    hits.addAll(_topHits(bucket, 6));
+    bucket.clear();
 
-    // 4. Courses (independent quota: 8; F-25 targets nearest active date/slot!)
-    int cCount = 0;
+    // 课程：跳到最近一次真正上课的日期与时段（F-25），本学期已上完的排在后面
     for (final c in rows('courses')) {
-      if (cCount >= 8) break;
       final cName = safeStr(c['name']);
       final tName = safeStr(c['teacher']);
       final clsLabel = className(safeStr(c['classId']));
-      if (cName.toLowerCase().contains(q) ||
-          tName.toLowerCase().contains(q) ||
-          clsLabel.toLowerCase().contains(q)) {
-        cCount++;
+      var rank = _searchRank(q, cName, [tName, clsLabel]);
+      if (rank >= 0) {
+        final ended = _upcomingCourseDate(c) == null;
+        if (ended) rank += 10;
         final dIdx = (safeInt(c['day'], 1) - 1).clamp(0, 6);
         final rmId = safeStr(c['room']);
-        hits.add(
+        bucket.add((
+          rank,
           _GlobalSearchHit(
             category: '课程',
             icon: Icons.menu_book_rounded,
             title: '$cName · $tName [${courseWeekBadge(c)}]',
             subtitle:
-                '星期${'一二三四五六日'[dIdx]} ${clock(safeInt(c['start']))}-${clock(safeInt(c['end']))} · ${roomName(rmId)} · $clsLabel',
+                '星期${'一二三四五六日'[dIdx]} ${clock(safeInt(c['start']))}-${clock(safeInt(c['end']))} · ${roomName(rmId)} · $clsLabel${ended ? ' · 本学期已结课' : ''}',
             onSelect: () {
               collapseGlobalSearch();
               final rm = _roomById[rmId];
@@ -1598,19 +1659,27 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               }
             },
           ),
-        );
+        ));
       }
     }
+    hits.addAll(_topHits(bucket, 8));
+    bucket.clear();
 
-    // 5. Announcements (independent quota: 6)
-    int aCount = 0;
-    for (final a in rows('announcements')) {
-      if (aCount >= 6) break;
+    // 公告：同等匹配程度时新的在前，点开后定位到那一条
+    DateTime announcementTime(RowData a) =>
+        DateTime.tryParse(safeStr(a['publishAt'])) ??
+        DateTime.tryParse(safeStr(a['created'])) ??
+        DateTime(1970);
+    final announcements = [...rows('announcements')]
+      ..sort((a, b) => announcementTime(b).compareTo(announcementTime(a)));
+    for (final a in announcements) {
+      final id = safeStr(a['id']);
       final title = safeStr(a['title']);
       final body = safeStr(a['body']);
-      if (title.toLowerCase().contains(q) || body.toLowerCase().contains(q)) {
-        aCount++;
-        hits.add(
+      final rank = _searchRank(q, title, [body]);
+      if (rank >= 0) {
+        bucket.add((
+          rank,
           _GlobalSearchHit(
             category: '公告',
             icon: Icons.campaign_rounded,
@@ -1618,12 +1687,13 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             subtitle: body,
             onSelect: () {
               collapseGlobalSearch();
-              go(6);
+              _openAnnouncement(id);
             },
           ),
-        );
+        ));
       }
     }
+    hits.addAll(_topHits(bucket, 6));
 
     return hits;
   }
