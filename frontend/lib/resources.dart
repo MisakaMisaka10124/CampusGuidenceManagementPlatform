@@ -3652,10 +3652,26 @@ extension Resources on _Campus {
                 photoData.isNotEmpty ? _decodeDataUrlImage(photoData) : null;
 
             Future<void> sendTicket({required bool allowDuplicate}) async {
+              // 与 submit 相同的强制改密门和防重复锁；这里要拿到 409 重复工单的详情，所以不走 submit
+              if (mustChangePassword) {
+                setModalState(() => errMsg = '请先修改初始密码');
+                return;
+              }
+              const lockKey = 'repair-new';
+              if (_inFlightSubmits.contains(lockKey)) return;
+              _inFlightSubmits.add(lockKey);
               setModalState(() {
                 busy = true;
                 errMsg = '';
               });
+              var released = false;
+              void release() {
+                if (!released) {
+                  released = true;
+                  _inFlightSubmits.remove(lockKey);
+                }
+              }
+
               try {
                 await api.send(ApiPaths.repair, {
                   'building': pickedBuilding,
@@ -3675,6 +3691,7 @@ extension Resources on _Campus {
                 );
               } on ApiException catch (e) {
                 if (e.statusCode == 409 && e.data['duplicate'] == true) {
+                  release();
                   if (c.mounted) setModalState(() => busy = false);
                   final proceed = await confirmAction(
                     title: '检测到同位置未完成工单',
@@ -3699,6 +3716,8 @@ extension Resources on _Campus {
                     errMsg = '无法连接服务端，请检查网络后重试';
                   });
                 }
+              } finally {
+                release();
               }
             }
 
