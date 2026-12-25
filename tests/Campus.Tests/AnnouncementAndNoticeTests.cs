@@ -69,6 +69,17 @@ public class AnnouncementAndNoticeTests {
     }
 
     [Fact]
+    public void NonAdminReviewerCannotReviewOwnBooking() {
+        var s = new State();
+        var reviewer = U("t1", "teacher") with { Permissions = "booking:approve" };
+        s.Users.Add(reviewer);
+        var id = Guid.NewGuid();
+        s.Bookings.Add(new Booking(id, "r1", DateOnly.FromDateTime(Now.DateTime).AddDays(1), 600, 660, "研讨", "t1", "待审核", Now, ""));
+        Assert.Throws<InvalidDataException>(() => s.ReviewPendingBooking(id, "已拒绝", reviewer, Now));
+        Assert.Equal("待审核", s.Bookings.Single().Status);
+    }
+
+    [Fact]
     public void PermissionNotifyReachesAdminsAndGrantedUsersOnce() {
         var s = new State();
         s.Users.AddRange([U("admin", "admin"), U("t1", "teacher") with { Permissions = "booking:approve" }, U("t2", "teacher"), U("s1", "student")]);

@@ -4129,6 +4129,7 @@ class State {
         var i = Bookings.FindIndex(b => b.Id == id);
         Store.Check(i >= 0 && Bookings[i].Status == "待审核" && status is "已通过" or "已拒绝", "申请状态已变化或已过期");
         var b = Bookings[i];
+        Store.Check(caller.Role == "admin" || !string.Equals(b.Owner, caller.Name, StringComparison.OrdinalIgnoreCase), "不能审核自己提交的预约，请由其他审核人处理");
         if (status == "已通过") {
             Store.Check(!Conflict(b.Room, b.Date, b.Start, b.End, now, b.Id), "时段存在冲突，无法通过");
             var ownerAcc = FindUser(b.Owner);
