@@ -2971,9 +2971,11 @@ extension Resources on _Campus {
                   const SizedBox(height: 8),
                   // 只统计教学教室：宿舍（房间）与场地不进分母，与后端 IsTeachingRoom 口径一致
                   for (final b in buildings.where(
-                    (b) => rooms.any(
-                      (r) => r['building'] == b['id'] && isTeachingRoom(r),
-                    ),
+                    (b) =>
+                        safeStr(b['kind']) == '教学' &&
+                        rooms.any(
+                          (r) => r['building'] == b['id'] && isTeachingRoom(r),
+                        ),
                   ))
                     Builder(
                       builder: (_) {
