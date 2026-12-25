@@ -368,6 +368,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   final ValueNotifier<int> dataRevision = ValueNotifier<int>(0);
   final ValueNotifier<int> clockRevision = ValueNotifier<int>(0);
   final Set<String> _inFlightSubmits = <String>{};
+  /// 预约/候补提交前因时段状态变化被拦下时暂存的用途，下次打开表单时带回。
+  String _purposeDraft = '';
   Map<String, List<RowData>> _rowsCache = const {};
   Map<String, RowData> _buildingById = const {};
   Map<String, RowData> _roomById = const {};
@@ -1276,6 +1278,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   void _clearPrivateCaches() {
     _authEpoch++;
     _bookingSelection.clear();
+    _purposeDraft = '';
     lastUserImportSummary = '';
     lastUserImportExportToken = '';
     lastUserImportCsvCache = '';
