@@ -1218,6 +1218,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           setState(() {
             data = fresh;
             _rebuildDataIndexes(fresh);
+            // 同一账号被收回疏散权限时清除入口随之消失，覆盖层要一并撤下
+            if (evacActive && !hasPermission('evac:run')) {
+              evacActive = false;
+              evacRoutes = const [];
+            }
             _refreshEvacRoutesIfBuildingsChanged();
             error = '';
             syncStale = false;
