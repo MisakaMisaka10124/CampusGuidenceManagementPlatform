@@ -1,5 +1,6 @@
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -24,6 +25,11 @@ export 'glass_native.dart' if (dart.library.js_interop) 'glass_web.dart'
         saveDarkMode,
         supportsBrowserFileUpload,
         useAppleNativeLiquidGlass;
+
+/// `PointerInterceptor` 只在 Web 上生效：那里三维场景是 iframe，必须靠它挡点击。
+/// iOS 上它会在子树下铺一层全屏 UiKitView，点输入框时触摸落到这层原生视图，焦点被它抢走、键盘随即收起；
+/// 手机上场景视图只接收 Flutter 命中测试落到它身上的触摸，上层控件本身就能挡住。
+const bool interceptScenePointers = kIsWeb;
 
 /// Apple Human Interface Guidelines (Materials & Typography) Design Tokens.
 abstract final class HigTokens {
@@ -926,6 +932,114 @@ class GlassSegmentedControl<T> extends StatelessWidget {
   }
 }
 
+/// 面板标题栏：窄屏时操作按钮换到标题下方，避免标题被挤成竖排；排成一行时按钮按自身宽度贴右端。
+class SectionHeading extends StatelessWidget {
+  final String title;
+  final Widget? action;
+
+  const SectionHeading({super.key, required this.title, this.action});
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final heading = label(
+        title,
+        size: HigTokens.title2,
+        weight: FontWeight.w700,
+      );
+      final act = action;
+      if (act == null) return heading;
+      if (box.maxWidth < 560) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [heading, const SizedBox(height: 10), act],
+        );
+      }
+      // 不能用 Flexible 包按钮：它和标题的 Expanded 平分宽度，按钮会停在面板中间
+      return Row(
+        children: [
+          Expanded(child: heading),
+          const SizedBox(width: 12),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: box.maxWidth * 0.6),
+            child: act,
+          ),
+        ],
+      );
+    },
+  );
+}
+
+/// 常用预约模板一行：标题与地点时段占剩余宽度并省略，「一键发起」和删除按钮始终留在卡片内。
+class BookingTemplateTile extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final VoidCallback onLaunch;
+  final VoidCallback onDelete;
+
+  const BookingTemplateTile({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.onLaunch,
+    required this.onDelete,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = CampusPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+      decoration: BoxDecoration(
+        color: p.cardFill,
+        borderRadius: BorderRadius.circular(HigTokens.rCard),
+        border: Border.all(color: p.glassBorder),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.bookmark_added_outlined, size: 18, color: p.accent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                label(
+                  title,
+                  size: HigTokens.subhead,
+                  weight: FontWeight.w700,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                label(
+                  subtitle,
+                  size: HigTokens.footnote,
+                  color: p.muted,
+                  tabularFigures: true,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          GlassButton(
+            compact: true,
+            primary: true,
+            text: '一键发起',
+            onPressed: onLaunch,
+          ),
+          IconButton(
+            tooltip: '删除模板',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(Icons.close_rounded, size: 18, color: p.muted),
+            onPressed: onDelete,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Illustrated Frosted-Glass Empty State with clear next-step guidance (A9).
 class GlassEmptyState extends StatelessWidget {
   final IconData icon;
@@ -1157,63 +1271,66 @@ class GlassDialog extends StatelessWidget {
       children: actions,
     );
     final body = Material(
-            color: Colors.transparent,
-            child: Glass(
-              radius: HigTokens.rModal,
-              padding: const EdgeInsets.fromLTRB(22, 20, 22, 18),
-              Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          title,
-                          style: TextStyle(
-                            fontSize: HigTokens.title2,
-                            fontWeight: FontWeight.w700,
-                            color: p.ink,
-                          ),
-                        ),
-                      ),
-                      if (titleTrailing != null) ...[
-                        titleTrailing!,
-                        const SizedBox(width: 4),
-                      ],
-                      if (dismissible)
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          tooltip: '关闭',
-                          onPressed: close ?? () => Navigator.of(context).maybePop(),
-                          icon: Icon(Icons.close_rounded, color: p.muted, size: 21),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Flexible(
-                    child: SingleChildScrollView(
-                      child: actionsScroll
-                          ? Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                content,
-                                const SizedBox(height: 18),
-                                actionBar,
-                              ],
-                            )
-                          : content,
+      color: Colors.transparent,
+      child: Glass(
+        radius: HigTokens.rModal,
+        padding: const EdgeInsets.fromLTRB(22, 20, 22, 18),
+        // 弹窗里有输入框：不在其下垫原生 UiKitView，触摸落到原生层会抢走焦点
+        nativeIosGlass: false,
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: HigTokens.title2,
+                      fontWeight: FontWeight.w700,
+                      color: p.ink,
                     ),
                   ),
-                  if (actions.isNotEmpty && !actionsScroll) ...[
-                    const SizedBox(height: 18),
-                    actionBar,
-                  ],
+                ),
+                if (titleTrailing != null) ...[
+                  titleTrailing!,
+                  const SizedBox(width: 4),
                 ],
+                if (dismissible)
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: '关闭',
+                    onPressed: close ?? () => Navigator.of(context).maybePop(),
+                    icon: Icon(Icons.close_rounded, color: p.muted, size: 21),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Flexible(
+              child: SingleChildScrollView(
+                // 键盘升降时只追加/移走尾部按钮，content 始终是第一个子节点，输入框不会被重建而丢焦点
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    content,
+                    if (actionsScroll) ...[
+                      const SizedBox(height: 18),
+                      actionBar,
+                    ],
+                  ],
+                ),
               ),
             ),
-          );
+            if (actions.isNotEmpty && !actionsScroll) ...[
+              const SizedBox(height: 18),
+              actionBar,
+            ],
+          ],
+        ),
+      ),
+    );
     if (mini != null) {
       return ConstrainedBox(
         constraints: BoxConstraints(maxHeight: mini.maxHeight),
@@ -1269,6 +1386,7 @@ Future<String?> showGlassOptionPicker({
         children: [
           Positioned.fill(
             child: PointerInterceptor(
+              intercepting: interceptScenePointers,
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 onTap: () => Navigator.of(c).maybePop(),
@@ -1277,6 +1395,7 @@ Future<String?> showGlassOptionPicker({
             ),
           ),
           PointerInterceptor(
+            intercepting: interceptScenePointers,
             child: Center(
               child: ConstrainedBox(
                 constraints: BoxConstraints(
@@ -1290,6 +1409,7 @@ Future<String?> showGlassOptionPicker({
                     child: Glass(
                       radius: HigTokens.rSheet,
                       padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+                      nativeIosGlass: false,
                       Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,

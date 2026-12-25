@@ -2389,7 +2389,10 @@ extension Resources on _Campus {
       initialDate: initial,
       firstDate: today,
       lastDate: lastDate,
-      builder: (c, child) => PointerInterceptor(child: child!),
+      builder: (c, child) => PointerInterceptor(
+        intercepting: interceptScenePointers,
+        child: child!,
+      ),
     );
     if (d != null) {
       updateView(() {
@@ -3153,100 +3156,54 @@ extension Resources on _Campus {
         if (signed && bookingTemplates.isNotEmpty) ...[
           section(
             '常用预约模板',
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                for (final tpl in bookingTemplates)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 13,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: pal.cardFill,
-                      borderRadius: BorderRadius.circular(HigTokens.rCard),
-                      border: Border.all(color: pal.glassBorder),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.bookmark_added_outlined,
-                          size: 18,
-                          color: pal.accent,
-                        ),
-                        const SizedBox(width: 8),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            label(
-                              tpl.title,
-                              size: HigTokens.subhead,
-                              weight: FontWeight.w700,
-                            ),
-                            label(
-                              '${roomName(tpl.roomId)} · ${clock(tpl.start)}-${clock(tpl.end)}',
-                              size: HigTokens.footnote,
-                              color: pal.muted,
-                              tabularFigures: true,
-                            ),
-                          ],
-                        ),
-                        const SizedBox(width: 10),
-                        GlassButton(
-                          compact: true,
-                          primary: true,
-                          text: '一键发起',
-                          onPressed: () {
-                            final rm = rooms.firstWhere(
-                              (r) => r['id'] == tpl.roomId,
-                              orElse: () => {},
-                            );
-                            if (rm.isEmpty) {
-                              message('模板关联教室不存在');
-                              return;
-                            }
-                            if (!isBookableRoom(rm)) {
-                              message('只有教室、自习室、研讨室和图书馆可以预约');
-                              return;
-                            }
-                            final today = campusToday;
-                            var targetDate = date.isBefore(today) ? today : date;
-                            if (DateTime(
-                                  targetDate.year,
-                                  targetDate.month,
-                                  targetDate.day,
-                                ).isAtSameMomentAs(today) &&
-                                tpl.start <
-                                    (campusNow.hour * 60 + campusNow.minute)) {
-                              targetDate = today.add(const Duration(days: 1));
-                            }
-                            updateView(() {
-                              date = targetDate;
-                              start = tpl.start;
-                              end = tpl.end;
-                              _userPickedSlot = true;
-                            });
-                            reserve(rm, initialPurpose: tpl.purpose);
-                          },
-                        ),
-                        IconButton(
-                          tooltip: '删除模板',
-                          visualDensity: VisualDensity.compact,
-                          icon: Icon(
-                            Icons.close_rounded,
-                            size: 18,
-                            color: pal.muted,
-                          ),
-                          onPressed: () => updateView(() {
-                            persistBookingTemplates([
-                              for (final t in bookingTemplates)
-                                if (!identical(t, tpl)) t,
-                            ]);
-                          }),
-                        ),
-                      ],
+                for (final (i, tpl) in bookingTemplates.indexed)
+                  Padding(
+                    padding: EdgeInsets.only(top: i == 0 ? 0 : 10),
+                    child: BookingTemplateTile(
+                      title: tpl.title,
+                      subtitle:
+                          '${roomName(tpl.roomId)} · ${clock(tpl.start)}-${clock(tpl.end)}',
+                      onLaunch: () {
+                        final rm = rooms.firstWhere(
+                          (r) => r['id'] == tpl.roomId,
+                          orElse: () => {},
+                        );
+                        if (rm.isEmpty) {
+                          message('模板关联教室不存在');
+                          return;
+                        }
+                        if (!isBookableRoom(rm)) {
+                          message('只有教室、自习室、研讨室和图书馆可以预约');
+                          return;
+                        }
+                        final today = campusToday;
+                        var targetDate = date.isBefore(today) ? today : date;
+                        if (DateTime(
+                              targetDate.year,
+                              targetDate.month,
+                              targetDate.day,
+                            ).isAtSameMomentAs(today) &&
+                            tpl.start <
+                                (campusNow.hour * 60 + campusNow.minute)) {
+                          targetDate = today.add(const Duration(days: 1));
+                        }
+                        updateView(() {
+                          date = targetDate;
+                          start = tpl.start;
+                          end = tpl.end;
+                          _userPickedSlot = true;
+                        });
+                        reserve(rm, initialPurpose: tpl.purpose);
+                      },
+                      onDelete: () => updateView(() {
+                        persistBookingTemplates([
+                          for (final t in bookingTemplates)
+                            if (!identical(t, tpl)) t,
+                        ]);
+                      }),
                     ),
                   ),
               ],
