@@ -1094,6 +1094,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         message('分享的路线已失效');
         return;
       }
+      if (CampusNavigator.findRoute(from, to, building(from), building(to)).isEmpty) {
+        message('分享的路线已失效：未找到可行校内步行路线');
+        return;
+      }
       if (page != 0) go(0);
       setState(() {
         routeA = from;
