@@ -9,12 +9,12 @@
 
 ```text
 frontend/
-├── pubspec.yaml                  # 依赖声明、字体（Campus Sans）、三维资产打包配置与版本号（当前 1.2.0+120）
-├── test/                         # 单元与组件测试（flutter test）：账号规则、公告范围、预约模板、Cookie 合并、边缘右滑返回、格式化、键盘弹窗、导航数据、扫码、分享链接、照片压缩、授时
+├── pubspec.yaml                  # 依赖声明、字体（Campus Sans）、三维资产打包配置与版本号（当前 1.2.1+121）
+├── test/                         # 单元与组件测试（flutter test）：账号规则、公告范围、预约模板、Cookie 合并、边缘右滑返回、格式化、键盘弹窗（含输入框焦点保留）、面板标题栏与模板卡片布局、导航数据、扫码、分享链接、照片压缩、授时
 ├── lib/
 │   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含 RBAC hasPermission、O(1) 索引缓存与局部刷新）、锚定小窗（天气/问答/疏散，`showMiniWindow` 与导航等浮层互斥）、全局搜索、通知中心、建筑目录
 │   ├── account_rules.dart        # 姓名（仅中文或英文字母）、大陆手机号、密码（须同时含英文字母和数字）校验
-│   ├── design.dart               # Apple HIG Liquid Glass 设计系统（HigTokens、CampusPalette、Glass、GlassCircleButton、GlassButton、GlassSelectField、GlassSegmentedControl、GlassDialog、GlassSkeletonView、GlassEmptyState）
+│   ├── design.dart               # Apple HIG Liquid Glass 设计系统（HigTokens、CampusPalette、Glass、GlassCircleButton、GlassButton、GlassSelectField、GlassSegmentedControl、GlassDialog、SectionHeading、BookingTemplateTile、GlassSkeletonView、GlassEmptyState；`interceptScenePointers` 决定 `PointerInterceptor` 是否生效）
 │   ├── glass_web.dart            # Web 端深色偏好/预约模板持久化、文本导出(.ics/.csv)、压缩图片上传（报修照片）与深链 URL 读写
 │   ├── glass_native.dart         # 原生端应用私有支持目录偏好/预约模板持久化、文本读取、深链辅助，以及报修拍照/相册选图（`image_picker`）
 │   ├── qr_code.dart              # 零依赖纯 Dart ISO/IEC 18004 二维码编码器与 Apple Liquid Glass 分享弹窗（A8）
@@ -59,7 +59,9 @@ frontend/
   - `GlassCircleButton`：46×46 圆形磨砂浮钮（用于竖屏左上角搜索与首页右上角带未读角标的通知铃铛）。
   - `GlassSelectField`：自绘磨砂弹出菜单，替代原生 `DropdownButton`（彻底避免 Web iframe 吞点击与色板违和）。
   - `GlassSegmentedControl<T>`：Apple 胶囊分段切换器。
-  - `showGlassModal` + `GlassDialog`：统一缩放+淡入回弹磨砂弹窗（全局通知中心、表单、详情、确认框统一使用）。键盘弹起时弹窗贴着键盘上沿、按剩余高度收缩，底部按钮跟内容一起滚动；窄屏浮层与小窗同样扣掉键盘高度（`MediaQuery.viewInsetsOf`）。新增弹窗不要自己处理键盘。
+  - `showGlassModal` + `GlassDialog`：统一缩放+淡入回弹磨砂弹窗（全局通知中心、表单、详情、确认框统一使用）。键盘弹起时弹窗贴着键盘上沿、按剩余高度收缩，底部按钮跟内容一起滚动；窄屏浮层与小窗同样扣掉键盘高度（`MediaQuery.viewInsetsOf`）。新增弹窗不要自己处理键盘。弹窗内容必须始终是滚动区里的第一个子节点（键盘升降只增减尾部按钮），否则输入框会被重建而丢焦点。
+  - `SectionHeading`：面板标题栏，按钮贴右边缘（最宽占 60%），面板宽度小于 560 时按钮移到标题下方；`main.dart` 的 `section()` 已统一使用，新增面板不要自己拼标题行。
+  - `BookingTemplateTile`：预约模板卡片，「一键发起」与删除按钮固定在卡片内，文字单行省略。
   - `GlassSkeletonView` / `GlassEmptyState`：统一加载骨架屏与带行动按钮的引导式空状态。
 
 ---
@@ -72,7 +74,7 @@ frontend/
 | **通知中心** | 仅首页右上角磨砂铃铛（带未读红点角标），点按打开 `showGlassModal`；二级页面不显示 | 同横屏，仅首页右上角显示 |
 | **主导航** | 左侧磨砂玻璃列表（支持折叠为 68px 紧凑图标栏）；管理员置顶「管理工作台」；页面入口后依次为校园导航、天气、智能问答、疏散（需 `evac:run`），后三者从入口旁弹出锚定小窗；明暗切换在侧栏顶部 | 底部 4 入口磨砂胶囊（`课表 / 导航 / 问答 / 更多`）；预约管理、天气、疏散、其余模块、账户与深浅色主题收纳进「更多」二级磨砂菜单 |
 | **系统返回** | `Esc` 关闭搜索 | `PopScope` 按「收起搜索 → 关二级菜单/浮窗 → 返回 3D 场景 → 退出」顺序响应 |
-| **3D 互操作** | 所有浮层与弹窗均包裹 `PointerInterceptor` 防止穿透至 WebGL iframe；动画/悬停期间自动暂停场景重绘省电 | 底部悬浮窗叠加 `SafeArea` 与 `maxHeight` 滚动约束 |
+| **3D 互操作** | 所有浮层与弹窗均包裹 `PointerInterceptor`（仅 Web 生效，由 `interceptScenePointers` 控制，防止穿透至 WebGL iframe；iOS 上它会铺全屏原生视图抢走输入焦点，故不启用，手机上层控件本身即可挡住触摸；三维场景与原生玻璃视图均包在 `ExcludeFocus` 里不抢焦点）；动画/悬停期间自动暂停场景重绘省电 | 底部悬浮窗叠加 `SafeArea` 与 `maxHeight` 滚动约束 |
 
 > **竖屏布局冻结**：竖屏现有布局（左上搜索钮、首页右上铃铛、底部 4 入口胶囊 `课表 / 导航 / 问答 / 更多`，Stage 7 按用户要求调整）不得改动；新增功能按钮一律放进 `main.dart` 中竖屏「更多功能与设置」二级菜单。
 >
@@ -141,7 +143,7 @@ flutter build web --no-web-resources-cdn
 #   iosbranch：    CAMPUS_API=https://your-domain ./build_ios.sh <dev|staging|prod> <simulator|debug|release|ipa>
 # 真机联调（iosbranch）：flutter run -d <设备ID> --dart-define-from-file=config/dev.json
 # 三维场景页面加载失败或原生 WebView 进程反复崩溃（Android 渲染进程最多重建 3 次并退避，iOS 内容进程连续终止 3 次）会通过 onLoadError 通知 Dart 显示重试
-# 版本与构建号：pubspec.yaml 的 version（1.2.0+120）；发布流水线的构建号 = 提交数 × 100 + 运行序号末两位；Flutter / .NET 版本统一在 .github/tool-versions.env
+# 版本与构建号：pubspec.yaml 的 version（1.2.1+121）；发布流水线的构建号 = 提交数 × 100 + 运行序号末两位；Flutter / .NET 版本统一在 .github/tool-versions.env
 # 重新生成三维资产：python3 scripts/build_scene.py（会校验 GLB 结构与材质约定，整目录原子替换 scene-assets）；应用图标：python3 scripts/make_app_icon.py
 # prod release 没有 android/key.properties 时，任何 Gradle 任务（assemble / build / assembleProd / bundleRelease）都会在 preProdReleaseBuild 被拦截
 # macOS 桌面端说明：仓库当前未生成 frontend/macos/ 平台工程，桌面模式默认运行二维交互式校园平面沙盘；
