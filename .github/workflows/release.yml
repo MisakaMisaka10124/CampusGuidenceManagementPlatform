@@ -440,8 +440,17 @@ jobs:
           args=(--title "v${VERSION}" --notes-file ../notes.md --target "${GITHUB_SHA}")
           [[ "${DRAFT}" == "true" ]] && args+=(--draft)
           [[ "${ENV_NAME}" == "staging" ]] && args+=(--prerelease)
-          # 重跑时 Release 已存在：覆盖同名产物，不再因 create 失败中断
+          # 重跑时 Release 已存在：先更新标题、说明和草稿状态，删掉本次产物之外的旧资产，再覆盖上传
           if gh release view "${TAG}" >/dev/null 2>&1; then
+            prerelease=false
+            [[ "${ENV_NAME}" == "staging" ]] && prerelease=true
+            gh release edit "${TAG}" --title "v${VERSION}" --notes-file ../notes.md --target "${GITHUB_SHA}" \
+              --draft="${DRAFT}" --prerelease="${prerelease}"
+            gh release view "${TAG}" --json assets -q '.assets[].name' | while IFS= read -r asset; do
+              if [[ -n "${asset}" && ! -e "./${asset}" ]]; then
+                gh release delete-asset "${TAG}" "${asset}" --yes
+              fi
+            done
             gh release upload "${TAG}" ./* --clobber
           else
             gh release create "${TAG}" "${args[@]}" ./*
