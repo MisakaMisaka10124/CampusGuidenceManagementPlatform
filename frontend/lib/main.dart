@@ -2870,7 +2870,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
                       ),
-                      onChanged: (v) => setState(() => globalSearchQuery = v),
+                      onChanged: (v) => setState(() {
+                        globalSearchQuery = v;
+                        // 删空后结果层直接移除收不到 onExit，悬停暂停要在这里复位
+                        if (v.isEmpty) uiHovering = false;
+                      }),
                       onSubmitted: (v) {
                         final hits = buildGlobalSearchHits(v);
                         if (hits.isNotEmpty) hits.first.onSelect();
@@ -2944,7 +2948,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 enabledBorder: InputBorder.none,
                 focusedBorder: InputBorder.none,
               ),
-              onChanged: (v) => setState(() => globalSearchQuery = v),
+              onChanged: (v) => setState(() {
+                        globalSearchQuery = v;
+                        // 删空后结果层直接移除收不到 onExit，悬停暂停要在这里复位
+                        if (v.isEmpty) uiHovering = false;
+                      }),
               onSubmitted: (v) {
                 final hits = buildGlobalSearchHits(v);
                 if (hits.isNotEmpty) hits.first.onSelect();
