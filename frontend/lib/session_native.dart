@@ -159,9 +159,9 @@ bool sessionPersistenceFailed() =>
     _activeMobileSession?._persistFailed ?? false;
 
 // 原生端只有一个窗口，跨窗口标记无需实现
-void setCrossWindowMark(String key) {}
+void setCrossWindowMark(String key, String token) {}
 
-void clearCrossWindowMark(String key) {}
+void clearCrossWindowMark(String key, String token) {}
 
 bool crossWindowMarkFresh(String key, Duration maxAge) => false;
 
