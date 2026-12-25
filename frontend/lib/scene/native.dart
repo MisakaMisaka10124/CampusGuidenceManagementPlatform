@@ -8,7 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api_config.dart';
 
-const String kSceneAssetVersion = 'v=17';
+const String kSceneAssetVersion = 'v=18';
 
 /// Serves bundled 3D WebGL2 campus assets (`web/scene.html`, `web/scene.js`, `web/scene-assets/*`)
 /// over a local loopback HTTP server (`127.0.0.1:<ephemeral>`) into a hardware-accelerated
