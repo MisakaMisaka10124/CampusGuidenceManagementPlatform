@@ -17,9 +17,12 @@ class CampusScene extends StatefulWidget {
 
 const String _viewType = 'campus-scene';
 bool _factoryRegistered = false;
+int _nextFrameKey = 0;
+final Map<int, web.HTMLIFrameElement> _frames = {};
 
 class _Scene extends State<CampusScene> {
   late final web.HTMLIFrameElement frame;
+  final int _frameKey = _nextFrameKey++;
   late final JSFunction listener;
   String _lastSentPayload = '';
   bool _sceneReady = false;
@@ -32,12 +35,14 @@ class _Scene extends State<CampusScene> {
       ..title = '三维校园'
       ..allowFullscreen = true;
     frame.style.cssText = 'border:0;width:100%;height:100%;display:block';
-    // 工厂全局只注册一次（Flutter Web 不支持注销），每个实例的 iframe 经 creationParams 传入
+    _frames[_frameKey] = frame;
+    // 工厂全局只注册一次（Flutter Web 不支持注销）。creationParams 要经平台通道编码，
+    // 不能直接传 iframe 这种 JS 对象，否则视图创建失败、场景整块空白；这里只传整数编号
     if (!_factoryRegistered) {
       _factoryRegistered = true;
       ui.platformViewRegistry.registerViewFactory(
         _viewType,
-        (int _, {Object? params}) => params! as web.HTMLIFrameElement,
+        (int _, {Object? params}) => _frames[params! as int]!,
       );
     }
     listener = ((web.MessageEvent e) {
@@ -83,11 +88,12 @@ class _Scene extends State<CampusScene> {
   @override
   void dispose() {
     web.window.removeEventListener('message', listener);
+    _frames.remove(_frameKey);
     frame.src = 'about:blank';
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) =>
-      HtmlElementView(viewType: _viewType, creationParams: frame);
+      HtmlElementView(viewType: _viewType, creationParams: _frameKey);
 }
