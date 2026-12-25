@@ -6,6 +6,8 @@
   - iOS 26 分层图标源：frontend/ios/Runner/AppIcon.icon（背景渐变 + 前景分层 PNG，由系统渲染 Liquid Glass 高光）
   - Android 24/25 旧版图标：frontend/android/app/src/main/res/mipmap-*/ic_launcher.png
   （Android 26+ 自适应图标是手写的矢量 XML，不由本脚本生成。）
+  iosbranch / androidbranch 已有 worktree 时，同样写入其 ios/Runner 与 android/app/src/main/res；
+  找不到 worktree 时会提示手动同步。
 
 依赖：Pillow（仅开发期使用，运行时与构建都不需要）。用法：python3 scripts/make_app_icon.py
 """
@@ -13,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 from PIL import Image, ImageDraw
 
@@ -105,12 +108,28 @@ def ios_flat_icons(d):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def main():
+def branch_worktree(branch):
+    """返回已检出该分支的 worktree 路径，没有则返回 None。"""
+    try:
+        out = subprocess.run(["git", "-C", ROOT, "worktree", "list", "--porcelain"],
+                             capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    path = None
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            path = line[len("worktree "):]
+        elif line == f"branch refs/heads/{branch}":
+            return path
+    return None
+
+
+def write_ios(ios):
     # iOS 平面图标：以 Contents.json 为准
-    ios_flat_icons(os.path.join(IOS, "Assets.xcassets/AppIcon.appiconset"))
+    ios_flat_icons(os.path.join(ios, "Assets.xcassets/AppIcon.appiconset"))
 
     # iOS 26 分层图标（Icon Composer 格式）
-    icon = os.path.join(IOS, "AppIcon.icon")
+    icon = os.path.join(ios, "AppIcon.icon")
     os.makedirs(os.path.join(icon, "Assets"), exist_ok=True)
     glyph(1024, 0.56).save(os.path.join(icon, "Assets/glyph.png"))
 
@@ -135,10 +154,26 @@ def main():
         json.dump(spec, f, ensure_ascii=False, indent=2)
         f.write("\n")
 
+
+def write_android(res):
     # Android 旧版（API 24/25）图标
     for dpi, px in {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}.items():
-        os.makedirs(os.path.join(AND, f"mipmap-{dpi}"), exist_ok=True)
-        flat(px, rounded=True).save(os.path.join(AND, f"mipmap-{dpi}/ic_launcher.png"))
+        os.makedirs(os.path.join(res, f"mipmap-{dpi}"), exist_ok=True)
+        flat(px, rounded=True).save(os.path.join(res, f"mipmap-{dpi}/ic_launcher.png"))
+
+
+def main():
+    write_ios(IOS)
+    write_android(AND)
+    for branch, sub, writer in (("iosbranch", "ios/Runner", write_ios),
+                                ("androidbranch", "android/app/src/main/res", write_android)):
+        wt = branch_worktree(branch)
+        target = os.path.join(wt, sub) if wt else None
+        if target and os.path.isdir(target):
+            writer(target)
+            print(f"已写入 {branch}：{target}（请在该 worktree 提交）")
+        else:
+            print(f"警告：未找到 {branch} 的 worktree，图标只更新了 main，请手动同步到 {branch} 的 {sub}")
     print("done")
 
 
