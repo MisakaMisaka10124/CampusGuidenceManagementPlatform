@@ -1127,22 +1127,14 @@ app.MapPost(ApiRoutes.Announce, (AnnounceInput f, HttpContext c) => db.Change(s 
     var annId = Guid.NewGuid();
     int pinned = f.Pinned != 0 ? 1 : 0;
     if (pinned == 1) {
-        Store.Check(s.Announcements.Count(a => a.Pinned == 1) < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
+        Store.Check(s.Announcements.Count(a => a.Pinned == 1 && State.AnnouncementScheduleStatus(a, now) == "已发布") < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
     }
     var ann = new Announcement(annId, f.Title.Trim(), f.Body.Trim(), authorDisplay, now, pinned, authorId, scope, targetVal, pubStr, expStr);
     s.Announcements.Add(ann);
     s.RecordAudit(authorId, authorUser?.Role ?? "teacher", "announce.create", "announcement", annId.ToString(), $"发布公告《{ann.Title}》（范围：{scope}）");
 
     if (State.AnnouncementScheduleStatus(ann, now) == "已发布") {
-        var prefix = pinned == 1 ? "【重要置顶】" : "校园公告：";
-        var summary = f.Body.Trim().Length > 120 ? f.Body.Trim()[..120] + "…" : f.Body.Trim();
-        if (scope == "class") {
-            s.TryNotifyClass(targetVal, "announce", $"{prefix}{f.Title.Trim()}", summary, "announcements", annId.ToString());
-        } else if (scope == "grade") {
-            s.TryNotifyGrade(targetVal, "announce", $"{prefix}{f.Title.Trim()}", summary, "announcements", annId.ToString(), excludeUser: authorId);
-        } else {
-            s.TryNotifyAllUsers("announce", $"{prefix}{f.Title.Trim()}", summary, "announcements", annId.ToString(), excludeUser: authorId);
-        }
+        s.NotifyAnnouncement(ann);
     }
 })).RequireAuthorization();
 
@@ -1163,7 +1155,7 @@ app.MapPost(ApiRoutes.AnnounceUpdate, (AnnounceUpdateInput f, HttpContext c) => 
     int nextPinned = f.Pinned.HasValue ? (f.Pinned.Value != 0 ? 1 : 0) : cur.Pinned;
     Store.Check(c.User.IsInRole("admin") || State.HasPermission(callerUser, "announce:write"), "当前账号已无公告发布权限，无法编辑公告");
     if (nextPinned == 1) {
-        Store.Check(s.Announcements.Count(a => a.Id != cur.Id && a.Pinned == 1) < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
+        Store.Check(s.Announcements.Count(a => a.Id != cur.Id && a.Pinned == 1 && State.AnnouncementScheduleStatus(a, CampusClock.Now) == "已发布") < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
     }
     var (scope, targetVal, pubStr, expStr) = ValidateAnnouncementTargeting(
         s,
@@ -1653,8 +1645,13 @@ management.MapPost(ApiRoutes.AdminUserDelete, (KeyInput f, HttpContext c) => db.
     Store.Check(taughtCount == 0, $"无法删除：该教师名下仍关联 {taughtCount} 门课程，请先改派任课教师或删除对应课程");
     var activeBookCount = s.Bookings.Count(b => string.Equals(b.Owner, user.Name, StringComparison.OrdinalIgnoreCase) && s.IsBookingOccupying(b, CampusClock.Now));
     Store.Check(activeBookCount == 0, $"无法删除：该用户名下仍有 {activeBookCount} 条生效或待审核预约，请先取消相关预约");
-    var activeRepairCount = s.Repairs.Count(r => string.Equals(r.Owner, user.Name, StringComparison.OrdinalIgnoreCase) && r.Status == "处理中");
-    Store.Check(activeRepairCount == 0, $"无法删除：该用户名下仍有 {activeRepairCount} 条处理中的报修，请先处理完毕");
+    var activeRepairCount = s.Repairs.Count(r => string.Equals(r.Owner, user.Name, StringComparison.OrdinalIgnoreCase) && r.Status != "已完成");
+    Store.Check(activeRepairCount == 0, $"无法删除：该用户名下仍有 {activeRepairCount} 条未完成的报修，请先处理完毕");
+    var activeWaitCount = s.Waitlists.Count(w => string.Equals(w.Owner, user.Name, StringComparison.OrdinalIgnoreCase) && w.Status == "候补中");
+    Store.Check(activeWaitCount == 0, $"无法删除：该用户名下仍有 {activeWaitCount} 条候补，请先取消");
+    int historyCount = s.Bookings.Count(b => string.Equals(b.Owner, user.Name, StringComparison.OrdinalIgnoreCase))
+        + s.Repairs.Count(r => string.Equals(r.Owner, user.Name, StringComparison.OrdinalIgnoreCase))
+        + s.Waitlists.Count(w => string.Equals(w.Owner, user.Name, StringComparison.OrdinalIgnoreCase));
     // 疏散预案按创建人姓名判权：账号删除后清空创建人，避免同名新账号继承编辑与删除权限
     for (int k = 0; k < s.EvacuationPlans.Count; k++) {
         if (string.Equals(s.EvacuationPlans[k].CreatedBy, user.Name, StringComparison.OrdinalIgnoreCase)) {
@@ -1679,7 +1676,7 @@ management.MapPost(ApiRoutes.AdminUserDelete, (KeyInput f, HttpContext c) => db.
     s.Repairs.RemoveAll(r => string.Equals(r.Owner, user.Name, StringComparison.OrdinalIgnoreCase));
     s.Users.RemoveAt(idx);
     s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "user.delete", "user", user.Name,
-        $"删除账号「{user.RealName}({user.Name})」（角色 {user.Role}），并清理其历史预约、候补、报修与通知");
+        $"删除账号「{user.RealName}({user.Name})」（角色 {user.Role}），清理历史预约、候补与报修 {historyCount} 条");
 }));
 
 management.MapPost(ApiRoutes.AdminRole, (RoleChange f, HttpContext c) => db.Change(s => {
@@ -1713,6 +1710,10 @@ management.MapPost(ApiRoutes.AdminRole, (RoleChange f, HttpContext c) => db.Chan
     } else {
         nextClassId = "";
     }
+    if (cur.Role == f.Role && string.Equals(cur.ClassId, nextClassId, StringComparison.OrdinalIgnoreCase)) {
+        s.NoOp = true;
+        return;
+    }
 
     s.Users[i] = cur with {
         Role = f.Role,
@@ -1725,7 +1726,10 @@ management.MapPost(ApiRoutes.AdminRole, (RoleChange f, HttpContext c) => db.Chan
 }));
 
 management.MapPost(ApiRoutes.AdminClass, (ClassInput ci, HttpContext c) => db.Change(s => {
-    s.UpsertClass(new SchoolClass(ci.Id, ci.Name, ci.Grade, ci.Department), isEditOnly: ci.IsEdit == true, allowOverwrite: false);
+    if (!s.UpsertClass(new SchoolClass(ci.Id, ci.Name, ci.Grade, ci.Department), isEditOnly: ci.IsEdit == true, allowOverwrite: false)) {
+        s.NoOp = true;
+        return;
+    }
     s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", ci.IsEdit == true ? "class.update" : "class.create", "class", (ci.Id ?? "").Trim(),
         $"{(ci.IsEdit == true ? "修改" : "新增")}班级「{ci.Name}」（{ci.Grade} · {ci.Department}）");
 }));
@@ -1744,6 +1748,12 @@ management.MapPost(ApiRoutes.AdminClassDelete, (KeyInput f, HttpContext http) =>
         }
     }
     var removedClass = s.Classes[idx];
+    for (int k = 0; k < s.Announcements.Count; k++) {
+        var ann = s.Announcements[k];
+        if (ann.TargetScope == "class" && string.Equals(ann.TargetValue, removedClass.Id, StringComparison.OrdinalIgnoreCase)) {
+            s.Announcements[k] = ann with { TargetValue = $"已删除:{removedClass.Id}" };
+        }
+    }
     s.Classes.RemoveAt(idx);
     s.RecordAudit(http.User.Identity?.Name ?? "admin", "admin", "class.delete", "class", removedClass.Id, $"删除班级「{removedClass.Name}」");
 }));
@@ -1851,18 +1861,26 @@ management.MapPost(ApiRoutes.AdminBuildingDelete, (KeyInput f, HttpContext c) =>
     Store.Check(rmCnt == 0, $"无法删除建筑：该建筑下仍有 {rmCnt} 间教室，请先删除关联教室");
     var rpCnt = s.Repairs.Count(r => r.Building == actualId && r.Status != "已完成");
     Store.Check(rpCnt == 0, $"无法删除建筑：该建筑仍有 {rpCnt} 条未完成报修工单");
-    s.Repairs.RemoveAll(r => r.Building == actualId);
-    s.EvacuationPlans.RemoveAll(p => p.BuildingId == actualId);
+    int removedRepairs = s.Repairs.RemoveAll(r => r.Building == actualId);
+    int removedPlans = s.EvacuationPlans.RemoveAll(p => p.BuildingId == actualId);
     var removedBuilding = s.Buildings[idx];
     s.Buildings.RemoveAt(idx);
-    s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "building.delete", "building", actualId, $"删除建筑「{removedBuilding.Name}」");
+    s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "building.delete", "building", actualId,
+        $"删除建筑「{removedBuilding.Name}」，一并删除已完成报修 {removedRepairs} 条、疏散预案 {removedPlans} 份");
 }));
 
 management.MapPost(ApiRoutes.AdminRoom, (Room r, HttpContext c) => db.Change(s => {
-    bool existed = s.Rooms.Any(x => string.Equals(x.Id, (r.Id ?? "").Trim(), StringComparison.OrdinalIgnoreCase));
-    s.UpsertRoom(r);
-    s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", existed ? "room.update" : "room.create", "room", (r.Id ?? "").Trim(),
-        $"{(existed ? "修改" : "新增")}教室 {r.Building} · {r.Name}（{r.Capacity} 座）");
+    int countBefore = s.Rooms.Count;
+    if (!s.UpsertRoom(r)) { s.NoOp = true; return; }
+    // 空 Id 时按「同楼同名」命中已有教室，审计要按实际结果记 create 或 update
+    bool created = s.Rooms.Count > countBefore;
+    var saved = created
+        ? s.Rooms[^1]
+        : s.Rooms.First(x => string.IsNullOrWhiteSpace(r.Id)
+            ? x.Building == r.Building && string.Equals(x.Name, r.Name.Trim(), StringComparison.OrdinalIgnoreCase)
+            : string.Equals(x.Id, r.Id.Trim(), StringComparison.OrdinalIgnoreCase));
+    s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", created ? "room.create" : "room.update", "room", saved.Id,
+        $"{(created ? "新增" : "修改")}教室 {saved.Building} · {saved.Name}（{saved.Capacity} 座）");
 }));
 
 management.MapPost(ApiRoutes.AdminRoomDelete, (KeyInput f, HttpContext c) => db.Change(s => {
@@ -1875,6 +1893,8 @@ management.MapPost(ApiRoutes.AdminRoomDelete, (KeyInput f, HttpContext c) => db.
     Store.Check(bkCnt == 0, $"无法删除教室：该教室有 {bkCnt} 条待审或已生效预约，请先取消预约");
     var rpCnt = s.Repairs.Count(r => r.Room == rid && r.Status != "已完成");
     Store.Check(rpCnt == 0, $"无法删除教室：该教室有未完成报修工单");
+    var wlCnt = s.Waitlists.Count(w => w.Room == rid && w.Status == "候补中");
+    Store.Check(wlCnt == 0, $"无法删除教室：该教室还有 {wlCnt} 条候补，请先取消");
     // Clean up completed repair logs and historical bookings/waitlists referencing this room so zero orphans remain (F-13)
     s.Repairs.RemoveAll(r => r.Room == rid);
     s.Waitlists.RemoveAll(w => w.Room == rid);
@@ -2281,7 +2301,7 @@ app.MapGet(ApiRoutes.AdminAudit, (HttpContext c) => {
     var q = (c.Request.Query["q"].ToString() ?? "").Trim();
     var actionFilter = (c.Request.Query["action"].ToString() ?? "").Trim();
     var actorFilter = (c.Request.Query["actor"].ToString() ?? "").Trim();
-    int limit = Math.Clamp(int.TryParse(c.Request.Query["limit"], out var l) ? l : 150, 10, 500);
+    int limit = Math.Clamp(int.TryParse(c.Request.Query["limit"], out var l) ? l : 150, 1, 500);
     return Results.Ok(db.Read(s => {
         IEnumerable<AuditLogEntry> items = s.AuditLogs;
         if (!string.IsNullOrEmpty(actionFilter)) {
@@ -2297,8 +2317,9 @@ app.MapGet(ApiRoutes.AdminAudit, (HttpContext c) => {
                 || x.Actor.Contains(q, StringComparison.OrdinalIgnoreCase)
                 || x.TargetId.Contains(q, StringComparison.OrdinalIgnoreCase));
         }
-        var list = items.OrderByDescending(x => x.Created).Take(limit).ToArray();
-        return new { total = s.AuditLogs.Count, count = list.Length, items = list };
+        var matched = items.ToList();
+        var list = matched.OrderByDescending(x => x.Created).Take(limit).ToArray();
+        return new { total = matched.Count, count = list.Length, items = list };
     }));
 }).RequireAuthorization();
 
@@ -2345,6 +2366,10 @@ management.MapPost(ApiRoutes.AdminUserPermissions, (UserPermissionsInput f, Http
     }
 
     bool roleOrPermChanged = cur.Role != nextRole || cur.Permissions != nextPerms;
+    if (!roleOrPermChanged && string.Equals(cur.ClassId, nextClassId, StringComparison.OrdinalIgnoreCase)) {
+        s.NoOp = true;
+        return;
+    }
     s.Users[idx] = cur with {
         Role = nextRole,
         ClassId = nextClassId,
@@ -3703,6 +3728,34 @@ class State {
         return matches[0];
     }
 
+    public void NotifyAnnouncement(Announcement ann) {
+        var prefix = ann.Pinned == 1 ? "【重要置顶】" : "校园公告：";
+        var summary = ann.Body.Length > 120 ? ann.Body[..120] + "…" : ann.Body;
+        var id = ann.Id.ToString();
+        if (ann.TargetScope == "class") {
+            TryNotifyClass(ann.TargetValue, "announce", $"{prefix}{ann.Title}", summary, "announcements", id);
+        } else if (ann.TargetScope == "grade") {
+            TryNotifyGrade(ann.TargetValue, "announce", $"{prefix}{ann.Title}", summary, "announcements", id, excludeUser: ann.AuthorId);
+        } else {
+            TryNotifyAllUsers("announce", $"{prefix}{ann.Title}", summary, "announcements", id, excludeUser: ann.AuthorId);
+        }
+    }
+
+    /// 定时公告到点后补发通知；只补最近一天内到点的，避免老库升级后把历史公告全部重发一遍。
+    public int NotifyDueScheduledAnnouncements(DateTimeOffset now) {
+        int sent = 0;
+        foreach (var ann in Announcements) {
+            if (!CampusClock.TryParseExpectedEnd(ann.PublishAt, out var pubDt) || pubDt > now || now - pubDt > TimeSpan.FromDays(1)) continue;
+            if (AnnouncementScheduleStatus(ann, now) != "已发布") continue;
+            var id = ann.Id.ToString();
+            if (Notifications.Any(n => n.Kind == "announce" && n.TargetId == id)) continue;
+            int before = Notifications.Count;
+            NotifyAnnouncement(ann);
+            if (Notifications.Count > before) sent++;
+        }
+        return sent;
+    }
+
     public static string AnnouncementScheduleStatus(Announcement a, DateTimeOffset now) {
         if (CampusClock.TryParseExpectedEnd(a.PublishAt, out var pubDt) && pubDt > now) return "待发布";
         if (CampusClock.TryParseExpectedEnd(a.ExpiresAt, out var expDt) && expDt <= now) return "已下架";
@@ -3711,15 +3764,16 @@ class State {
 
     public static bool AnnouncementMatchesUser(string scope, string targetValue, Account? user, string userGrade) {
         if (string.IsNullOrEmpty(scope) || string.Equals(scope, "all", StringComparison.OrdinalIgnoreCase)) return true;
+        bool isClass = string.Equals(scope, "class", StringComparison.OrdinalIgnoreCase);
+        bool isGrade = string.Equals(scope, "grade", StringComparison.OrdinalIgnoreCase);
+        if (!isClass && !isGrade) return false;
         if (user == null || user.Role == "disabled") return false;
-        if (user.Role is "admin" or "teacher") return true;
-        if (string.Equals(scope, "class", StringComparison.OrdinalIgnoreCase)) {
+        // 定向公告只筛学生；教职工和各类管理角色都要能看到，便于核对和跟进
+        if (user.Role != "student") return true;
+        if (isClass) {
             return !string.IsNullOrEmpty(targetValue) && string.Equals(user.ClassId, targetValue, StringComparison.OrdinalIgnoreCase);
         }
-        if (string.Equals(scope, "grade", StringComparison.OrdinalIgnoreCase)) {
-            return !string.IsNullOrEmpty(targetValue) && string.Equals(userGrade, targetValue, StringComparison.OrdinalIgnoreCase);
-        }
-        return true;
+        return !string.IsNullOrEmpty(targetValue) && string.Equals(userGrade, targetValue, StringComparison.OrdinalIgnoreCase);
     }
 
     public List<string> AuditCalendarAndSemesterImpact(DateTimeOffset now, bool notifyOwners = false) {
@@ -3746,7 +3800,7 @@ class State {
             if (hol != null) {
                 holidayBookingConflicts++;
                 if (notifyOwners) {
-                    TryNotifyUser(
+                    TryNotifyUserOnce(
                         b.Owner,
                         "booking",
                         $"校历停课假期提醒：{hol.Title}",
@@ -3759,7 +3813,7 @@ class State {
             if (owner?.Role != "admin" && roomMap.TryGetValue(b.Room, out var rm) && IsTeachingRoom(rm) && exm != null) {
                 examBookingConflicts++;
                 if (notifyOwners) {
-                    TryNotifyUser(
+                    TryNotifyUserOnce(
                         b.Owner,
                         "booking",
                         $"校历考试周冲突提醒：{exm.Title}",
@@ -3779,6 +3833,13 @@ class State {
             warnings.Add($"检测到 {examBookingConflicts} 条非管理员教学楼预约落入考试周区间，请管理员核查是否需要取消或改期");
         }
         return warnings;
+    }
+
+    /// 同一收件人、同一对象、同一标题只提醒一次（校历反复编辑时不重复打扰）。
+    public void TryNotifyUserOnce(string recipient, string kind, string title, string body, string targetPage, string targetId) {
+        if (Notifications.Any(n => n.TargetId == targetId && n.Title == title
+            && string.Equals(n.Recipient, recipient, StringComparison.OrdinalIgnoreCase))) return;
+        TryNotifyUser(recipient, kind, title, body, targetPage, targetId);
     }
 
     public void TryNotifyUser(string recipient, string kind, string title, string body, string targetPage, string targetId = "") {
@@ -3958,12 +4019,16 @@ class State {
         }
         // Sweep all active waitlists so freed slots from expired bookings OR expired maintenance repairs are promoted
         mutations += SweepAndPromoteAllWaitlists(now);
+        mutations += NotifyDueScheduledAnnouncements(now);
         UnversionedMutations += mutations;
         return mutations;
     }
 
     /// 本次事务里 sweep 产生、但调用方未必会 bump 的变更数；Store.Change 据此补 bump，保证各端能感知。
     public int UnversionedMutations;
+
+    /// 编辑发现提交内容与现状完全相同时置位：Store.Change 不落库、不涨版本。
+    public bool NoOp;
 
     /// 周均教学分钟数：只算教学教室里周一至周五的课，单/双周课按半周计；宿舍、场地与周末课不进来。
     public double WeeklyTeachingMinutes(IEnumerable<Course> courses) {
@@ -4185,7 +4250,14 @@ class State {
             var normalized = new Room(canonicalId, r.Building, r.Floor, nameTrim, r.Capacity, kindTrim, eqTrim);
             if (existingIdx >= 0) {
                 if (Rooms[existingIdx] == normalized) return false;
+                var oldBuilding = Rooms[existingIdx].Building;
                 Rooms[existingIdx] = normalized;
+                // 教室换楼后，挂在它下面的报修也要跟着换，否则按楼筛报修会漏掉
+                if (oldBuilding != normalized.Building) {
+                    for (int k = 0; k < Repairs.Count; k++) {
+                        if (Repairs[k].Room == canonicalId) Repairs[k] = Repairs[k] with { Building = normalized.Building };
+                    }
+                }
                 return true;
             }
             // Support idempotent/explicit-ID creation (e.g. batch import with pre-assigned ID)
@@ -5118,6 +5190,9 @@ class Store : IDisposable {
             var old = Load();
             var next = Clone(old);
             edit(next);
+            if (next.NoOp && next.UnversionedMutations == 0) {
+                return Results.Ok(new { version = old.Version, updatedAt = old.UpdatedAt });
+            }
             if (bumpVersion || (next.UnversionedMutations > 0 && next.Version == old.Version)) next.TouchVersion();
             Save(old, next);
             return Results.Ok(new { version = next.Version, updatedAt = next.UpdatedAt });
