@@ -261,7 +261,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   viewingWeek = currentAcademicWeek;
                                 });
                                 if (c.mounted) setModalState(() {});
-                                message('学期配置已更新，全校周次已重新推算');
+                                message('学期设置已更新');
                               }
                             },
                           ),
@@ -356,7 +356,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 _ => '校历事件',
                               },
                               style: TextStyle(
-                                fontSize: 12,
+                                fontSize: HigTokens.footnote,
                                 fontWeight: FontWeight.w700,
                                 color: ev['kind'] == 'holiday'
                                     ? pal.warnColor
@@ -376,7 +376,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 ),
                                 label(
                                   '${safeStr(ev['startDate'])} 至 ${safeStr(ev['endDate'])}',
-                                  size: 12.5,
+                                  size: HigTokens.footnote,
                                   color: pal.muted,
                                   tabularFigures: true,
                                 ),
@@ -663,7 +663,7 @@ extension WorkbenchAndTimetable on _Campus {
                       child: Center(
                         child: label(
                           '节次 / 星期',
-                          size: 12.5,
+                          size: HigTokens.footnote,
                           color: pal.muted,
                           weight: FontWeight.w700,
                         ),
@@ -1147,7 +1147,7 @@ extension WorkbenchAndTimetable on _Campus {
                         child: Text(
                           '${safeStr(hol['title'])} · 停课',
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: HigTokens.footnote,
                             fontWeight: FontWeight.w700,
                             color: pal.warnColor,
                           ),
@@ -1227,7 +1227,7 @@ extension WorkbenchAndTimetable on _Campus {
                   ),
                 ),
                 child: label(
-                  '${day(cellDate)} 处于「${safeStr(holiday['title'])}」期间，本日课程按校历停课。',
+                  '${day(cellDate)} 为「${safeStr(holiday['title'])}」，停课',
                   size: 13.5,
                   color: pal.warnColor,
                   weight: FontWeight.w700,
@@ -1301,7 +1301,7 @@ extension WorkbenchAndTimetable on _Campus {
   Future<void> confirmDeleteCourse(RowData c) async {
     final ok = await confirmAction(
       title: '确认删除课程',
-      body: '确定要删除《${safeStr(c['name'])}》（${className(safeStr(c['classId']))} · ${roomName(safeStr(c['room']))}）吗？关联师生将收到课表变更通知。',
+      body: '确定删除《${safeStr(c['name'])}》吗？',
       confirmText: '确认删除',
     );
     if (ok && await submit(ApiPaths.adminCourseDelete, {'id': c['id']})) {
@@ -1651,7 +1651,7 @@ extension WorkbenchAndTimetable on _Campus {
                                     child: Text(
                                       untilLabel,
                                       style: TextStyle(
-                                        fontSize: 12,
+                                        fontSize: HigTokens.footnote,
                                         fontWeight: FontWeight.w700,
                                         color: pal.freeColor,
                                       ),
@@ -1799,7 +1799,7 @@ extension WorkbenchAndTimetable on _Campus {
             ),
             const SizedBox(height: 2),
             label(title, size: HigTokens.subhead, weight: FontWeight.w700),
-            label(sub, size: 12, color: pal.muted),
+            label(sub, size: HigTokens.footnote, color: pal.muted),
           ],
         ),
       ),
@@ -2042,7 +2042,7 @@ extension WorkbenchAndTimetable on _Campus {
   Future<bool> _fetchAndCopyOneTimePasswordCsv() async {
     if (lastUserImportCsvCache.isNotEmpty) {
       await Clipboard.setData(ClipboardData(text: lastUserImportCsvCache));
-      message('已从本会话缓存复制初始密码 CSV 到剪贴板');
+      message('已复制初始密码');
       return true;
     }
     if (lastUserImportExportToken.isEmpty) {
@@ -2061,7 +2061,7 @@ extension WorkbenchAndTimetable on _Campus {
         lastUserImportExportToken = '';
       });
       await Clipboard.setData(ClipboardData(text: csv));
-      message('已获取并复制一次性初始密码 CSV 到剪贴板（服务端凭证已自动销毁）');
+      message('已复制初始密码，只能获取这一次');
       return true;
     } catch (e) {
       message(e.toString().replaceFirst('Exception: ', ''));
@@ -2153,7 +2153,7 @@ extension WorkbenchAndTimetable on _Campus {
                         ? '✓ 第${r['row']}行 ${r['name']}（${r['realName']} · ${r['role']}）成功 · ${r['initialPassword']}'
                         : '✗ 第${r['row']}行 ${r['name']} 失败：${r['error']}',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: HigTokens.footnote,
                       fontWeight: FontWeight.w600,
                       color: r['ok'] == true ? pal.freeColor : pal.busyColor,
                     ),
@@ -2197,7 +2197,7 @@ extension WorkbenchAndTimetable on _Campus {
                         ? '✓ 第${r['row']}行 [${r['key']}]：${r['message']}'
                         : '✗ 第${r['row']}行 [${r['key']}] 失败：${r['message']}',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: HigTokens.footnote,
                       fontWeight: FontWeight.w600,
                       color: r['ok'] == true ? pal.freeColor : pal.busyColor,
                     ),
@@ -2242,7 +2242,7 @@ extension WorkbenchAndTimetable on _Campus {
                         ? '✓ 第${r['row']}行 [${r['key']}]：${r['message']}'
                         : '✗ 第${r['row']}行 [${r['key']}] 失败：${r['message']}',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: HigTokens.footnote,
                       fontWeight: FontWeight.w600,
                       color: r['ok'] == true ? pal.freeColor : pal.busyColor,
                     ),
@@ -2290,7 +2290,7 @@ extension WorkbenchAndTimetable on _Campus {
               final ok = await confirmAction(
                 title: '确认关闭导入窗口？',
                 body:
-                    '本次注册生成的初始密码尚未通过一次性 CSV 导出（10 分钟内有效且仅可导出一次）。关闭后仍可在管理工作台点击「查看上次导入报告」获取，确定现在关闭吗？',
+                    '初始密码还没有复制，10 分钟内可在「查看上次导入报告」中获取。确定关闭吗？',
                 confirmText: '仍要关闭',
               );
               if (!ok || !c.mounted) return;
@@ -2313,7 +2313,7 @@ extension WorkbenchAndTimetable on _Campus {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   label(
-                    '格式说明：每行一条记录，字段用英文逗号分隔；仅支持批量注册 student/teacher（管理员账号须单独创建）。初始密码不随 JSON 返回，请在完成后点击「获取初始密码」。',
+                    '每行一个账号，字段用英文逗号分隔，只能导入学生和教师',
                     size: 13,
                     color: pal.muted,
                   ),
@@ -2344,7 +2344,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 await Clipboard.setData(
                                   const ClipboardData(text: templateCsv),
                                 );
-                                message('已复制 CSV 模板到剪贴板，请按需修改真实数据后粘贴');
+                                message('已复制模板');
                               },
                       ),
                       GlassButton(
@@ -2474,7 +2474,7 @@ extension WorkbenchAndTimetable on _Campus {
                                     ? '✓ 第${r['row']}行 ${r['name']}（${r['realName']} · ${r['role']}）成功 · ${r['initialPassword']}'
                                     : '✗ 第${r['row']}行 ${r['name']} 失败：${r['error']}',
                                 style: TextStyle(
-                                  fontSize: 12.5,
+                                  fontSize: HigTokens.footnote,
                                   fontWeight: FontWeight.w600,
                                   color: r['ok'] == true
                                       ? pal.freeColor
@@ -2788,20 +2788,6 @@ extension WorkbenchAndTimetable on _Campus {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: pal.cardFill,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: pal.glassBorder),
-                    ),
-                    child: label(
-                      '• 幂等与冲突规则：重复导入完全相同的课程将自动幂等跳过不产生重复项；同一教室同一时段在「单周」与「双周」可分别排入不同课程互不冲突。',
-                      size: 12.5,
-                      color: pal.muted,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
                   TextField(
                     controller: semStartCtrl,
                     enabled: !busy,
@@ -2837,7 +2823,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 await Clipboard.setData(
                                   const ClipboardData(text: templateCourseCsv),
                                 );
-                                message('已复制 CSV 课表模板到剪贴板，请替换为真实课表后粘贴');
+                                message('已复制模板');
                               },
                       ),
                       GlassButton(
@@ -2930,7 +2916,7 @@ extension WorkbenchAndTimetable on _Campus {
                                     ? '✓ 第${r['row']}行 [${r['key']}]：${r['message']}'
                                     : '✗ 第${r['row']}行 [${r['key']}] 失败：${r['message']}',
                                 style: TextStyle(
-                                  fontSize: 12.5,
+                                  fontSize: HigTokens.footnote,
                                   fontWeight: FontWeight.w600,
                                   color: r['ok'] == true
                                       ? pal.freeColor
@@ -3142,12 +3128,6 @@ extension WorkbenchAndTimetable on _Campus {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  label(
-                    '按「班级 → 教室 → 课程」顺序逐条校验写入：已存在相同班级编号或同一建筑下同名教室时自动执行幂等资料更新。',
-                    size: 13,
-                    color: pal.muted,
-                  ),
-                  const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -3174,7 +3154,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 await Clipboard.setData(
                                   const ClipboardData(text: sampleJson),
                                 );
-                                message('已复制 JSON 模板到剪贴板，请修改后粘贴');
+                                message('已复制模板');
                               },
                       ),
                       GlassButton(
@@ -3238,7 +3218,7 @@ extension WorkbenchAndTimetable on _Campus {
                               ? '✓ 第${r['row']}行 [${r['key']}]：${r['message']}'
                               : '✗ 第${r['row']}行 [${r['key']}] 失败：${r['message']}',
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: HigTokens.footnote,
                             fontWeight: FontWeight.w600,
                             color: r['ok'] == true ? pal.freeColor : pal.busyColor,
                           ),
@@ -3533,7 +3513,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 padding: const EdgeInsets.only(top: 2),
                                 child: label(
                                   '• ${safeStr(cr['name'])} · ${roomName(safeStr(cr['room']))} · ${className(safeStr(cr['classId']))} · ${clock(safeInt(cr['start']))}-${clock(safeInt(cr['end']))}',
-                                  size: 12.5,
+                                  size: HigTokens.footnote,
                                   color: pal.ink,
                                   tabularFigures: true,
                                 ),
@@ -3541,7 +3521,7 @@ extension WorkbenchAndTimetable on _Campus {
                             if (affectedCourses.length > 4)
                               label(
                                 '… 另有 ${affectedCourses.length - 4} 门课程受影响',
-                                size: 12.5,
+                                size: HigTokens.footnote,
                                 color: pal.muted,
                               ),
                           ],
@@ -3638,7 +3618,7 @@ extension WorkbenchAndTimetable on _Campus {
                                     ),
                                     label(
                                       '${buildingName(safeStr(pl['buildingId']))} → ${assemblyChoices[safeStr(pl['assemblyPoint'])] ?? safeStr(pl['assemblyPoint'])} · 半径 ${((pl['blockRadius'] as num?) ?? 60).round()}m',
-                                      size: 12,
+                                      size: HigTokens.footnote,
                                       color: pal.muted,
                                     ),
                                   ],
@@ -3857,7 +3837,7 @@ extension WorkbenchAndTimetable on _Campus {
                 if (score > 0 && score <= 100 && safeStr(it['kind']) == 'room')
                   label(
                     '匹配 ${score.round()}分',
-                    size: 12,
+                    size: HigTokens.footnote,
                     color: pal.muted,
                     weight: FontWeight.w600,
                   ),
@@ -3865,13 +3845,13 @@ extension WorkbenchAndTimetable on _Campus {
             ),
             if (safeStr(it['subtitle']).isNotEmpty) ...[
               const SizedBox(height: 3),
-              label(safeStr(it['subtitle']), size: 12.5, color: pal.muted),
+              label(safeStr(it['subtitle']), size: HigTokens.footnote, color: pal.muted),
             ],
             if (reasons.isNotEmpty) ...[
               const SizedBox(height: 5),
               label(
                 '依据：${reasons.join(' · ')}',
-                size: 12,
+                size: HigTokens.footnote,
                 color: pal.ink,
               ),
             ],
@@ -4015,7 +3995,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 safeStr(qaResult!['degradeReason']).isNotEmpty) ...[
                               label(
                                 safeStr(qaResult!['degradeReason']),
-                                size: 11.5,
+                                size: HigTokens.footnote,
                                 color: pal.warnColor,
                               ),
                               const SizedBox(height: 8),
@@ -4030,7 +4010,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 in (qaResult!['citations'] as List? ?? const []))
                               label(
                                 '• $cite',
-                                size: 11.5,
+                                size: HigTokens.footnote,
                                 color: pal.muted,
                               ),
                           ],
@@ -4096,11 +4076,11 @@ extension WorkbenchAndTimetable on _Campus {
                     ),
                     if (recNote.isNotEmpty) ...[
                       const SizedBox(height: 8),
-                      label(recNote, size: 12, color: pal.muted),
+                      label(recNote, size: HigTokens.footnote, color: pal.muted),
                     ],
                     const SizedBox(height: 8),
                     if (recItems.isEmpty && !recBusy)
-                      label('暂无满足条件的空闲教学教室，请尝试调低座位数或更换时段。', size: 13, color: pal.muted),
+                      label('没有空闲教室', size: HigTokens.subhead, color: pal.muted),
                     for (final item in recItems) buildResultCard(item, c),
                   ] else if (tab == 'insights') ...[
                     if (loadingInsights)
@@ -4114,7 +4094,7 @@ extension WorkbenchAndTimetable on _Campus {
                       label('异常状态预警', size: 13.5, weight: FontWeight.w700),
                       const SizedBox(height: 6),
                       if ((insightsData!['alerts'] as List? ?? const []).isEmpty)
-                        label('当前未检出异常闲置、高峰拥堵或超期报修预警。', size: 12.5, color: pal.muted),
+                        label('暂无预警', size: HigTokens.subhead, color: pal.muted),
                       for (final rawA in (insightsData!['alerts'] as List? ?? const []))
                         Builder(
                           builder: (_) {
@@ -4135,7 +4115,7 @@ extension WorkbenchAndTimetable on _Campus {
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
                                         label('[${safeStr(a['category'])}] ${safeStr(a['title'])}', size: 13, weight: FontWeight.w700),
-                                        label(safeStr(a['detail']), size: 12, color: pal.muted),
+                                        label(safeStr(a['detail']), size: HigTokens.footnote, color: pal.muted),
                                       ],
                                     ),
                                   ),
@@ -4173,7 +4153,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   label('[${safeStr(o['category'])}] ${safeStr(o['title'])}', size: 13, weight: FontWeight.w700),
-                                  label(safeStr(o['detail']), size: 12, color: pal.muted),
+                                  label(safeStr(o['detail']), size: HigTokens.footnote, color: pal.muted),
                                 ],
                               ),
                             );
@@ -4184,7 +4164,7 @@ extension WorkbenchAndTimetable on _Campus {
                       if (safeStr(insightsData!['estimationNotice']).isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 2, bottom: 6),
-                          child: label(safeStr(insightsData!['estimationNotice']), size: 11.5, color: pal.muted),
+                          child: label(safeStr(insightsData!['estimationNotice']), size: HigTokens.footnote, color: pal.muted),
                         ),
                       for (final rawB in (insightsData!['buildingUtilization'] as List? ?? const []))
                         Builder(
@@ -4194,7 +4174,7 @@ extension WorkbenchAndTimetable on _Campus {
                               padding: const EdgeInsets.only(bottom: 5),
                               child: label(
                                 '${safeStr(b['buildingName'])} · 利用率 ${b['utilizationPct']}% · 课表门次 ${b['courseCount']} · 估算日人流 ${b['estimatedDailyVisits']} 人次',
-                                size: 12.5,
+                                size: HigTokens.footnote,
                                 color: pal.ink,
                                 tabularFigures: true,
                               ),
@@ -4417,7 +4397,7 @@ extension WorkbenchAndTimetable on _Campus {
                   ),
                   if (errMsg.isNotEmpty) ...[
                     const SizedBox(height: 8),
-                    label(errMsg, size: 12.5, color: pal.busyColor),
+                    label(errMsg, size: HigTokens.footnote, color: pal.busyColor),
                   ],
                   if (analysis != null) ...[
                     const SizedBox(height: 12),
@@ -4446,7 +4426,7 @@ extension WorkbenchAndTimetable on _Campus {
                               padding: const EdgeInsets.only(top: 4),
                               child: label(
                                 '• [${safeStr(cf['type'])}] ${safeStr(cf['detail'])}',
-                                size: 12.5,
+                                size: HigTokens.footnote,
                                 color: pal.ink,
                               ),
                             ),
@@ -4473,7 +4453,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     label(safeStr(p['label']), size: 13, weight: FontWeight.w700),
-                                    label(safeStr(p['reason']), size: 12, color: pal.muted),
+                                    label(safeStr(p['reason']), size: HigTokens.footnote, color: pal.muted),
                                   ],
                                 ),
                               ),
@@ -4593,7 +4573,11 @@ extension WorkbenchAndTimetable on _Campus {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           label(
-                            '${safeStr(report?['semesterName'])} · 预约审批通过率 ${sum['approvalRatePct']}% · 报修平均满意度 ${sum['avgRepairRating']}/5（${sum['ratedRepairs']} 份评价）',
+                            [
+                              safeStr(report?['semesterName']),
+                              '预约通过率 ${sum['approvalRatePct']}%',
+                              if (safeInt(sum['ratedRepairs']) > 0) '报修满意度 ${sum['avgRepairRating']}/5',
+                            ].join(' · '),
                             size: 13,
                             color: pal.muted,
                           ),
@@ -4618,7 +4602,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      label(kv.$1, size: 11.5, color: pal.muted),
+                                      label(kv.$1, size: HigTokens.footnote, color: pal.muted),
                                       label(kv.$2, size: 16, weight: FontWeight.w700, tabularFigures: true),
                                     ],
                                   ),
@@ -4639,12 +4623,12 @@ extension WorkbenchAndTimetable on _Campus {
                                       Expanded(
                                         child: label(
                                           '${safeStr(b['buildingName'])}（${b['roomCount']}间 · ${b['courseCount']}门课 · ${b['bookingCount']}预约 · ${b['openRepairs']}未结报修）',
-                                          size: 12.5,
+                                          size: HigTokens.footnote,
                                         ),
                                       ),
                                       label(
                                         '${b['utilizationPct']}%',
-                                        size: 12.5,
+                                        size: HigTokens.footnote,
                                         weight: FontWeight.w700,
                                         tabularFigures: true,
                                       ),
@@ -4679,7 +4663,7 @@ extension WorkbenchAndTimetable on _Campus {
                                     ),
                                     child: label(
                                       '${safeStr(rc['category'])}：${rc['total']} 单 · 未结 ${rc['open']}',
-                                      size: 12,
+                                      size: HigTokens.footnote,
                                     ),
                                   ),
                               ],
@@ -4708,7 +4692,7 @@ extension WorkbenchAndTimetable on _Campus {
                       message('已开始下载统计报表：$saved');
                     } else {
                       await Clipboard.setData(ClipboardData(text: csv));
-                      message('当前终端不支持直接保存文件，已将统计报表 CSV 内容复制到剪贴板');
+                      message('无法保存文件，报表已复制到剪贴板');
                     }
                   } catch (e) {
                     message(e.toString().replaceFirst('Exception: ', ''));
@@ -4831,7 +4815,7 @@ extension WorkbenchAndTimetable on _Campus {
                   else if (err.isNotEmpty)
                     label(err, color: pal.busyColor)
                   else if (items.isEmpty)
-                    label('暂无匹配的审计日志记录。', size: 13, color: pal.muted)
+                    label('暂无日志', size: HigTokens.subhead, color: pal.muted)
                   else
                     for (final row in items.take(60))
                       Container(
@@ -4849,20 +4833,20 @@ extension WorkbenchAndTimetable on _Campus {
                               children: [
                                 label(
                                   '[${safeStr(row['action'])}] ${safeStr(row['actor'])} (${safeStr(row['actorRole'])})',
-                                  size: 12.5,
+                                  size: HigTokens.footnote,
                                   weight: FontWeight.w700,
                                 ),
                                 const Spacer(),
                                 label(
                                   formatTimestamp(row['created']),
-                                  size: 11.5,
+                                  size: HigTokens.footnote,
                                   color: pal.muted,
                                   tabularFigures: true,
                                 ),
                               ],
                             ),
                             const SizedBox(height: 3),
-                            label(safeStr(row['summary']), size: 12.5, color: pal.ink),
+                            label(safeStr(row['summary']), size: HigTokens.footnote, color: pal.ink),
                           ],
                         ),
                       ),
@@ -4938,7 +4922,7 @@ extension WorkbenchAndTimetable on _Campus {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (note.isNotEmpty) label(note, size: 12.5, color: pal.muted),
+                  if (note.isNotEmpty) label(note, size: HigTokens.footnote, color: pal.muted),
                   const SizedBox(height: 10),
                   if (supports)
                     Row(
@@ -4986,7 +4970,7 @@ extension WorkbenchAndTimetable on _Campus {
                   else if (err.isNotEmpty)
                     label(err, color: pal.busyColor)
                   else if (items.isEmpty)
-                    label('当前尚无历史快照，点击上方即可生成 WAL 安全快照。', size: 13, color: pal.muted)
+                    label('暂无快照', size: HigTokens.subhead, color: pal.muted)
                   else
                     for (final snap in items)
                       Container(
@@ -5006,7 +4990,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   label(safeStr(snap['name']), size: 13, weight: FontWeight.w700),
                                   label(
                                     '${(safeInt(snap['sizeBytes']) / 1024).toStringAsFixed(1)} KB · ${formatTimestamp(snap['createdAt'])}',
-                                    size: 12,
+                                    size: HigTokens.footnote,
                                     color: pal.muted,
                                     tabularFigures: true,
                                   ),
@@ -5038,7 +5022,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   : () async {
                                       final ok = await confirmAction(
                                         title: '确认执行数据库事务回滚',
-                                        body: '将从快照「${safeStr(snap['name'])}」恢复全库数据。系统在回滚前会自动创建一份 pre-restore 保护快照；回滚后所有用户（包括您）的登录会话都会失效，需要重新登录。确定继续吗？',
+                                        body: '将恢复到快照「${safeStr(snap['name'])}」，恢复后所有人需要重新登录。确定继续吗？',
                                         confirmText: '确认回滚',
                                       );
                                       if (!ok || !c.mounted) return;
@@ -5126,7 +5110,7 @@ extension WorkbenchAndTimetable on _Campus {
                 children: [
                   label(
                     '当前学期：$semesterName',
-                    size: 12.5,
+                    size: HigTokens.footnote,
                     color: pal.muted,
                   ),
                   const SizedBox(height: 10),
@@ -5175,7 +5159,7 @@ extension WorkbenchAndTimetable on _Campus {
                         ),
                         child: label(
                           '${safeStr(a['semesterName'])} · 课程${a['courseCount']} · 预约${a['bookingCount']} · 报修${a['repairCount']} · 归档人 ${safeStr(a['archivedBy'])} (${formatTimestamp(a['created'])})',
-                          size: 12,
+                          size: HigTokens.footnote,
                           color: pal.ink,
                         ),
                       ),
@@ -5296,7 +5280,7 @@ extension WorkbenchAndTimetable on _Campus {
                             weight: FontWeight.w700,
                           ),
                           const SizedBox(height: 3),
-                          label(safeStr(ssoInfo!['note']), size: 12, color: pal.muted),
+                          label(safeStr(ssoInfo!['note']), size: HigTokens.footnote, color: pal.muted),
                         ],
                       ),
                     ),
@@ -5386,7 +5370,7 @@ extension WorkbenchAndTimetable on _Campus {
                             text: '复制密钥',
                             onPressed: () async {
                               await Clipboard.setData(ClipboardData(text: freshPlainKey));
-                              message('已复制 X-API-Key（明文仅展示一次，请妥善保存）');
+                              message('已复制密钥，只显示这一次');
                             },
                           ),
                         ],
@@ -5394,12 +5378,12 @@ extension WorkbenchAndTimetable on _Campus {
                     ),
                   ],
                   const SizedBox(height: 10),
-                  label('已签发只读密钥', size: 12.5, color: pal.muted),
+                  label('已签发只读密钥', size: HigTokens.footnote, color: pal.muted),
                   const SizedBox(height: 6),
                   if (loading)
                     const Center(child: CircularProgressIndicator(strokeWidth: 2))
                   else if (keys.isEmpty)
-                    label('暂无有效 API 密钥。', size: 12.5, color: pal.muted)
+                    label('暂无密钥', size: HigTokens.subhead, color: pal.muted)
                   else
                     for (final k in keys)
                       Container(
@@ -5419,7 +5403,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   label('${safeStr(k['name'])} (${safeStr(k['keyPrefix'])})', size: 13, weight: FontWeight.w700),
                                   label(
                                     '范围 ${safeStr(k['scope'])} · 创建 ${formatTimestamp(k['created'])}${safeStr(k['lastUsed']).isNotEmpty ? ' · 最近使用 ${formatTimestamp(k['lastUsed'])}' : ''}',
-                                    size: 11.5,
+                                    size: HigTokens.footnote,
                                     color: pal.muted,
                                   ),
                                 ],
@@ -5594,7 +5578,7 @@ extension WorkbenchAndTimetable on _Campus {
                           value: llmEnabled,
                           onChanged: (v) => setModalState(() => llmEnabled = v),
                           title: label('启用外部大模型润色', size: 13.5, weight: FontWeight.w600),
-                          subtitle: label('当前密钥状态：$keySource', size: 12, color: pal.muted),
+                          subtitle: label(keySource, size: HigTokens.footnote, color: pal.muted),
                         ),
                         TextField(
                           controller: llmEpCtrl,

@@ -916,7 +916,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       }
     } catch (_) {
       if (showNotice && mounted) {
-        message('气象服务暂不可用，已切换至离线默认晴朗模式');
+        message('天气服务暂不可用');
       }
     }
   }
@@ -1172,7 +1172,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     _clearLocalAuthView();
     final synced = await refresh();
     if (!serverOk) {
-      message('本地登录状态已清除（离线退出），联网后将自动同步访客数据');
+      message('已退出登录');
     } else if (!synced) {
       message('已退出登录（访客模式），但刷新公开数据失败，请稍后重试');
     } else {
@@ -1192,7 +1192,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     final normalizedPath = path.trim().replaceFirst(RegExp(r'^/+'), '');
     if (mustChangePassword &&
         !ApiPaths.passwordGateExempt.contains(normalizedPath)) {
-      message('当前账号需先修改初始密码，完成修改后方可执行业务操作');
+      message('请先修改初始密码');
       changePassword(forced: true);
       return false;
     }
@@ -2707,7 +2707,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                               child: Text(
                                                 h.category,
                                                 style: TextStyle(
-                                                  fontSize: 11,
+                                                  fontSize: HigTokens.footnote,
                                                   fontWeight: FontWeight.w700,
                                                   color: pal.muted,
                                                 ),
@@ -2758,7 +2758,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                       child: Text(
                                         h.badge!,
                                         style: TextStyle(
-                                          fontSize: 12,
+                                          fontSize: HigTokens.footnote,
                                           fontWeight: FontWeight.w700,
                                           color: h.badgeColor,
                                         ),
@@ -4407,7 +4407,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                   const SizedBox(height: 4),
                                   label(
                                     formatTimestamp(a['created']),
-                                    size: 12,
+                                    size: HigTokens.footnote,
                                     color: pal.muted,
                                     tabularFigures: true,
                                   ),
@@ -4560,7 +4560,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                                 const SizedBox(height: 5),
                                                 label(
                                                   formatTimestamp(n['created']),
-                                                  size: 12,
+                                                  size: HigTokens.footnote,
                                                   color: pal.muted,
                                                   tabularFigures: true,
                                                 ),
@@ -4681,7 +4681,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     if (await confirmAction(
                       title: '确认删除建筑',
                       body:
-                          '确定要删除「${safeStr(liveB['name'])}」吗？若该建筑下仍有教室或未完成报修工单，系统将自动拦截保护。',
+                          '确定删除「${safeStr(liveB['name'])}」吗？',
                       confirmText: '确认删除',
                     )) {
                       if (await submit(ApiPaths.adminBuildingDelete, {'id': bid})) {

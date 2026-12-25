@@ -2579,7 +2579,7 @@ management.MapGet(ApiRoutes.AdminConfig, () => Results.Ok(db.Read(s => {
         llmEndpoint = s.LlmEndpoint,
         llmModel = s.LlmModel,
         llmKeyConfigured = hasStoredKey || hasEnvKey,
-        llmKeySource = hasStoredKey ? "DataProtection加密存储" : (hasEnvKey ? "环境变量 CAMPUS_LLM_API_KEY" : "未配置（使用本地规则引擎）")
+        llmKeySource = hasStoredKey ? "已保存" : (hasEnvKey ? "已从环境变量读取" : "未设置")
     };
 })));
 
