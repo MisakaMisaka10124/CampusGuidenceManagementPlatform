@@ -56,6 +56,21 @@ public sealed class CampusCliTests {
         Assert.Contains("b2201", outText);
         Assert.DoesNotContain("b1101", outText);
         Assert.DoesNotContain("b1102", outText);
+
+        var byName = ReadOnlyKnowledgeService.ExecuteCli(snap, "rooms free --date 2026-03-11 --start 14:00 --end 15:00 --building 第二教学楼");
+        Assert.Equal(outText, byName);
+        var byShortName = ReadOnlyKnowledgeService.ExecuteCli(snap, "rooms free --date 2026-03-11 --start 14:00 --end 15:00 --building 第二");
+        Assert.Equal(outText, byShortName);
+        Assert.StartsWith("error:", ReadOnlyKnowledgeService.ExecuteCli(snap, "rooms free --date 2026-03-11 --start 14:00 --end 15:00 --building 第三"));
+    }
+
+    [Fact]
+    public void RoomNamesWithBracketsAreAccepted() {
+        var s = Base();
+        s.Rooms.Add(new Room("b1201", "b1", 2, "201 软件开发实验室（二）", 40, "实验室", "计算机"));
+        var r = ReadOnlyKnowledgeService.ExecuteCli(s.ToReadOnlySnapshot(null, Now), "room schedule \"软件开发实验室（二）\"");
+        Assert.DoesNotContain("error:", r);
+        Assert.Contains("b1201", r);
     }
 
     [Fact]

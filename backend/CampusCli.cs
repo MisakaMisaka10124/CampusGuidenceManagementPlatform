@@ -12,15 +12,15 @@ static partial class ReadOnlyKnowledgeService {
 可用只读命令（每行一条，以「$ 」开头；日期 YYYY-MM-DD 或 today/tomorrow，时间 HH:MM）：
 $ help
 $ calendar [--date D]                         某天的教学周、考试周、假期与校历事件
-$ rooms free --date D --start HH:MM --end HH:MM [--seats N] [--projector] [--board] [--equip 关键词] [--building 建筑ID]（只列该楼）
+$ rooms free --date D --start HH:MM --end HH:MM [--seats N] [--projector] [--board] [--equip 关键词] [--building 建筑名称]（只列该楼）
 $ room schedule <教室ID或名称> [--date D]       某教室当天的课程、预约与维修
 $ teacher schedule <教师姓名或账号> [--date D]   不带日期时列出整学期周课表
 $ class schedule <班级ID或名称> [--date D]
 $ building info <建筑ID或名称>                  楼层、教室数与教学周利用率
 $ bookings mine                               当前账号自己的预约
-$ repairs list [--building 建筑ID]             处理中/待处理的报修（按权限可见范围）
+$ repairs list [--building 建筑名称]             处理中/待处理的报修（按权限可见范围）
 $ announcements [--limit N]
-$ stats utilization [--building 建筑ID]         教学周利用率（与分析报表同一公式）
+$ stats utilization [--building 建筑名称]         教学周利用率（与分析报表同一公式）
 """;
 
     static readonly Dictionary<string, (string[] Subs, string[] Options, string[] Flags)> CliGrammar = new() {
@@ -38,7 +38,8 @@ $ stats utilization [--building 建筑ID]         教学周利用率（与分析
     };
 
     static bool CliAllowedChar(char ch) =>
-        char.IsLetterOrDigit(ch) || ch is ' ' or '-' or ':' or '.' or '_' or '/' or '#' or '·' or '"';
+        char.IsLetterOrDigit(ch) || ch is ' ' or '-' or ':' or '.' or '_' or '/' or '#' or '·' or '"'
+            or '(' or ')' or '（' or '）' or '、';
 
     /// 解析一行命令；任何不在白名单里的字符、未知命令或参数都直接报错，不做「尽量理解」。
     internal static bool TryParseCli(string line, out string error, out (string Verb, string? Sub, List<string> Args, Dictionary<string, string?> Options) parsed) {
@@ -136,6 +137,12 @@ $ stats utilization [--building 建筑ID]         教学周利用率（与分析
         return Math.Clamp(n, min, max);
     }
 
+    /// --building 同时接受建筑 ID 和名称（「A座」「A座教学楼」都解析到同一栋），模型不必知道内部 ID。
+    static string? CliBuildingId(CampusReadOnlySnapshot snap, Dictionary<string, string?> o) {
+        if (!o.TryGetValue("building", out var raw) || string.IsNullOrWhiteSpace(raw)) return null;
+        return CliResolve(snap.Buildings, raw.Trim(), x => x.Id, x => x.Name, "建筑").Id;
+    }
+
     static string CliArg(List<string> args, string what) {
         if (args.Count == 0) throw new CliError($"缺少{what}");
         return string.Join(" ", args);
@@ -183,7 +190,7 @@ $ stats utilization [--building 建筑ID]         教学周利用率（与分析
                 int start = CliTime(o, "start"), end = CliTime(o, "end");
                 if (end <= start) throw new CliError("--end 必须晚于 --start");
                 o.TryGetValue("equip", out var equip);
-                o.TryGetValue("building", out var bid);
+                var bid = CliBuildingId(snap, o);
                 var scope = string.IsNullOrEmpty(bid)
                     ? snap
                     : snap with { Rooms = snap.Rooms.Where(r => string.Equals(r.Building, bid, StringComparison.OrdinalIgnoreCase)).ToList() };
@@ -247,7 +254,7 @@ $ stats utilization [--building 建筑ID]         教学周利用率（与分析
             }
 
             case "repairs": {
-                o.TryGetValue("building", out var bid);
+                var bid = CliBuildingId(snap, o);
                 var list = snap.Repairs.Where(r => r.Status != "已完成" && (string.IsNullOrEmpty(bid) || r.Building == bid))
                     .OrderByDescending(r => r.Created).Take(15).ToList();
                 if (list.Count == 0) return "没有可见的未完成报修";
@@ -268,7 +275,7 @@ $ stats utilization [--building 建筑ID]         教学周利用率（与分析
             }
 
             case "stats": {
-                o.TryGetValue("building", out var bid);
+                var bid = CliBuildingId(snap, o);
                 var buildings = snap.Buildings.Where(b => string.IsNullOrEmpty(bid) || b.Id == bid).ToList();
                 if (buildings.Count == 0) throw new CliError($"没有找到建筑「{bid}」");
                 foreach (var b in buildings) {
@@ -336,6 +343,7 @@ $ stats utilization [--building 建筑ID]         教学周利用率（与分析
 你是校园数字孪生平台的只读查询助手。你不能直接访问数据库，只能通过下面的只读命令查询数据。
 需要数据时，只输出命令行（每行以「$ 」开头，一次最多 {CliMaxCommandsPerRound} 条），不要输出其他内容；系统会把结果发回给你。
 拿到足够信息后，直接用中文给出最终回答（不超过 300 字，不要再包含以「$ 」开头的行），只依据命令输出作答，查不到就如实说明，不得编造。
+最终回答面向普通师生：建筑和房间只写名称（如「A座教学楼 201-203」），不要出现括号里的内部编号、命令、参数名或查询过程，也不要写「提示」「注意」一类的说明。
 当前校园时间：{snap.CampusNow:yyyy-MM-dd HH:mm}（{DayName(today.DayOfWeek == DayOfWeek.Sunday ? 7 : (int)today.DayOfWeek)}），当前用户角色：{snap.CallerRole}。
 {CliManual}
 """;
