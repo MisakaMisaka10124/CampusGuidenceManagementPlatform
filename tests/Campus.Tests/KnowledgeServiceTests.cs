@@ -112,6 +112,16 @@ public class KnowledgeServiceTests {
         Assert.All(a.Proposals, p => Assert.Contains("周次截至第 16 周", p.Reason));
     }
     [Fact]
+    public void ExamWeekRecommendKeepsLibrary() {
+        var s = Base();
+        s.Rooms.Add(new Room("lib1", "b1", 2, "阅览室", 120, "图书馆", "投影"));
+        var snap = s.ToReadOnlySnapshot(null, Now);
+        var items = ReadOnlyKnowledgeService.RecommendRooms(snap, new RoomRecommendRequest("2026-06-23", 600, 660, 0, false, false, null, null, 10), out var notice);
+        Assert.Equal(["lib1"], items.Select(i => i.RoomId).ToArray());
+        Assert.Contains("考试周", notice);
+    }
+
+    [Fact]
     public void RecommendSkipsNonBookableRoomsAndRejectsBadDate() {
         var s = Base();
         s.Buildings.Add(new Building("arts", "艺体中心", "文体", 3, 20, 20));

@@ -712,9 +712,11 @@ static partial class ReadOnlyKnowledgeService {
                 notice = $"今日 {Clock(realNow)} 之前的时间已过去，已从当前时刻起计算空闲";
             }
         }
+        // 考试周只收教学用房，图书馆等照常开放
+        bool examBlocksTeaching = false;
         if (snap.CallerRole != "admin" && ExamOn(snap, date) is { } exam) {
-            notice = $"{date:yyyy-MM-dd} 处于考试周「{exam.Title}」，教学教室统一用于考场，暂不开放预约";
-            return [];
+            examBlocksTeaching = true;
+            notice = $"{date:yyyy-MM-dd} 处于考试周「{exam.Title}」，教学教室统一用于考场，以下仅列出图书馆等仍开放预约的空间";
         }
         if (HolidayOn(snap, date) is { } holiday) {
             notice = $"{date:yyyy-MM-dd} 为停课假期「{holiday.Title}」，以下结果仅反映排课/预约占用，教学楼是否开放请以学校通知为准";
@@ -735,6 +737,7 @@ static partial class ReadOnlyKnowledgeService {
         var scored = new List<AiStructuredItem>();
         foreach (var r in snap.Rooms) {
             if (!IsBookableRoom(snap, r)) continue;
+            if (examBlocksTeaching && IsTeachingRoom(r)) continue;
             if (r.Capacity < minSeats) continue;
             if (req.NeedProjector && !r.Equipment.Contains("投影", StringComparison.OrdinalIgnoreCase)) continue;
             if (req.NeedBoard && !r.Equipment.Contains("白板", StringComparison.OrdinalIgnoreCase) && !r.Equipment.Contains("黑板", StringComparison.OrdinalIgnoreCase)) continue;
