@@ -694,6 +694,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   /// 后端给审核人和 analytics:read 下发全校预约与报修，页面按「全校」口径展示。
   bool get seesAllBookings => canApproveBookings || hasPermission('analytics:read');
   bool get seesAllRepairs => canManageRepairs || hasPermission('analytics:read');
+  bool get canOpenWorkbench =>
+      signed && (admin || hasPermission('analytics:read') || hasPermission('audit:read'));
   int get unreadNotifications => safeInt(data?['unreadNotifications']);
 
   DateTime get campusNow => timeSync.campusNow;
@@ -785,14 +787,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     if (!signed || currentRole.isEmpty) {
       return const [0, 1, 2, 3, 5];
     }
-    if (admin) {
+    if (canOpenWorkbench) {
       return const [6, 0, 1, 2, 3, 4, 5];
     }
     return const [0, 1, 2, 3, 4, 5];
   }
 
   String pageTitle(int i) => switch ((currentRole, i)) {
-    (_, 6) => '管理工作台',
+    ('admin', 6) => '管理工作台',
+    (_, 6) => '工作台',
     ('admin', 1) => '全校课表',
     ('admin', 2) => '教室管理',
     ('admin', 3) => '预约审核',
@@ -1169,7 +1172,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             }
             // Allow visitors to view guided sign-in pages for Timetable (2) & Bookings (4); reset Repair (5) or Admin Workbench (7) when unauthorized
             if ((page == 5 && fresh['user'] == null) ||
-                (page == 7 && fresh['admin'] != true)) {
+                (page == 7 && !canOpenWorkbench)) {
               page = 0;
               _targetPage = 0;
               reveal.value = 0;
@@ -1316,6 +1319,18 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     _clearLocalAuthView();
     final synced = await refresh();
     message(synced ? '已退出登录' : '已退出登录，公开数据刷新失败');
+  }
+
+  /// 复制到剪贴板并提示；部分浏览器或系统拒绝写剪贴板时给出失败提示而不是抛错。
+  Future<bool> copyText(String text, String okMessage) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      message(okMessage);
+      return true;
+    } catch (_) {
+      message('复制失败，请手动选中内容复制');
+      return false;
+    }
   }
 
   void message(String s) {
@@ -3840,7 +3855,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 onTap: () => openQrScanner(allowCamera: true),
               ),
               const SizedBox(height: 9),
-              if (admin) ...[
+              if (canOpenWorkbench) ...[
                 featureTile(
                   icon: Icons.space_dashboard_rounded,
                   title: '管理工作台',

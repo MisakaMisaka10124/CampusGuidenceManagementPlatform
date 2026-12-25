@@ -238,23 +238,37 @@ extension WorkbenchAndTimetable on _Campus {
                                     '学期总周数',
                                     initial: '$totalSemesterWeeks',
                                     numeric: true,
+                                    minValue: 4,
+                                    maxValue: 30,
                                   ),
                                   _Field(
                                     'examStartWeek',
                                     '考试周起始周次',
                                     initial: '$examStartWeek',
                                     numeric: true,
+                                    minValue: 1,
+                                    maxValue: 31,
                                   ),
                                 ],
                               );
-                              if (f != null &&
-                                  await submit(ApiPaths.adminSemester, {
+                              if (f == null) return;
+                              final weeks = int.tryParse(f['totalWeeks'] ?? '');
+                              final examW = int.tryParse(f['examStartWeek'] ?? '');
+                              final startText = (f['startDate'] ?? '').trim();
+                              if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(startText) ||
+                                  DateTime.tryParse(startText) == null) {
+                                message('开学日期请按 YYYY-MM-DD 填写');
+                                return;
+                              }
+                              if (weeks == null || examW == null || examW > weeks + 1) {
+                                message('考试周起始周须在 1 至 ${(weeks ?? 30) + 1} 之间');
+                                return;
+                              }
+                              if (await submit(ApiPaths.adminSemester, {
                                     'name': f['name'],
-                                    'startDate': f['startDate'],
-                                    'totalWeeks': int.parse(f['totalWeeks']!),
-                                    'examStartWeek': int.parse(
-                                      f['examStartWeek']!,
-                                    ),
+                                    'startDate': startText,
+                                    'totalWeeks': weeks,
+                                    'examStartWeek': examW,
                                   })) {
                                 updateView(() {
                                   _userPinnedWeek = false;
@@ -416,7 +430,11 @@ extension WorkbenchAndTimetable on _Campus {
                                   _Field(
                                     'kind',
                                     '事件类型',
-                                    initial: safeStr(ev['kind'], 'holiday'),
+                                    // 未知类型按校级活动编辑，不能悄悄变成停课假期
+                                    initial: const {'holiday', 'exam', 'event'}
+                                            .contains(safeStr(ev['kind']))
+                                        ? safeStr(ev['kind'])
+                                        : 'event',
                                     options: const {
                                       'holiday': '法定节假日',
                                       'exam': '集中考试周',
@@ -445,6 +463,12 @@ extension WorkbenchAndTimetable on _Campus {
                               color: pal.busyColor,
                             ),
                             onPressed: () async {
+                              final sure = await confirmAction(
+                                title: '删除校历项',
+                                body: '确定删除「${safeStr(ev['title'])}」吗？',
+                                confirmText: '删除',
+                              );
+                              if (!sure) return;
                               if (await submit(ApiPaths.adminCalendarDelete, {
                                 'id': ev['id'],
                               })) {
@@ -1372,7 +1396,9 @@ extension WorkbenchAndTimetable on _Campus {
     final todayStr = day(campusToday);
     final isTodaySelected = day(date) == todayStr;
     final nowMin = campusNow.hour * 60 + campusNow.minute;
-    final minValidStart = (((nowMin + 29) ~/ 30) * 30).clamp(480, 1290);
+    final rawValidStart = ((nowMin + 29) ~/ 30) * 30;
+    final todayOver = isTodaySelected && rawValidStart > 1290;
+    final minValidStart = rawValidStart.clamp(480, 1290);
     final checkStart = isTodaySelected
         ? math.max(start.clamp(480, 1290), minValidStart)
         : start.clamp(480, 1290);
@@ -1524,14 +1550,24 @@ extension WorkbenchAndTimetable on _Campus {
                             updateView(() => finderNeedBoard = v),
                       ),
                       label(
-                        slotAlreadyPast
-                            ? '当前所选日期及起始时段已过，请切换至明日或更晚日期'
-                            : '共匹配到 ${candidates.length} 间教学教室',
+                        todayOver
+                            ? '今天的可用时段已结束，可查看明天'
+                            : slotAlreadyPast
+                            ? '所选时段已过，请换个日期'
+                            : '共匹配到 ${candidates.length} 间教室',
                         size: 13.5,
                         color: slotAlreadyPast ? pal.warnColor : pal.muted,
                       ),
                     ],
                   ),
+                  if (!slotAlreadyPast && checkStart != start.clamp(480, 1290)) ...[
+                    const SizedBox(height: 8),
+                    label(
+                      '${clock(start.clamp(480, 1290))} 已过，按 ${clock(checkStart)} 起查询',
+                      size: 13,
+                      color: pal.muted,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1539,10 +1575,23 @@ extension WorkbenchAndTimetable on _Campus {
             if (candidates.isEmpty)
               Container(
                 decoration: panel(context),
-                child: GlassEmptyState(
+                child: todayOver
+                    ? GlassEmptyState(
+                        icon: Icons.nights_stay_outlined,
+                        title: '今天的可用时段已结束',
+                        actionText: '查看明天',
+                        actionIcon: Icons.arrow_forward_rounded,
+                        onAction: () => updateView(() {
+                          date = campusToday.add(const Duration(days: 1));
+                          _userPickedSlot = true;
+                          start = 480;
+                          end = (start + finderDurationMin).clamp(30, 1410);
+                        }),
+                      )
+                    : GlassEmptyState(
                   icon: Icons.search_off_rounded,
-                  title: '未找到满足连续时长与设备要求的空教室',
-                  actionText: '放宽找房条件',
+                  title: '没有符合条件的空教室',
+                  actionText: '放宽条件',
                   actionIcon: Icons.refresh_rounded,
                   onAction: () => updateView(() {
                     date = campusToday;
@@ -1702,12 +1751,52 @@ extension WorkbenchAndTimetable on _Campus {
 
   Widget adminWorkbenchPage() {
     if (!admin) {
+      if (!canOpenWorkbench) {
+        return section(
+          '管理工作台',
+          const GlassEmptyState(
+            icon: Icons.admin_panel_settings_outlined,
+            title: '当前账号没有工作台权限',
+          ),
+        );
+      }
       return section(
-        '管理工作台',
-        const GlassEmptyState(
-          icon: Icons.admin_panel_settings_outlined,
-          title: '仅管理员可访问管理工作台',
-          subtitle: '请使用管理员账号登录',
+        '工作台',
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            GlassButton(
+              primary: true,
+              icon: Icons.auto_awesome_outlined,
+              text: '问答助手',
+              onPressed: openAiAssistantModal,
+            ),
+            if (hasPermission('analytics:read'))
+              GlassButton(
+                icon: Icons.bar_chart_rounded,
+                text: '统计报表',
+                onPressed: openAnalyticsModal,
+              ),
+            if (hasPermission('audit:read'))
+              GlassButton(
+                icon: Icons.policy_outlined,
+                text: '操作日志',
+                onPressed: openAuditLogsModal,
+              ),
+            if (canWriteCourses || teacher)
+              GlassButton(
+                icon: Icons.fact_check_outlined,
+                text: '排课冲突',
+                onPressed: openConflictAssistantModal,
+              ),
+            if (hasPermission('evac:run'))
+              GlassButton(
+                icon: Icons.emergency_share_rounded,
+                text: '应急疏散推演',
+                onPressed: openEvacuationDrillModal,
+              ),
+          ],
         ),
       );
     }
@@ -2041,9 +2130,7 @@ extension WorkbenchAndTimetable on _Campus {
 
   Future<bool> _fetchAndCopyOneTimePasswordCsv() async {
     if (lastUserImportCsvCache.isNotEmpty) {
-      await Clipboard.setData(ClipboardData(text: lastUserImportCsvCache));
-      message('已复制初始密码');
-      return true;
+      return copyText(lastUserImportCsvCache, '已复制初始密码');
     }
     if (lastUserImportExportToken.isEmpty) {
       message('一次性初始密码导出凭证已使用或已过期，如需发放请通过「用户管理 → 重置密码」单独重置');
@@ -2060,9 +2147,7 @@ extension WorkbenchAndTimetable on _Campus {
         lastUserImportCsvCache = csv;
         lastUserImportExportToken = '';
       });
-      await Clipboard.setData(ClipboardData(text: csv));
-      message('已复制初始密码，只能获取这一次');
-      return true;
+      return await copyText(csv, '已复制初始密码，只能获取这一次');
     } catch (e) {
       message(e.toString().replaceFirst('Exception: ', ''));
       return false;
@@ -2130,14 +2215,9 @@ extension WorkbenchAndTimetable on _Campus {
                         icon: Icons.copy_all_rounded,
                         text: '复制脱敏报告',
                         onPressed: () async {
-                          await Clipboard.setData(
-                            ClipboardData(
-                              text: _formatUserImportReportCsv(
+                          await copyText(_formatUserImportReportCsv(
                                 lastUserImportRows,
-                              ),
-                            ),
-                          );
-                          message('已复制脱敏批量注册结果到剪贴板');
+                              ), '已复制脱敏批量注册结果到剪贴板');
                         },
                       ),
                     ],
@@ -2176,14 +2256,9 @@ extension WorkbenchAndTimetable on _Campus {
                     icon: Icons.copy_all_rounded,
                     text: '复制报告',
                     onPressed: () async {
-                      await Clipboard.setData(
-                        ClipboardData(
-                          text: _formatGenericImportReportCsv(
+                      await copyText(_formatGenericImportReportCsv(
                             lastCourseImportRows,
-                          ),
-                        ),
-                      );
-                      message('已复制最近一次课表导入结果到剪贴板');
+                          ), '已复制最近一次课表导入结果到剪贴板');
                     },
                   ),
                 ],
@@ -2221,14 +2296,9 @@ extension WorkbenchAndTimetable on _Campus {
                       icon: Icons.copy_all_rounded,
                       text: '复制报告',
                       onPressed: () async {
-                        await Clipboard.setData(
-                          ClipboardData(
-                            text: _formatGenericImportReportCsv(
+                        await copyText(_formatGenericImportReportCsv(
                               lastClassRoomImportRows,
-                            ),
-                          ),
-                        );
-                        message('已复制最近一次班级/教室导入结果到剪贴板');
+                            ), '已复制最近一次班级/教室导入结果到剪贴板');
                       },
                     ),
                 ],
@@ -2341,10 +2411,7 @@ extension WorkbenchAndTimetable on _Campus {
                         onPressed: busy
                             ? null
                             : () async {
-                                await Clipboard.setData(
-                                  const ClipboardData(text: templateCsv),
-                                );
-                                message('已复制模板');
+                                await copyText(templateCsv, '已复制模板');
                               },
                       ),
                       GlassButton(
@@ -2451,14 +2518,9 @@ extension WorkbenchAndTimetable on _Campus {
                                       icon: Icons.copy_all_rounded,
                                       text: '复制脱敏报告',
                                       onPressed: () async {
-                                        await Clipboard.setData(
-                                          ClipboardData(
-                                            text: _formatUserImportReportCsv(
+                                        await copyText(_formatUserImportReportCsv(
                                               reportRows,
-                                            ),
-                                          ),
-                                        );
-                                        message('导入报告已复制到剪贴板');
+                                            ), '导入报告已复制到剪贴板');
                                       },
                                     ),
                                 ],
@@ -2511,25 +2573,29 @@ extension WorkbenchAndTimetable on _Campus {
                             message('请先粘贴或输入有效的 CSV 用户数据');
                             return;
                           }
-                          setModalState(() {
-                            busy = true;
-                            exportToken = '';
-                            reportExported = false;
-                          });
-                          updateView(() {
-                            lastUserImportCsvCache = '';
-                            lastUserImportExportToken = '';
-                          });
+                          // 上一批的一次性密码凭证要等这一批成功后才替换，失败时仍可找回
+                          List<RowData> parseRows(dynamic raw) => raw is List
+                              ? [
+                                  for (final e in raw.whereType<Map>())
+                                    Map<String, dynamic>.from(e),
+                                ]
+                              : const [];
+                          if (lastUserImportExportToken.isNotEmpty &&
+                              lastUserImportCsvCache.isEmpty) {
+                            final go = await confirmAction(
+                              title: '上一批初始密码还没获取',
+                              body: '这一批导入成功后，上一批的初始密码将无法再获取。确定继续吗？',
+                              confirmText: '继续导入',
+                            );
+                            if (!go || !c.mounted) return;
+                          }
+                          setModalState(() => busy = true);
                           final epoch = _authEpoch;
                           try {
                             final res = await api.send(ApiPaths.adminImportUsers, {
                               'users': users,
                             });
-                            final rowsList = List<RowData>.from(
-                              (res['results'] as List? ?? const []).map(
-                                (e) => Map<String, dynamic>.from(e as Map),
-                              ),
-                            );
+                            final rowsList = parseRows(res['results']);
                             final tok = safeStr(res['exportToken']);
                             final synced = await refresh();
                             if (epoch != _authEpoch) {
@@ -2556,22 +2622,11 @@ extension WorkbenchAndTimetable on _Campus {
                               reportRows = rowsList;
                             });
                           } on ApiException catch (e) {
-                            final rowsList = List<RowData>.from(
-                              (e.data['results'] as List? ?? const []).map(
-                                (x) => Map<String, dynamic>.from(x as Map),
-                              ),
-                            );
+                            final rowsList = parseRows(e.data['results']);
                             final errSum = rowsList.isNotEmpty
                                 ? '${e.message}（成功 ${e.data['succeeded'] ?? 0} 人，失败 ${e.data['failed'] ?? rowsList.length} 人）'
                                 : e.message;
-                            if (rowsList.isNotEmpty && epoch == _authEpoch) {
-                              updateView(() {
-                                lastUserImportSummary = errSum;
-                                lastUserImportRows = rowsList;
-                                lastUserImportExportToken = '';
-                                lastUserImportCsvCache = '';
-                              });
-                            }
+                            // 这一批没有建出账号，上一批的报告与凭证保持不动
                             if (!c.mounted) return;
                             setModalState(() {
                               busy = false;
@@ -2717,6 +2772,11 @@ extension WorkbenchAndTimetable on _Campus {
       final cols = parsed[i];
       if (cols.isEmpty) continue;
       if (cols.first == '账号' || cols.first.toLowerCase() == 'name') continue;
+      if (cols.length > 7) {
+        throw FormatException(
+          '第 ${lines[i]} 行有 ${cols.length} 列，最多 7 列；密码或姓名里有英文逗号时请用双引号括起来',
+        );
+      }
       out.add({
         'row': lines[i],
         'name': cols[0],
@@ -2747,6 +2807,12 @@ extension WorkbenchAndTimetable on _Campus {
     final v = int.tryParse(clean) ?? -1;
     return (v >= 0 && v <= 1440) ? v : -1;
   }
+
+  static List<RowData> _mapRows(Object? raw) => [
+    if (raw is List)
+      for (final e in raw)
+        if (e is Map) Map<String, dynamic>.from(e),
+  ];
 
   Future<void> openBatchCourseImportModal() async {
     const templateCourseCsv =
@@ -2820,10 +2886,7 @@ extension WorkbenchAndTimetable on _Campus {
                         onPressed: busy
                             ? null
                             : () async {
-                                await Clipboard.setData(
-                                  const ClipboardData(text: templateCourseCsv),
-                                );
-                                message('已复制模板');
+                                await copyText(templateCourseCsv, '已复制模板');
                               },
                       ),
                       GlassButton(
@@ -2895,14 +2958,9 @@ extension WorkbenchAndTimetable on _Campus {
                                   icon: Icons.copy_all_rounded,
                                   text: '复制报告',
                                   onPressed: () async {
-                                    await Clipboard.setData(
-                                      ClipboardData(
-                                        text: _formatGenericImportReportCsv(
+                                    await copyText(_formatGenericImportReportCsv(
                                           reportRows,
-                                        ),
-                                      ),
-                                    );
-                                    message('已复制逐行导入报告到剪贴板');
+                                        ), '已复制逐行导入报告到剪贴板');
                                   },
                                 ),
                             ],
@@ -2946,10 +3004,15 @@ extension WorkbenchAndTimetable on _Campus {
                           }
                           RowData payload;
                           try {
-                            if (text.startsWith('{')) {
-                              payload = Map<String, dynamic>.from(
-                                jsonDecode(text) as Map,
-                              );
+                            if (text.startsWith('{') || text.startsWith('[')) {
+                              final decoded = jsonDecode(text);
+                              if (decoded is List) {
+                                payload = {'courses': decoded};
+                              } else if (decoded is Map) {
+                                payload = Map<String, dynamic>.from(decoded);
+                              } else {
+                                throw const FormatException('JSON 需为课程数组或包含 courses 的对象');
+                              }
                             } else {
                               final parsedCourses = <RowData>[];
                               final csvLines = <int>[];
@@ -3015,9 +3078,20 @@ extension WorkbenchAndTimetable on _Campus {
                             }
                             final semDate = semStartCtrl.text.trim();
                             if (semDate.isNotEmpty &&
-                                semDate != day(semesterStartMonday) &&
-                                !payload.containsKey('semesterStartDate')) {
+                                (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(semDate) ||
+                                    DateTime.tryParse(semDate) == null)) {
+                              throw const FormatException('开学日期请按 YYYY-MM-DD 填写');
+                            }
+                            if (semDate.isNotEmpty && semDate != day(semesterStartMonday)) {
                               payload['semesterStartDate'] = semDate;
+                            } else if (payload.containsKey('semesterStartDate') &&
+                                safeStr(payload['semesterStartDate']) != day(semesterStartMonday)) {
+                              final ok = await confirmAction(
+                                title: '修改开学日期',
+                                body: '导入内容会把开学日期改为 ${safeStr(payload['semesterStartDate'])}，确定继续吗？',
+                                confirmText: '继续导入',
+                              );
+                              if (!ok) return;
                             }
                           } catch (e) {
                             setModalState(() => summary = '格式解析错误：$e');
@@ -3025,13 +3099,14 @@ extension WorkbenchAndTimetable on _Campus {
                           }
 
                           setModalState(() => busy = true);
+                          final epoch = _authEpoch;
                           try {
                             final res = await api.send(ApiPaths.adminImport, payload);
-                            final rowsList = List<RowData>.from(
-                              (res['results'] as List? ?? const []).map(
-                                (e) => Map<String, dynamic>.from(e as Map),
-                              ),
-                            );
+                            if (epoch != _authEpoch) {
+                              if (c.mounted) Navigator.pop(c);
+                              return;
+                            }
+                            final rowsList = _mapRows(res['results']);
                             final synced = await refresh();
                             final sumText =
                                 '导入完成：成功 ${res['succeeded'] ?? 0} 条（其中幂等跳过 ${res['skippedDuplicate'] ?? 0} 条），失败 ${res['failed'] ?? 0} 条；已自动向 ${res['distributedClasses'] ?? 0} 个班级（${res['distributedStudents'] ?? 0} 名学生）与 ${res['distributedTeachers'] ?? 0} 名教师分发课表！${synced ? '' : '（提示：刷新界面失败，请手动刷新）'}';
@@ -3046,11 +3121,11 @@ extension WorkbenchAndTimetable on _Campus {
                               reportRows = rowsList;
                             });
                           } on ApiException catch (e) {
-                            final rowsList = List<RowData>.from(
-                              (e.data['results'] as List? ?? const []).map(
-                                (x) => Map<String, dynamic>.from(x as Map),
-                              ),
-                            );
+                            if (epoch != _authEpoch) {
+                              if (c.mounted) Navigator.pop(c);
+                              return;
+                            }
+                            final rowsList = _mapRows(e.data['results']);
                             final errSum = rowsList.isNotEmpty
                                 ? '${e.message}（成功 ${e.data['succeeded'] ?? 0} 条，失败 ${e.data['failed'] ?? rowsList.length} 条）'
                                 : e.message;
@@ -3151,10 +3226,7 @@ extension WorkbenchAndTimetable on _Campus {
                         onPressed: busy
                             ? null
                             : () async {
-                                await Clipboard.setData(
-                                  const ClipboardData(text: sampleJson),
-                                );
-                                message('已复制模板');
+                                await copyText(sampleJson, '已复制模板');
                               },
                       ),
                       GlassButton(
@@ -3198,14 +3270,9 @@ extension WorkbenchAndTimetable on _Campus {
                             icon: Icons.copy_all_rounded,
                             text: '复制报告',
                             onPressed: () async {
-                              await Clipboard.setData(
-                                ClipboardData(
-                                  text: _formatGenericImportReportCsv(
+                              await copyText(_formatGenericImportReportCsv(
                                     reportRows,
-                                  ),
-                                ),
-                              );
-                              message('已复制导入报告到剪贴板');
+                                  ), '已复制导入报告到剪贴板');
                             },
                           ),
                       ],
@@ -3242,21 +3309,26 @@ extension WorkbenchAndTimetable on _Campus {
                           }
                           Map<String, dynamic> body;
                           try {
-                            body = Map<String, dynamic>.from(
-                              jsonDecode(rawText) as Map,
-                            );
+                            final decoded = jsonDecode(rawText);
+                            if (decoded is! Map ||
+                                (decoded['classes'] == null && decoded['rooms'] == null)) {
+                              setModalState(() => report = '内容需为包含 classes 或 rooms 的 JSON 对象');
+                              return;
+                            }
+                            body = Map<String, dynamic>.from(decoded);
                           } catch (e) {
                             setModalState(() => report = 'JSON 格式无效：$e');
                             return;
                           }
                           setModalState(() => busy = true);
+                          final epoch = _authEpoch;
                           try {
                             final res = await api.send(ApiPaths.adminImport, body);
-                            final rowsList = List<RowData>.from(
-                              (res['results'] as List? ?? const []).map(
-                                (e) => Map<String, dynamic>.from(e as Map),
-                              ),
-                            );
+                            if (epoch != _authEpoch) {
+                              if (c.mounted) Navigator.pop(c);
+                              return;
+                            }
+                            final rowsList = _mapRows(res['results']);
                             final synced = await refresh();
                             final repText =
                                 '导入完成：成功 ${res['succeeded'] ?? 0} 条，失败 ${res['failed'] ?? 0} 条${synced ? '' : '（提示：刷新界面失败，请手动刷新）'}';
@@ -3272,11 +3344,11 @@ extension WorkbenchAndTimetable on _Campus {
                               });
                             }
                           } on ApiException catch (e) {
-                            final rowsList = List<RowData>.from(
-                              (e.data['results'] as List? ?? const []).map(
-                                (x) => Map<String, dynamic>.from(x as Map),
-                              ),
-                            );
+                            if (epoch != _authEpoch) {
+                              if (c.mounted) Navigator.pop(c);
+                              return;
+                            }
+                            final rowsList = _mapRows(e.data['results']);
                             final errRep = rowsList.isNotEmpty
                                 ? '${e.message}（成功 ${e.data['succeeded'] ?? 0} 条，失败 ${e.data['failed'] ?? rowsList.length} 条）'
                                 : e.message;
@@ -3317,6 +3389,9 @@ extension WorkbenchAndTimetable on _Campus {
 
   // --- C6: Emergency Evacuation Drill & Pre-Plan Management Modal ---
 
+  static double _planRadius(RowData pl) =>
+      (num.tryParse('${pl['blockRadius'] ?? ''}') ?? 60).toDouble().clamp(20.0, 180.0);
+
   Future<void> openEvacuationDrillModal() async {
     if (!hasPermission('evac:run')) return;
     final bChoices = {
@@ -3348,7 +3423,13 @@ extension WorkbenchAndTimetable on _Campus {
           valueListenable: dataRevision,
           builder: (c, _, __) => StatefulBuilder(
             builder: (c, setModalState) {
-              final incB = _buildingById[pickedBuilding] ?? buildings.first;
+              final bChoices = {
+                for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
+              };
+              if (!bChoices.containsKey(pickedBuilding) && bChoices.isNotEmpty) {
+                pickedBuilding = bChoices.keys.first;
+              }
+              final incB = _buildingById[pickedBuilding] ?? const <String, dynamic>{};
               final bRooms =
                   rooms.where((r) => r['building'] == pickedBuilding).toList();
               final bRoomIds = {for (final r in bRooms) safeStr(r['id'])};
@@ -3374,12 +3455,14 @@ extension WorkbenchAndTimetable on _Campus {
               }
               final estStudents =
                   peakByRoom.values.fold<int>(0, (acc, n) => acc + n);
-              final routes = CampusNavigator.buildEvacuationRoutes(
-                incidentBuilding: incB,
-                assemblyPointId: pickedAssembly,
-                blockRadius: radius,
-                buildings: buildings,
-              );
+              final routes = incB.isEmpty
+                  ? const <List<List<double>>>[]
+                  : CampusNavigator.buildEvacuationRoutes(
+                      incidentBuilding: incB,
+                      assemblyPointId: pickedAssembly,
+                      blockRadius: radius,
+                      buildings: buildings,
+                    );
               final primaryDist = routes.isNotEmpty
                   ? CampusNavigator.routeDistanceMeters(routes.first).round()
                   : 0;
@@ -3617,7 +3700,7 @@ extension WorkbenchAndTimetable on _Campus {
                                       weight: FontWeight.w600,
                                     ),
                                     label(
-                                      '${buildingName(safeStr(pl['buildingId']))} → ${assemblyChoices[safeStr(pl['assemblyPoint'])] ?? safeStr(pl['assemblyPoint'])} · 半径 ${((pl['blockRadius'] as num?) ?? 60).round()}m',
+                                      '${buildingName(safeStr(pl['buildingId']))} → ${assemblyChoices[safeStr(pl['assemblyPoint'])] ?? safeStr(pl['assemblyPoint'])} · 半径 ${_planRadius(pl).round()}m',
                                       size: HigTokens.footnote,
                                       color: pal.muted,
                                     ),
@@ -3631,8 +3714,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   bId: safeStr(pl['buildingId']),
                                   incType: safeStr(pl['incidentType'], '火情演练'),
                                   asmId: safeStr(pl['assemblyPoint'], 'track'),
-                                  rad: ((pl['blockRadius'] as num?) ?? 60)
-                                      .toDouble(),
+                                  rad: _planRadius(pl),
                                 ),
                               ),
                               IconButton(
@@ -3644,6 +3726,12 @@ extension WorkbenchAndTimetable on _Campus {
                                   color: pal.busyColor,
                                 ),
                                 onPressed: () async {
+                                  final sure = await confirmAction(
+                                    title: '删除疏散预案',
+                                    body: '确定删除预案「${safeStr(pl['name'])}」吗？',
+                                    confirmText: '删除',
+                                  );
+                                  if (!sure) return;
                                   if (await submit(ApiPaths.evacuationDelete, {
                                     'id': pl['id'],
                                   })) {
@@ -3751,6 +3839,15 @@ extension WorkbenchAndTimetable on _Campus {
 
     Future<void> runRecommend(void Function(VoidCallback) setM) async {
       if (recBusy || closed) return;
+      final seatsText = minSeatsCtrl.text.trim();
+      final seats = seatsText.isEmpty ? 0 : int.tryParse(seatsText);
+      if (seats == null || seats < 0 || seats > 1000) {
+        setM(() {
+          recItems = const [];
+          recNote = '最少座位数请填 0 到 1000 的整数';
+        });
+        return;
+      }
       final mySeq = ++recSeq;
       setM(() {
         recBusy = true;
@@ -3761,15 +3858,13 @@ extension WorkbenchAndTimetable on _Campus {
           'date': day(date),
           'start': start,
           'end': end,
-          'minSeats': int.tryParse(minSeatsCtrl.text.trim()) ?? 0,
+          'minSeats': seats,
           'needProjector': recProj,
           'needBoard': recBoard,
           'fromBuildingId': recFromBld,
           'limit': 8,
         });
-        final list = (res['items'] as List? ?? const [])
-            .map((e) => Map<String, dynamic>.from(e as Map))
-            .toList();
+        final list = _mapRows(res['items']);
         if (closed || mySeq != recSeq) return;
         setM(() {
           recItems = list;
@@ -4025,6 +4120,12 @@ extension WorkbenchAndTimetable on _Campus {
                         ),
                     ],
                   ] else if (tab == 'recommend') ...[
+                    label(
+                      '时段：${day(date)} ${clock(start)}–${clock(end)}（与首页所选时段一致）',
+                      size: 13.5,
+                      color: pal.muted,
+                    ),
+                    const SizedBox(height: 8),
                     Row(
                       children: [
                         Expanded(
@@ -4257,21 +4358,23 @@ extension WorkbenchAndTimetable on _Campus {
       await showGlassModal<void>(
         builder: (ctx) => StatefulBuilder(
           builder: (c, setModalState) {
+            RowData currentParams() => {
+              'room': pickedRoom,
+              'day': pickedDay,
+              'start': pickedStart,
+              'end': pickedEnd,
+              'name': nameCtrl.text.trim().isEmpty ? '拟排课程' : nameCtrl.text.trim(),
+              'classId': pickedClass,
+              'teacherId': pickedTeacher,
+              'startWeek': startW,
+              'endWeek': endW,
+              'weekType': weekType,
+              'requiredEquipment': equipCtrl.text.trim(),
+            };
+
             Future<void> runCheck() async {
               if (busy || closed) return;
-              final params = <String, dynamic>{
-                'room': pickedRoom,
-                'day': pickedDay,
-                'start': pickedStart,
-                'end': pickedEnd,
-                'name': nameCtrl.text.trim().isEmpty ? '拟排课程' : nameCtrl.text.trim(),
-                'classId': pickedClass,
-                'teacherId': pickedTeacher,
-                'startWeek': startW,
-                'endWeek': endW,
-                'weekType': weekType,
-                'requiredEquipment': equipCtrl.text.trim(),
-              };
+              final params = currentParams();
               setModalState(() {
                 busy = true;
                 errMsg = '';
@@ -4293,12 +4396,14 @@ extension WorkbenchAndTimetable on _Campus {
               }
             }
 
-            final conflicts = (analysis?['conflicts'] as List? ?? const [])
-                .map((e) => Map<String, dynamic>.from(e as Map))
-                .toList();
-            final proposals = (analysis?['proposals'] as List? ?? const [])
-                .map((e) => Map<String, dynamic>.from(e as Map))
-                .toList();
+            final conflicts = _mapRows(analysis?['conflicts']);
+            final proposals = _mapRows(analysis?['proposals']);
+            final now = currentParams();
+            final stale = analysis != null &&
+                now.entries.any((e) => analyzedParams[e.key] != e.value);
+            final weekChoices = {
+              for (int w = 1; w <= totalSemesterWeeks; w++) '$w': '第$w周',
+            };
 
             return GlassDialog(
               maxWidth: 640,
@@ -4313,6 +4418,7 @@ extension WorkbenchAndTimetable on _Campus {
                         flex: 2,
                         child: TextField(
                           controller: nameCtrl,
+                          onChanged: (_) => setModalState(() {}),
                           decoration: const InputDecoration(labelText: '课程名称'),
                         ),
                       ),
@@ -4320,6 +4426,7 @@ extension WorkbenchAndTimetable on _Campus {
                       Expanded(
                         child: TextField(
                           controller: equipCtrl,
+                          onChanged: (_) => setModalState(() {}),
                           decoration: const InputDecoration(labelText: '所需设备'),
                         ),
                       ),
@@ -4395,9 +4502,56 @@ extension WorkbenchAndTimetable on _Campus {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: GlassSelectField(
+                          title: '起始周',
+                          value: '$startW',
+                          choices: weekChoices,
+                          expanded: true,
+                          showLabelCaption: true,
+                          onChanged: (v) => setModalState(() {
+                            startW = int.tryParse(v) ?? 1;
+                            if (endW < startW) endW = startW;
+                          }),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: GlassSelectField(
+                          title: '结束周',
+                          value: '$endW',
+                          choices: weekChoices,
+                          expanded: true,
+                          showLabelCaption: true,
+                          onChanged: (v) => setModalState(() {
+                            endW = int.tryParse(v) ?? totalSemesterWeeks;
+                            if (startW > endW) startW = endW;
+                          }),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: GlassSelectField(
+                          title: '单双周',
+                          value: '$weekType',
+                          choices: const {'0': '每周', '1': '单周', '2': '双周'},
+                          expanded: true,
+                          showLabelCaption: true,
+                          onChanged: (v) => setModalState(() => weekType = int.tryParse(v) ?? 0),
+                        ),
+                      ),
+                    ],
+                  ),
                   if (errMsg.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     label(errMsg, size: HigTokens.footnote, color: pal.busyColor),
+                  ],
+                  if (stale) ...[
+                    const SizedBox(height: 8),
+                    label('条件已修改，下方结果是修改前的，请重新检测', size: 13, color: pal.warnColor),
                   ],
                   if (analysis != null) ...[
                     const SizedBox(height: 12),
@@ -4462,7 +4616,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   compact: true,
                                   primary: true,
                                   text: '采纳并排课',
-                                  onPressed: () async {
+                                  onPressed: stale ? null : () async {
                                     final ok = await confirmAction(
                                       title: '确认采纳调课方案',
                                       body: '将《${safeStr(analyzedParams['name'])}》正式排入 ${safeStr(p['roomLabel'])}（星期${'一二三四五六日'[(safeInt(p['day'], 1) - 1).clamp(0, 6)]} ${clock(safeInt(p['start']))}-${clock(safeInt(p['end']))}），确定写入课表吗？',
@@ -4525,6 +4679,7 @@ extension WorkbenchAndTimetable on _Campus {
     RowData? report;
     bool loading = true;
     bool requested = false;
+    bool exporting = false;
     String err = '';
 
     await showGlassModal<void>(
@@ -4551,12 +4706,8 @@ extension WorkbenchAndTimetable on _Campus {
           final sum = report?['summary'] is Map
               ? Map<String, dynamic>.from(report!['summary'] as Map)
               : const <String, dynamic>{};
-          final bStats = (report?['buildingStats'] as List? ?? const [])
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
-          final repCats = (report?['repairByCategory'] as List? ?? const [])
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
+          final bStats = _mapRows(report?['buildingStats']);
+          final repCats = _mapRows(report?['repairByCategory']);
 
           return GlassDialog(
             maxWidth: 660,
@@ -4610,7 +4761,13 @@ extension WorkbenchAndTimetable on _Campus {
                             ],
                           ),
                           const SizedBox(height: 12),
-                          label('各建筑空间利用率与运维概览', size: 13.5, weight: FontWeight.w700),
+                          label(
+                            bStats.length > 10
+                                ? '各建筑利用率与运维（前 10 栋，共 ${bStats.length} 栋，完整数据见导出报表）'
+                                : '各建筑利用率与运维（共 ${bStats.length} 栋）',
+                            size: 13.5,
+                            weight: FontWeight.w700,
+                          ),
                           const SizedBox(height: 6),
                           for (final b in bStats.take(10))
                             Padding(
@@ -4679,8 +4836,9 @@ extension WorkbenchAndTimetable on _Campus {
               GlassButton(
                 primary: true,
                 icon: Icons.download_rounded,
-                text: '导出报表',
-                onPressed: () async {
+                text: exporting ? '导出中…' : '导出报表',
+                onPressed: exporting ? null : () async {
+                  setModalState(() => exporting = true);
                   try {
                     final csv = await api.getText(ApiPaths.adminAnalyticsExport);
                     final saved = await downloadTextFile(
@@ -4691,11 +4849,12 @@ extension WorkbenchAndTimetable on _Campus {
                     if (saved != null) {
                       message('已开始下载统计报表：$saved');
                     } else {
-                      await Clipboard.setData(ClipboardData(text: csv));
-                      message('无法保存文件，报表已复制到剪贴板');
+                      await copyText(csv, '无法保存文件，报表已复制到剪贴板');
                     }
                   } catch (e) {
                     message(e.toString().replaceFirst('Exception: ', ''));
+                  } finally {
+                    if (c.mounted) setModalState(() => exporting = false);
                   }
                 },
               ),
@@ -5008,8 +5167,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 final url = api
                                     .endpoint(ApiPaths.adminBackupDownload(safeStr(snap['name'])))
                                     .toString();
-                                await Clipboard.setData(ClipboardData(text: url));
-                                message('已复制快照下载链接（需保持管理员登录态访问）');
+                                await copyText(url, '已复制快照下载链接（需保持管理员登录态访问）');
                               },
                             ),
                             const SizedBox(width: 6),
@@ -5032,8 +5190,13 @@ extension WorkbenchAndTimetable on _Campus {
                                           'name': safeStr(snap['name']),
                                         });
                                         if (c.mounted) Navigator.of(c).pop();
-                                        await refresh();
-                                        message('${safeStr(res['message'], '回滚已完成')}；全部会话已吊销，请重新登录');
+                                        // 回滚后服务端已吊销全部会话，刷新失败也不能保留旧的管理员视图
+                                        try {
+                                          await api.clearLocalSession();
+                                        } catch (_) {}
+                                        _clearLocalAuthView();
+                                        final synced = await refresh();
+                                        message('${safeStr(res['message'], '回滚已完成')}；请重新登录${synced ? '' : '（公开数据刷新失败）'}');
                                       } catch (e) {
                                         message(e.toString().replaceFirst('Exception: ', ''));
                                       } finally {
@@ -5062,31 +5225,53 @@ extension WorkbenchAndTimetable on _Campus {
   }
 
   // E5: Semester Archive & New Semester Rollover
+  String _nextSemesterName() {
+    final m = RegExp(r'(\d{4})\s*-\s*(\d{4})\s*学年\s*第\s*([一二12])\s*学期').firstMatch(semesterName);
+    if (m != null) {
+      final y1 = int.parse(m.group(1)!);
+      final first = m.group(3) == '一' || m.group(3) == '1';
+      return first ? '$y1-${y1 + 1}学年第二学期' : '${y1 + 1}-${y1 + 2}学年第一学期';
+    }
+    final start = semesterStartMonday;
+    final y = start.month >= 7 ? start.year : start.year - 1;
+    return start.month >= 7 ? '$y-${y + 1}学年第二学期' : '${y + 1}-${y + 2}学年第一学期';
+  }
+
   Future<void> openSemesterArchiveModal() async {
-    final nextNameCtrl = TextEditingController(text: '2026-2027学年第二学期');
-    final nextDateCtrl = TextEditingController(text: '2027-02-22');
-    final nextWeeksCtrl = TextEditingController(text: '20');
+    // 默认值按当前学期推导：本学期结束后留 4 周假期，取周一开学
+    final nextStart = semesterStartMonday.add(
+      Duration(days: 7 * (totalSemesterWeeks + 4)),
+    );
+    final nextNameCtrl = TextEditingController(text: _nextSemesterName());
+    final nextDateCtrl = TextEditingController(text: day(nextStart));
+    final nextWeeksCtrl = TextEditingController(text: '$totalSemesterWeeks');
     bool clearData = false;
     bool loading = true;
     bool busy = false;
+    String err = '';
+    String loadErr = '';
     List<RowData> archives = const [];
 
     int fetchSeq = 0;
     Future<void> fetch(void Function(VoidCallback) setM) async {
       final seq = ++fetchSeq;
-      setM(() => loading = true);
+      setM(() {
+        loading = true;
+        loadErr = '';
+      });
       try {
         final res = await api.getJson(ApiPaths.adminArchives);
         if (seq != fetchSeq) return;
         setM(() {
-          archives = (res['items'] as List? ?? const [])
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
+          archives = _mapRows(res['items']);
           loading = false;
         });
-      } catch (_) {
+      } catch (e) {
         if (seq != fetchSeq) return;
-        setM(() => loading = false);
+        setM(() {
+          loadErr = '历史归档读取失败：${e.toString().replaceFirst('Exception: ', '')}';
+          loading = false;
+        });
       }
     }
 
@@ -5144,6 +5329,21 @@ extension WorkbenchAndTimetable on _Campus {
                     onChanged: (v) => setModalState(() => clearData = v ?? false),
                     title: label('归档后清空当前课表、预约、候补与校历事件', size: 13),
                   ),
+                  if (err.isNotEmpty)
+                    label(err, size: 13, color: pal.busyColor),
+                  if (loadErr.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(child: label(loadErr, size: 13, color: pal.warnColor)),
+                        GlassButton(
+                          compact: true,
+                          text: '重试',
+                          onPressed: () => fetch(guardSetter(c, setModalState)),
+                        ),
+                      ],
+                    ),
+                  ],
                   if (!loading && archives.isNotEmpty) ...[
                     const SizedBox(height: 10),
                     label('历史归档记录', size: 13, weight: FontWeight.w700),
@@ -5177,6 +5377,21 @@ extension WorkbenchAndTimetable on _Campus {
                   onPressed: busy
                       ? null
                       : () async {
+                          final name = nextNameCtrl.text.trim();
+                          final dateText = nextDateCtrl.text.trim();
+                          final weeks = int.tryParse(nextWeeksCtrl.text.trim());
+                          final problem = name.isEmpty
+                              ? '请填写新学期名称'
+                              : name.length > 100
+                              ? '新学期名称不能超过 100 字'
+                              : !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(dateText) ||
+                                    DateTime.tryParse(dateText) == null
+                              ? '开学日期请按 YYYY-MM-DD 填写'
+                              : weeks == null || weeks < 4 || weeks > 30
+                              ? '总周数需在 4 至 30 之间'
+                              : '';
+                          setModalState(() => err = problem);
+                          if (problem.isNotEmpty) return;
                           final ok = await confirmAction(
                             title: '二次确认：归档当前学期',
                             body: '确定将「$semesterName」封存入历史档案并切换为「${nextNameCtrl.text.trim()}」吗？${clearData ? '注意：已勾选清空当前课表与预约数据！' : ''}',
@@ -5186,17 +5401,19 @@ extension WorkbenchAndTimetable on _Campus {
                           setModalState(() => busy = true);
                           try {
                             final res = await api.send(ApiPaths.adminSemesterArchive, {
-                              'nextSemesterName': nextNameCtrl.text.trim(),
-                              'nextStartDate': nextDateCtrl.text.trim(),
-                              'nextTotalWeeks': int.tryParse(nextWeeksCtrl.text.trim()) ?? 20,
+                              'nextSemesterName': name,
+                              'nextStartDate': dateText,
+                              'nextTotalWeeks': weeks,
                               'clearCurrentSemesterData': clearData,
                               'confirm': true,
                             });
-                            await refresh();
-                            message('已完成学期归档（保护快照：${safeStr(res['preArchiveSnapshot'], '无')}）');
+                            final synced = await refresh();
+                            message('已完成学期归档（保护快照：${safeStr(res['preArchiveSnapshot'], '无')}）${synced ? '' : '，界面刷新失败，请手动刷新'}');
                             await fetch(guardSetter(c, setModalState));
                           } catch (e) {
-                            message(e.toString().replaceFirst('Exception: ', ''));
+                            final text = e.toString().replaceFirst('Exception: ', '');
+                            if (c.mounted) setModalState(() => err = text);
+                            message(text);
                           } finally {
                             if (c.mounted) setModalState(() => busy = false);
                           }
@@ -5221,28 +5438,41 @@ extension WorkbenchAndTimetable on _Campus {
     List<RowData> keys = const [];
     RowData? ssoInfo;
     String freshPlainKey = '';
+    String freshKeyId = '';
+    String keysError = '';
     bool loading = true;
     bool busy = false;
 
     int fetchSeq = 0;
     Future<void> fetch(void Function(VoidCallback) setM) async {
       final seq = ++fetchSeq;
-      setM(() => loading = true);
+      setM(() {
+        loading = true;
+        keysError = '';
+      });
+      // 密钥列表与单点登录状态分开取，一边失败不影响另一边，也不能把读取失败显示成「暂无密钥」
+      List<RowData>? nextKeys;
+      String nextError = '';
       try {
         final kRes = await api.getJson(ApiPaths.adminApiKeys);
-        final sRes = await api.getJson(ApiPaths.ssoStatus);
-        if (seq != fetchSeq) return;
-        setM(() {
-          keys = (kRes['items'] as List? ?? const [])
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
-          ssoInfo = sRes;
-          loading = false;
-        });
-      } catch (_) {
-        if (seq != fetchSeq) return;
-        setM(() => loading = false);
+        final items = kRes['items'];
+        nextKeys = items is List
+            ? [for (final e in items.whereType<Map>()) Map<String, dynamic>.from(e)]
+            : const [];
+      } catch (e) {
+        nextError = '读取密钥列表失败：${e.toString().replaceFirst('Exception: ', '')}';
       }
+      RowData? nextSso;
+      try {
+        nextSso = await api.getJson(ApiPaths.ssoStatus);
+      } catch (_) {}
+      if (seq != fetchSeq) return;
+      setM(() {
+        if (nextKeys != null) keys = nextKeys;
+        keysError = nextError;
+        if (nextSso != null) ssoInfo = nextSso;
+        loading = false;
+      });
     }
 
     try {
@@ -5326,17 +5556,21 @@ extension WorkbenchAndTimetable on _Campus {
                                 }
                                 setModalState(() => busy = true);
                                 try {
-                                  final res = await api.send(ApiPaths.adminApiKey, {
+                                  final res = await submitForResult(ApiPaths.adminApiKey, {
                                     'name': keyNameCtrl.text.trim(),
                                     'scope': scope,
                                   });
+                                  if (res == null || !c.mounted) return;
                                   keyNameCtrl.clear();
+                                  final plain = safeStr(res['apiKey']);
                                   setModalState(() {
-                                    freshPlainKey = safeStr(res['apiKey']);
+                                    freshPlainKey = plain;
+                                    freshKeyId = safeStr(res['id']);
                                   });
+                                  if (plain.isEmpty) {
+                                    message('密钥已签发，但服务器没有返回明文；如需使用请吊销后重新签发');
+                                  }
                                   await fetch(guardSetter(c, setModalState));
-                                } catch (e) {
-                                  message(e.toString().replaceFirst('Exception: ', ''));
                                 } finally {
                                   if (c.mounted) setModalState(() => busy = false);
                                 }
@@ -5369,8 +5603,7 @@ extension WorkbenchAndTimetable on _Campus {
                             compact: true,
                             text: '复制密钥',
                             onPressed: () async {
-                              await Clipboard.setData(ClipboardData(text: freshPlainKey));
-                              message('已复制密钥，只显示这一次');
+                              await copyText(freshPlainKey, '已复制密钥，只显示这一次');
                             },
                           ),
                         ],
@@ -5382,6 +5615,19 @@ extension WorkbenchAndTimetable on _Campus {
                   const SizedBox(height: 6),
                   if (loading)
                     const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                  else if (keysError.isNotEmpty)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: label(keysError, size: HigTokens.subhead, color: pal.busyColor),
+                        ),
+                        GlassButton(
+                          compact: true,
+                          text: '重试',
+                          onPressed: () => fetch(guardSetter(c, setModalState)),
+                        ),
+                      ],
+                    )
                   else if (keys.isEmpty)
                     label('暂无密钥', size: HigTokens.subhead, color: pal.muted)
                   else
@@ -5413,8 +5659,27 @@ extension WorkbenchAndTimetable on _Campus {
                               compact: true,
                               text: '吊销',
                               onPressed: () async {
+                                final name = safeStr(k['name']);
+                                final sure = await confirmAction(
+                                  title: '吊销接口密钥',
+                                  body: '确定吊销「$name」吗？使用该密钥的同步程序将立即失效。',
+                                  confirmText: '吊销',
+                                );
+                                if (!sure || !c.mounted) return;
                                 if (await submit(ApiPaths.adminApiKeyDelete, {'id': k['id']})) {
-                                  message('已吊销密钥 ${safeStr(k['name'])}');
+                                  message('已吊销密钥 $name');
+                                  final prefix = safeStr(k['keyPrefix']).replaceAll('…', '');
+                                  final kid = safeStr(k['id']);
+                                  // 吊销的正是刚签发的那把时，不再展示它的明文
+                                  if (c.mounted &&
+                                      freshPlainKey.isNotEmpty &&
+                                      ((freshKeyId.isNotEmpty && freshKeyId == kid) ||
+                                          (prefix.isNotEmpty && freshPlainKey.startsWith(prefix)))) {
+                                    setModalState(() {
+                                      freshPlainKey = '';
+                                      freshKeyId = '';
+                                    });
+                                  }
                                   await fetch(guardSetter(c, setModalState));
                                 }
                               },
@@ -5435,7 +5700,7 @@ extension WorkbenchAndTimetable on _Campus {
         ),
       );
     } finally {
-      keyNameCtrl.dispose();
+      disposeAfterModal([keyNameCtrl]);
     }
   }
 
@@ -5456,6 +5721,15 @@ extension WorkbenchAndTimetable on _Campus {
     String keySource = '';
     bool loading = true;
     bool busy = false;
+    String errMsg = '';
+    // 后端把经纬度当数字返回，按数字格式化回填，否则输入框永远是空的
+    String numText(dynamic v) {
+      if (v is num) {
+        if (!v.isFinite) return '';
+        return v == v.roundToDouble() ? v.toInt().toString() : v.toString();
+      }
+      return safeStr(v);
+    }
 
     try {
       bool booted = false;
@@ -5474,8 +5748,8 @@ extension WorkbenchAndTimetable on _Campus {
                 llmEpCtrl.text = safeStr(res['llmEndpoint']);
                 llmModelCtrl.text = safeStr(res['llmModel']);
                 weatherCityCtrl.text = safeStr(res['weatherCity']);
-                weatherLatCtrl.text = safeStr(res['weatherLat']);
-                weatherLonCtrl.text = safeStr(res['weatherLon']);
+                weatherLatCtrl.text = numText(res['weatherLat']);
+                weatherLonCtrl.text = numText(res['weatherLon']);
                 setModalState(() {
                   llmEnabled = res['llmEnabled'] == true;
                   keySource = safeStr(res['llmKeySource']);
@@ -5603,6 +5877,10 @@ extension WorkbenchAndTimetable on _Campus {
                             ),
                           ],
                         ),
+                        if (errMsg.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          label(errMsg, size: 13.5, color: pal.busyColor),
+                        ],
                       ],
                     ),
               actions: [
@@ -5611,6 +5889,12 @@ extension WorkbenchAndTimetable on _Campus {
                   onPressed: busy || loading
                       ? null
                       : () async {
+                          final sure = await confirmAction(
+                            title: '清除已保存的大模型密钥',
+                            body: '清除后外部大模型润色将不可用，直到重新填写密钥。确定清除吗？',
+                            confirmText: '清除',
+                          );
+                          if (!sure || !c.mounted) return;
                           setModalState(() => busy = true);
                           final ok = await submit(ApiPaths.adminConfig, {'clearLlmKey': true});
                           if (!c.mounted) return;
@@ -5631,20 +5915,60 @@ extension WorkbenchAndTimetable on _Campus {
                   onPressed: busy || loading
                       ? null
                       : () async {
-                          final lat = double.tryParse(weatherLatCtrl.text.trim());
-                          final lon = double.tryParse(weatherLonCtrl.text.trim());
-                          setModalState(() => busy = true);
+                          // 逐项按后端范围校验，非法值直接提示，不再悄悄当成「不修改」
+                          String? problem;
+                          int? intIn(TextEditingController ctl, String name, int lo, int hi) {
+                            final n = int.tryParse(ctl.text.trim());
+                            if (n == null || n < lo || n > hi) {
+                              problem ??= '$name须为 $lo 至 $hi 之间的整数';
+                              return null;
+                            }
+                            return n;
+                          }
+
+                          final adv = intIn(advCtrl, '预约提前天数上限', 7, 365);
+                          final quota = intIn(quotaCtrl, '单人待审配额', 1, 50);
+                          final expH = intIn(expCtrl, '待审自动过期小时', 1, 168);
+                          final annMax = intIn(annCtrl, '公告正文字数上限', 200, 10000);
+                          final aiRate = intIn(aiRateCtrl, '智能问答每分钟限流次数', 5, 120);
+                          final latText = weatherLatCtrl.text.trim();
+                          final lonText = weatherLonCtrl.text.trim();
+                          final lat = double.tryParse(latText);
+                          final lon = double.tryParse(lonText);
+                          final hasCoord = latText.isNotEmpty || lonText.isNotEmpty;
+                          if (hasCoord &&
+                              (lat == null ||
+                                  lon == null ||
+                                  !lat.isFinite ||
+                                  !lon.isFinite ||
+                                  lat < -90 ||
+                                  lat > 90 ||
+                                  lon < -180 ||
+                                  lon > 180)) {
+                            problem ??= '纬度（-90 至 90）和经度（-180 至 180）须同时填写有效数字';
+                          }
+                          if (weatherCityCtrl.text.trim().length > 20) {
+                            problem ??= '城市名称不能超过 20 字';
+                          }
+                          if (problem != null) {
+                            setModalState(() => errMsg = problem!);
+                            return;
+                          }
+                          setModalState(() {
+                            busy = true;
+                            errMsg = '';
+                          });
                           final ok = await submit(ApiPaths.adminConfig, {
-                            if (lat != null && lon != null) ...{
+                            if (hasCoord) ...{
                               'weatherLat': lat,
                               'weatherLon': lon,
                             },
                             'weatherCity': weatherCityCtrl.text.trim(),
-                            'bookingAdvanceDays': int.tryParse(advCtrl.text.trim()),
-                            'maxPendingBookings': int.tryParse(quotaCtrl.text.trim()),
-                            'pendingExpireHours': int.tryParse(expCtrl.text.trim()),
-                            'announcementMaxChars': int.tryParse(annCtrl.text.trim()),
-                            'aiRatePerMin': int.tryParse(aiRateCtrl.text.trim()),
+                            'bookingAdvanceDays': adv,
+                            'maxPendingBookings': quota,
+                            'pendingExpireHours': expH,
+                            'announcementMaxChars': annMax,
+                            'aiRatePerMin': aiRate,
                             'llmEnabled': llmEnabled,
                             'llmEndpoint': llmEpCtrl.text.trim(),
                             'llmModel': llmModelCtrl.text.trim(),
@@ -5652,7 +5976,10 @@ extension WorkbenchAndTimetable on _Campus {
                               'llmApiKey': llmKeyCtrl.text.trim(),
                           });
                           if (!c.mounted) return;
-                          setModalState(() => busy = false);
+                          setModalState(() {
+                            busy = false;
+                            if (!ok) errMsg = lastSubmitError;
+                          });
                           if (ok) {
                             Navigator.of(c).pop();
                             message('运营规则已保存');
@@ -5666,17 +5993,19 @@ extension WorkbenchAndTimetable on _Campus {
         ),
       );
     } finally {
-      advCtrl.dispose();
-      quotaCtrl.dispose();
-      expCtrl.dispose();
-      annCtrl.dispose();
-      aiRateCtrl.dispose();
-      llmEpCtrl.dispose();
-      llmModelCtrl.dispose();
-      llmKeyCtrl.dispose();
-      weatherCityCtrl.dispose();
-      weatherLatCtrl.dispose();
-      weatherLonCtrl.dispose();
+      disposeAfterModal([
+        advCtrl,
+        quotaCtrl,
+        expCtrl,
+        annCtrl,
+        aiRateCtrl,
+        llmEpCtrl,
+        llmModelCtrl,
+        llmKeyCtrl,
+        weatherCityCtrl,
+        weatherLatCtrl,
+        weatherLonCtrl,
+      ]);
     }
   }
 }
