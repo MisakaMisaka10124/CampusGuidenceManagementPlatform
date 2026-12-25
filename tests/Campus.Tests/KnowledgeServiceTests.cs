@@ -108,6 +108,8 @@ public class KnowledgeServiceTests {
         var a = ReadOnlyKnowledgeService.AnalyzeCourseConflicts(snap,
             new CourseConflictRequest(null, "b1101", 1, 600, 690, "数学", "", null, null, 1, 18, 0, null, null));
         Assert.Contains(a.Conflicts, c => c.Type == "考试周");
+        Assert.NotEmpty(a.Proposals);
+        Assert.All(a.Proposals, p => Assert.Contains("周次截至第 16 周", p.Reason));
     }
     [Fact]
     public void RecommendSkipsNonBookableRoomsAndRejectsBadDate() {

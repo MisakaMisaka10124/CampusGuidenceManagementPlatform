@@ -860,16 +860,21 @@ static partial class ReadOnlyKnowledgeService {
             }
         }
 
+        // 替代方案只排到考试周前一周：教学教室考试周统一用于考场
+        bool spansExam = req.EndWeek.HasValue && snap.ExamStartWeek <= snap.TotalWeeks && sw < snap.ExamStartWeek && ew >= snap.ExamStartWeek;
+        int altEw = spansExam ? snap.ExamStartWeek - 1 : ew;
+        var examNote = spansExam ? $"；周次截至第 {altEw} 周，考试周（第 {snap.ExamStartWeek} 周起）不排课" : "";
+
         bool IsCandidateFree(RoRoom candRoom, int candDay, int candStart, int candEnd) {
             if (!IsTeachingRoom(candRoom)) return false;
             if (req.MinCapacity.HasValue && candRoom.Capacity < req.MinCapacity.Value) return false;
             if (equipTokens.Any(tok => !candRoom.Equipment.Contains(tok, StringComparison.OrdinalIgnoreCase))) return false;
-            if (RecurringBookingClash(snap, candRoom.Id, candDay, candStart, candEnd, sw, ew, wt) != null) return false;
-            if (RecurringMaintenanceClash(snap, candRoom, candDay, candStart, sw, ew, wt)) return false;
+            if (RecurringBookingClash(snap, candRoom.Id, candDay, candStart, candEnd, sw, altEw, wt) != null) return false;
+            if (RecurringMaintenanceClash(snap, candRoom, candDay, candStart, sw, altEw, wt)) return false;
             foreach (var c in snap.Courses) {
                 if (!string.IsNullOrWhiteSpace(req.CourseId) && string.Equals(c.Id, req.CourseId, StringComparison.OrdinalIgnoreCase)) continue;
                 if (c.Day != candDay || !Overlaps(c.Start, c.End, candStart, candEnd)) continue;
-                if (!WeeksOverlap(sw, ew, wt, c.StartWeek, c.EndWeek, c.WeekType)) continue;
+                if (!WeeksOverlap(sw, altEw, wt, c.StartWeek, c.EndWeek, c.WeekType)) continue;
                 if (c.Room == candRoom.Id) return false;
                 bool sameTeacher = (!string.IsNullOrWhiteSpace(req.TeacherId) && string.Equals(c.TeacherId, req.TeacherId, StringComparison.OrdinalIgnoreCase))
                     || (string.IsNullOrWhiteSpace(req.TeacherId) && !string.IsNullOrWhiteSpace(req.Teacher) && string.Equals(c.Teacher, req.Teacher, StringComparison.OrdinalIgnoreCase));
@@ -894,7 +899,7 @@ static partial class ReadOnlyKnowledgeService {
                 proposals.Add(new(
                     $"方案 {proposals.Count + 1}（换教室）", "swap-room",
                     ar.Id, RoomLabel(snap, ar), ar.Building, req.Day, req.Start, req.End,
-                    $"保持 {DayName(req.Day)} {Clock(req.Start)}-{Clock(req.End)} 不变，改至 {RoomLabel(snap, ar)}（{ar.Capacity}座，{ar.Equipment}），按当前数据教室/教师/班级/设备/预约/维护均无冲突"));
+                    $"保持 {DayName(req.Day)} {Clock(req.Start)}-{Clock(req.End)} 不变，改至 {RoomLabel(snap, ar)}（{ar.Capacity}座，{ar.Equipment}），按当前数据教室/教师/班级/设备/预约/维护均无冲突{examNote}"));
             }
         }
 
@@ -912,7 +917,7 @@ static partial class ReadOnlyKnowledgeService {
                         proposals.Add(new(
                             $"方案 {proposals.Count + 1}（换时段）", "swap-slot",
                             roomForSlot.Id, RoomLabel(snap, roomForSlot), roomForSlot.Building, candDay, ps, pe,
-                            $"在 {RoomLabel(snap, roomForSlot)} 调整至 {DayName(candDay)} {plabel}，按当前数据教室/教师/班级/设备/预约/维护均无冲突"));
+                            $"在 {RoomLabel(snap, roomForSlot)} 调整至 {DayName(candDay)} {plabel}，按当前数据教室/教师/班级/设备/预约/维护均无冲突{examNote}"));
                     }
                 }
             }
