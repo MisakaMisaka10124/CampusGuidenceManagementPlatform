@@ -40,6 +40,22 @@ public class CampusRoomsTests {
     }
 
     [Fact]
+    public void ImportingRoomAsUnbookableRollsBackWhenOccupiedAndRetiresWaitlists() {
+        var s = LegacyState();
+        var before = s.Rooms.Single(r => r.Id == "east203");
+        Assert.Throws<InvalidDataException>(() => s.ImportRoom(before with { Kind = "实验室" }, Now));
+        Assert.Equal(before, s.Rooms.Single(r => r.Id == "east203"));
+
+        var wid = Guid.NewGuid();
+        s.Users.Add(new Account("bob", "student", "Bob", "S1", "c1", "", "s", "h", 0, 0));
+        s.Waitlists.Add(new WaitlistEntry(wid, "main101", DateOnly.FromDateTime(Now.DateTime).AddDays(2), 600, 660, "自习", "bob", "候补中", Now));
+        var main = s.Rooms.Single(r => r.Id == "main101");
+        Assert.True(s.ImportRoom(main with { Kind = "实验室" }, Now));
+        Assert.Equal("实验室", s.Rooms.Single(r => r.Id == "main101").Kind);
+        Assert.Equal("已失效", s.Waitlists.Single(w => w.Id == wid).Status);
+    }
+
+    [Fact]
     public void RoomTableHasUniqueIdsWithinFloorLimits() {
         var all = CampusRooms.All;
         Assert.Equal(all.Count, all.Select(r => r.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count());

@@ -2035,7 +2035,7 @@ management.MapPost(ApiRoutes.AdminImport, (ImportInput f, HttpContext c) => {
         for (int idx = 0; idx < rooms.Length; idx++) {
             var r = rooms[idx];
             try {
-                bool mutated = s.UpsertRoom(r);
+                bool mutated = s.ImportRoom(r, CampusClock.Now);
                 succeeded++;
                 if (mutated) actualMutations++;
                 else skippedDuplicate++;
@@ -3776,6 +3776,25 @@ class State {
             if (w.Room != rid || w.Status != "候补中") continue;
             Waitlists[i] = w with { Status = "已失效" };
             TryNotifyUser(w.Owner, "booking", "候补已失效", $"您候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）已调整为不开放预约，候补自动失效。", "bookings", w.Id.ToString());
+        }
+    }
+
+    /// 批量导入单行教室：改成不再开放预约时与编辑教室同一保护，仍有占用就整行回退后抛出。
+    public bool ImportRoom(Room r, DateTimeOffset now) {
+        var roomsBefore = Rooms.ToList();
+        var repairsBefore = Repairs.ToList();
+        var bookableBefore = roomsBefore.Where(IsBookableRoom).Select(x => x.Id).ToList();
+        try {
+            bool mutated = UpsertRoom(r);
+            foreach (var rid in bookableBefore) {
+                var after = Rooms.FirstOrDefault(x => x.Id == rid);
+                if (after != null && !IsBookableRoom(after)) RetireRoomBookability(rid, now);
+            }
+            return mutated;
+        } catch (Exception ex) when (ex is InvalidDataException or ConflictDataException) {
+            Rooms = roomsBefore;
+            Repairs = repairsBefore;
+            throw;
         }
     }
 
