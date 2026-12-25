@@ -14,8 +14,8 @@ frontend/
 ├── lib/
 │   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含 RBAC hasPermission、O(1) 索引缓存与局部刷新）、锚定小窗（天气/问答/疏散，`showMiniWindow` 与导航等浮层互斥）、全局搜索、通知中心、建筑目录
 │   ├── design.dart               # Apple HIG Liquid Glass 设计系统（HigTokens、CampusPalette、Glass、GlassCircleButton、GlassButton、GlassSelectField、GlassSegmentedControl、GlassDialog、GlassSkeletonView、GlassEmptyState）
-│   ├── glass_web.dart            # Web 端深色偏好/预约模板持久化、文本导出(.ics/.csv)、压缩图片上传与深链 URL 读写
-│   ├── glass_native.dart         # 原生端应用私有支持目录偏好/预约模板持久化、文本读取与深链辅助
+│   ├── glass_web.dart            # Web 端深色偏好/预约模板持久化、文本导出(.ics/.csv)、压缩图片上传（报修照片）与深链 URL 读写
+│   ├── glass_native.dart         # 原生端应用私有支持目录偏好/预约模板持久化、文本读取、深链辅助，以及报修拍照/相册选图（`image_picker`）
 │   ├── qr_code.dart              # 零依赖纯 Dart ISO/IEC 18004 二维码编码器与 Apple Liquid Glass 分享弹窗（A8）
 │   ├── qr_scan.dart              # 扫码：手机拍照 / 相册选图，电脑上传图片；分享链接交给 openSharedTarget 在应用内打开
 │   ├── photo_compress.dart       # 报修照片压缩（网页与 App 同一规则：长边 800 起逐档缩小、JPEG 质量 72/50、不超过 300000 字符）与权限被拒异常
@@ -37,7 +37,7 @@ frontend/
 │   ├── build_config.dart         # 编译期配置（应用名称、环境标识；后端地址统一见 api_config.dart）
 │   └── scene/
 │       ├── scene.dart            # 条件导出三维场景组件
-│       ├── browser.dart          # Web 端 HtmlElementView iframe 桥接（postMessage 同源校验双向通信，v=18）
+│       ├── browser.dart          # Web 端 HtmlElementView iframe 桥接（工厂只注册一次；creationParams 只传整数编号再取回 iframe；postMessage 同源校验双向通信，v=18）
 │       └── native.dart           # iOS/Android 本地 127.0.0.1 回环 HTTP 资产服务 + 原生 WebView 桥接（v=18）；原生端回报 onLoadError、25 秒未就绪超时，均显示「点击重试」；桌面端提供二维交互式校园平面沙盘
 └── web/
     ├── index.html                # Web 入口（仅清理自身旧版本缓存）
@@ -77,7 +77,9 @@ frontend/
 >
 > **管理工作台入口**：`canOpenWorkbench`（已登录且为管理员，或有 `analytics:read` / `audit:read`）决定入口显示与页面 7 是否可停留；刷新后权限失效会自动退回首页。页面标题管理员为「管理工作台」，其余为「工作台」。
 >
-> **分享与扫码**：分享二维码编码 `composeShareUrl` 生成的完整网址（`https://域名/子路径/?share=building|room|route&…`），网页打开链接与扫码都进入 `openSharedTarget`，执行时按 id 取最新数据，目标不存在时提示而不跳转。手机「更多」里扫码（拍照 / 相册），电脑左侧栏上传图片识别；Web 端摄像头识别库从 CDN 加载。报修现场照片：网页端选本地文件，App 端可拍照或从相册选（`image_picker`），权限被拒时提示去系统设置打开。Android 需要 `CAMERA` 权限，iOS 需要相机与相册用途说明（扫码和报修共用），二者都写在各自分支的原生壳里。
+> **分享与扫码**：分享二维码编码 `composeShareUrl` 生成的完整网址（`https://域名/子路径/?share=building|room|route&…`），网页打开链接与扫码都进入 `openSharedTarget`，执行时按 id 取最新数据，目标不存在时提示而不跳转。手机「更多」里扫码（拍照 / 相册），电脑左侧栏上传图片识别；Web 端摄像头识别库从 CDN 加载。
+>
+> **报修现场照片**：网页端选本地文件；App 端弹出「拍照 / 从相册选择」，走 `image_picker`。压缩在 `photo_compress.dart`：长边从 800 起逐档缩小到 280，每档先试 JPEG 质量 72 再试 50，结果不超过 300000 字符；透明图铺白底；无法解码或仍超限返回失败。相机或相册权限被拒时提示去系统设置打开。Android 需要 `CAMERA` 权限，iOS 需要相机与相册用途说明（扫码和报修共用），二者都写在各自分支的原生壳里。
 >
 > **弹窗异步约定**：`showGlassModal` 内的首次加载放在 `WidgetsBinding.instance.addPostFrameCallback` 中触发，不要在 `build` 里直接请求；异步回调更新弹窗状态时使用 `workbench.dart` 的 `guardSetter(context, setModalState)`，避免弹窗关闭后继续 `setState`。
 
@@ -104,6 +106,7 @@ frontend/
   - 建筑本体保持原生材质与光影（严禁对楼体做红黄绿染色）；`C5` 仅调整天空/太阳/环境光照、雾效（不做夜间窗格亮灯），并在 `#fx` 叠加雨/雪/雾气象粒子。
   - `C6` 在 `#overlay` 投射警戒封控圈、避险疏散通道与集结点标识。
   - 地图标注与点击拾取统一仅针对建筑物（`A座教学楼`、`B座教学楼`、`C座教学楼`、`一公寓`～`五公寓`、`艺体中心`、`学生食堂`、`小食堂`），不标注或误选桥梁与露天运动场地；采用 DOM 复用池、95 个 OBB 射线遮挡消隐、近到远深度排序防重叠与 `postMessage` 同源校验。
+- **Web 端 iframe 工厂（`scene/browser.dart`）**：`campus-scene` 视图工厂全局只注册一次。`HtmlElementView.creationParams` 会经 `flutter/platform_views` 通道编码，iframe 这类 JS 对象编不过去，视图创建失败后场景整块空白。每个场景实例分配一个整数编号，工厂按编号取回对应 iframe；组件销毁时从对照表里删掉该编号。
 
 ---
 
