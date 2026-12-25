@@ -1286,6 +1286,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     adminSelectedClassId = '';
     adminSelectedTeacherId = '';
     adminSelectedRoomId = '';
+    // 疏散推演的清除入口需要权限，换账号（主动登出、会话失效或另一窗口换号）后下一位使用者清不掉，一并撤下
+    evacActive = false;
+    evacRoutes = const [];
   }
 
   static const _guestStateKeys = {
@@ -1305,9 +1308,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     closeNavPopover();
     closeSettingsPopover();
     closeProfilePopover();
-    // 疏散推演的清除入口需要权限，下一位使用者清不掉，登出时一并撤下
-    evacActive = false;
-    evacRoutes = const [];
     if (data == null) return;
     final old = data!;
     final cleared = <String, dynamic>{
@@ -1634,7 +1634,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       final fullLabel = '$bName $rName';
       final rank = _searchRank(q, rName, [rid, fullLabel, equip, kind]);
       if (rank >= 0) {
-        final st = status(r, today, nowMin, nowMin + 1);
+        final rawSt = status(r, today, nowMin, nowMin + 1);
+        final st = rawSt == '空闲' && bookingRuleBlock(r, today) != null ? '不开放预约' : rawSt;
         bucket.add((
           rank,
           _GlobalSearchHit(
@@ -2870,7 +2871,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
                       ),
-                      onChanged: (v) => setState(() => globalSearchQuery = v),
+                      onChanged: (v) => setState(() {
+                        globalSearchQuery = v;
+                        // 删空后结果层直接移除收不到 onExit，悬停暂停要在这里复位
+                        if (v.isEmpty) uiHovering = false;
+                      }),
                       onSubmitted: (v) {
                         final hits = buildGlobalSearchHits(v);
                         if (hits.isNotEmpty) hits.first.onSelect();
@@ -2944,7 +2949,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 enabledBorder: InputBorder.none,
                 focusedBorder: InputBorder.none,
               ),
-              onChanged: (v) => setState(() => globalSearchQuery = v),
+              onChanged: (v) => setState(() {
+                        globalSearchQuery = v;
+                        // 删空后结果层直接移除收不到 onExit，悬停暂停要在这里复位
+                        if (v.isEmpty) uiHovering = false;
+                      }),
               onSubmitted: (v) {
                 final hits = buildGlobalSearchHits(v);
                 if (hits.isNotEmpty) hits.first.onSelect();

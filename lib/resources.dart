@@ -2306,7 +2306,7 @@ extension Resources on _Campus {
     }
   }
 
-  Future<void> joinWaitlist(RowData r) async {
+  Future<void> joinWaitlist(RowData r, {String initialPurpose = ''}) async {
     if (!isBookableRoom(r)) {
       message('只有教室、自习室、研讨室和图书馆可以预约');
       return;
@@ -2339,10 +2339,11 @@ extension Resources on _Campus {
     }
     final f = await form(
       '加入候补 · ${roomName(snapRoomId)} · ${day(snapDate)} ${clock(snapStart)}-${clock(snapEnd)}',
-      const [
+      [
         _Field(
           'purpose',
           '候补借用用途',
+          initial: initialPurpose,
           maxLength: 260,
         ),
       ],
@@ -2364,6 +2365,9 @@ extension Resources on _Campus {
           'purpose': f['purpose'],
         })) {
       message('已加入候补队列，该时段空出后会自动递补并通知你');
+    } else if (mounted && signed) {
+      // 被拒后带着已填的用途重开，不用重打
+      joinWaitlist(r, initialPurpose: f['purpose'] ?? '');
     }
   }
 
@@ -2426,11 +2430,12 @@ extension Resources on _Campus {
               (i) => DateTime(date.year, date.month, date.day + i),
             );
             final curSt = status(liveR, date, start, end);
+            final ruleOk = bookingRuleBlock(liveR, date) == null;
             final canBookNow =
-                curSt == '空闲' && !isSelectedSlotInPast && isBookableRoom(liveR);
+                curSt == '空闲' && !isSelectedSlotInPast && isBookableRoom(liveR) && ruleOk;
             // Only allow waitlist when room is occupied by a cancellable booking (NOT class or maintenance, F-32)
             final canWaitlistNow =
-                curSt == '已预约' && !isSelectedSlotInPast && isBookableRoom(liveR);
+                curSt == '已预约' && !isSelectedSlotInPast && isBookableRoom(liveR) && ruleOk;
             return GlassDialog(
               maxWidth: 530,
               title: roomName(rid),
@@ -2552,7 +2557,9 @@ extension Resources on _Campus {
                           )
                           .isEmpty &&
                       status(liveR, d, 0, 1440) == '空闲')
-                    label('全天空闲', size: 14, color: pal.freeColor),
+                    isBookableRoom(liveR) && bookingRuleBlock(liveR, d) != null
+                        ? label(bookingRuleBlock(liveR, d)!, size: 14, color: pal.warnColor)
+                        : label('全天空闲', size: 14, color: pal.freeColor),
                 ],
               ],
             ),
