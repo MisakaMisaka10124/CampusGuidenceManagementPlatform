@@ -3134,11 +3134,9 @@ sealed class MidnightNtpCalibrationWorker : BackgroundService {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
         await Task.Yield();
         try {
-            await CampusClock.CalibrateAsync("startup", stoppingToken);
+            await CalibrateWithRetryAsync("startup", stoppingToken);
         } catch (OperationCanceledException) {
             return;
-        } catch (Exception ex) {
-            Console.Error.WriteLine($"[NTP启动异步校准异常] {ex.Message}");
         }
 
         while (!stoppingToken.IsCancellationRequested) {
@@ -3149,7 +3147,7 @@ sealed class MidnightNtpCalibrationWorker : BackgroundService {
             try {
                 await Task.Delay(delay, stoppingToken);
                 if (!stoppingToken.IsCancellationRequested) {
-                    await CampusClock.CalibrateAsync("daily-midnight-00:00", stoppingToken);
+                    await CalibrateWithRetryAsync("daily-midnight-00:00", stoppingToken);
                 }
             } catch (OperationCanceledException) {
                 break;
@@ -3157,6 +3155,23 @@ sealed class MidnightNtpCalibrationWorker : BackgroundService {
                 Console.Error.WriteLine($"[NTP定时校准异常] {ex.Message}");
                 await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken);
             }
+        }
+    }
+
+    // 失败后按 5、15、60 分钟退避重试，成功或已有校准在进行即停
+    static async Task CalibrateWithRetryAsync(string trigger, CancellationToken ct) {
+        TimeSpan[] backoff = [TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(60)];
+        for (int attempt = 0; ; attempt++) {
+            try {
+                var r = await CampusClock.CalibrateAsync(attempt == 0 ? trigger : $"{trigger}-retry{attempt}", ct);
+                if (r.Success || r.Busy) return;
+            } catch (OperationCanceledException) {
+                throw;
+            } catch (Exception ex) {
+                Console.Error.WriteLine($"[NTP校准异常] ({trigger}) {ex.Message}");
+            }
+            if (attempt >= backoff.Length) return;
+            await Task.Delay(backoff[attempt], ct);
         }
     }
 }
