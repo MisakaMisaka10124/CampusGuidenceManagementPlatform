@@ -1550,8 +1550,35 @@ management.MapPost(ApiRoutes.AdminImportUsers, (BatchUsersInput f, HttpContext c
     var csvRows = new List<(int Row, string Name, string RealName, string Role, string Code, string ClassId, string Password)>();
     int succeeded = 0, failed = 0;
 
-    // 一条都没通过预校验时不建快照，避免挤占备份
-    var autoSnap = prepared.Any(p => p.PreError == null && p.Prehashed != null) ? db.TryCreateAutoSnapshot("pre-import-users") : null;
+    // 落库前的逐行校验：正式导入与试跑共用
+    (string? Error, Account Acc) CheckUserRow(State s, Account acc) {
+        if (s.FindUser(acc.Name) != null) return ($"账号已存在：{acc.Name}", acc);
+        if (s.Users.Any(u => string.Equals(u.Code, acc.Code, StringComparison.OrdinalIgnoreCase))) return ($"学号/工号重复：{acc.Code}", acc);
+        if (acc.Role != "student") return (null, acc with { ClassId = "" });
+        try {
+            var cls = s.ResolveClassStrict(acc.ClassId);
+            return cls == null ? ($"所属班级不存在：{acc.ClassId}", acc) : (null, acc with { ClassId = cls.Id });
+        } catch (InvalidDataException ex) {
+            return (ex.Message, acc);
+        }
+    }
+
+    // 先在只读副本上试跑：一行都不会成功就不建快照；会写库时快照失败就中止，与课表导入同一口径
+    bool willAdd = db.Read(s => {
+        bool any = false;
+        foreach (var item in prepared) {
+            if (item.PreError != null || item.Prehashed == null) continue;
+            var (err, acc) = CheckUserRow(s, item.Prehashed);
+            if (err != null) continue;
+            s.Users.Add(acc);
+            any = true;
+        }
+        return any;
+    });
+    var autoSnap = willAdd ? db.TryCreateAutoSnapshot("pre-import-users") : null;
+    if (willAdd && db.SupportsFileSnapshot && autoSnap == null) {
+        return Results.Json(new { error = "无法创建导入前的保护快照，已中止导入，请检查磁盘空间后重试" }, statusCode: 500);
+    }
     db.Change(s => {
         foreach (var item in prepared) {
             if (item.PreError != null || item.Prehashed == null) {
@@ -1559,33 +1586,11 @@ management.MapPost(ApiRoutes.AdminImportUsers, (BatchUsersInput f, HttpContext c
                 results.Add(new(item.Row, item.Raw.Name ?? "", item.Raw.RealName ?? "", item.Raw.Role ?? "", "", false, item.PreError ?? "校验失败"));
                 continue;
             }
-            var acc = item.Prehashed;
-            if (s.FindUser(acc.Name) != null) {
+            var (rowError, acc) = CheckUserRow(s, item.Prehashed);
+            if (rowError != null) {
                 failed++;
-                results.Add(new(item.Row, acc.Name, acc.RealName, acc.Role, "", false, $"账号已存在：{acc.Name}"));
+                results.Add(new(item.Row, acc.Name, acc.RealName, acc.Role, "", false, rowError));
                 continue;
-            }
-            if (s.Users.Any(u => string.Equals(u.Code, acc.Code, StringComparison.OrdinalIgnoreCase))) {
-                failed++;
-                results.Add(new(item.Row, acc.Name, acc.RealName, acc.Role, "", false, $"学号/工号重复：{acc.Code}"));
-                continue;
-            }
-            if (acc.Role == "student") {
-                try {
-                    var cls = s.ResolveClassStrict(acc.ClassId);
-                    if (cls == null) {
-                        failed++;
-                        results.Add(new(item.Row, acc.Name, acc.RealName, acc.Role, "", false, $"所属班级不存在：{acc.ClassId}"));
-                        continue;
-                    }
-                    acc = acc with { ClassId = cls.Id };
-                } catch (InvalidDataException ex) {
-                    failed++;
-                    results.Add(new(item.Row, acc.Name, acc.RealName, acc.Role, "", false, ex.Message));
-                    continue;
-                }
-            } else {
-                acc = acc with { ClassId = "" };
             }
 
             s.Users.Add(acc);
