@@ -4544,6 +4544,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   /// Top-Right Notification Center Modal (uses exact same `showGlassModal` + `GlassDialog` frosted transition!).
   Future<void> openNotificationsModal() async {
     bool showHistory = false;
+    bool marking = false;
     await showGlassModal<void>(
       builder: (modalCtx) => ValueListenableBuilder<int>(
         valueListenable: dataRevision,
@@ -4556,7 +4557,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           final historyItems = allItems.where((n) => !isCurrent(n)).toList();
           final unreadCnt = currentItems.length;
           final filtered = showHistory ? historyItems : currentItems;
-          final publicAnnouncements = rows('announcements');
+          DateTime announcementTime(RowData a) =>
+              DateTime.tryParse(safeStr(a['publishAt'])) ??
+              DateTime.tryParse(safeStr(a['created'])) ??
+              DateTime(1970);
+          final publicAnnouncements = [...rows('announcements')]
+            ..sort((a, b) => announcementTime(b).compareTo(announcementTime(a)));
 
           IconData kindIcon(String k) => switch (k) {
             'booking' => Icons.event_available_rounded,
@@ -4591,10 +4597,14 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     compact: true,
                     icon: Icons.done_all_rounded,
                     text: '全部已读',
-                    onPressed: () async {
-                      await submit(ApiPaths.notificationRead, {'all': true});
-                      if (c.mounted) setModalState(() {});
-                    },
+                    onPressed: marking
+                        ? null
+                        : () async {
+                            setModalState(() => marking = true);
+                            await submit(ApiPaths.notificationRead, {'all': true});
+                            marking = false;
+                            if (c.mounted) setModalState(() {});
+                          },
                   )
                 : null,
             content: !signed
@@ -4664,7 +4674,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                             child: InkWell(
                               onTap: () {
                                 Navigator.of(c).pop();
-                                go(6);
+                                _openAnnouncement(safeStr(a['id']));
                               },
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -4748,12 +4758,19 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                       HigTokens.rCard,
                                     ),
                                     onTap: () async {
+                                      if (marking) return;
                                       if (unread) {
-                                        await submit(ApiPaths.notificationRead, {
-                                          'id': n['id'],
-                                        });
+                                        marking = true;
+                                        final ok = await submit(
+                                          ApiPaths.notificationRead,
+                                          {'id': n['id']},
+                                        );
+                                        marking = false;
+                                        // 标记失败时留在通知中心，submit 已提示原因
+                                        if (!ok) return;
                                       }
-                                      if (c.mounted) Navigator.of(c).pop();
+                                      if (!c.mounted) return;
+                                      Navigator.of(c).pop();
                                       if (targetP != 0) go(targetP);
                                     },
                                     child: Container(
