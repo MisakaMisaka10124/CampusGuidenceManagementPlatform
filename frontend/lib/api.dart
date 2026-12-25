@@ -70,8 +70,9 @@ class CampusApi {
   Future<void>? _flushing;
 
   /// 多处并发 refresh 只发一次吊销请求。
-  Future<void> flushPendingLogout() {
-    if (!hasPendingServerLogout()) return Future.value();
+  Future<void> flushPendingLogout() async {
+    await ensurePendingLogoutLoaded();
+    if (!hasPendingServerLogout()) return;
     return _flushing ??= send(ApiPaths.logout, {})
         .then((_) {})
         .whenComplete(() => _flushing = null);

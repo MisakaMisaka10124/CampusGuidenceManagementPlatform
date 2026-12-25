@@ -76,12 +76,18 @@ Future<bool> hasStoredSessionCookie() async {
       return active.hasSessionCookie;
     }
     final saved = (await _secureStorage.read(key: _sessionStorageKey))?.trim();
-    return saved != null && saved.contains('campus.session=');
+    return saved != null && _hasSessionValue(saved);
   } catch (_) {
-    await _deleteStoredSessionQuietly();
+    // 读不出来只当作「无法确认」，不删已存会话，下次加载仍有机会恢复
     return false;
   }
 }
+
+final RegExp _sessionValuePattern = RegExp(
+  r'(^|[;"\s])campus\.session=[^;"\s]',
+);
+
+bool _hasSessionValue(String cookie) => _sessionValuePattern.hasMatch(cookie);
 
 /// 删除失败不能让旧 Cookie 在下次启动时复活：重试一次，仍失败就写入空值墓碑
 /// （加载逻辑把空值视为无会话）。
@@ -115,7 +121,8 @@ void markPendingServerLogout() {
   final active = _activeMobileSession;
   final cookie = active?._session;
   final origin = active?._sessionOrigin;
-  if (active == null || cookie == null || !cookie.contains('campus.session=')) return;
+  if (active == null || cookie == null || !_hasSessionValue(cookie)) return;
+  active._pendingGeneration++;
   active._pendingLogoutCookie = cookie;
   active._pendingLogoutOrigin = origin;
   final stored = jsonEncode({'origin': origin ?? '', 'cookie': cookie});
@@ -126,13 +133,17 @@ void markPendingServerLogout() {
   });
 }
 
+Future<void> ensurePendingLogoutLoaded() async {
+  await _activeMobileSession?.ensureLoaded();
+}
+
 bool hasPendingServerLogout() =>
     _activeMobileSession?._pendingLogoutCookie != null;
 
 void clearPendingServerLogout() {
   final active = _activeMobileSession;
   if (active == null) return;
-  if (active._pendingLogoutCookie == null) return;
+  active._pendingGeneration++;
   active._pendingLogoutCookie = null;
   active._pendingLogoutOrigin = null;
   active._writeChain = active._writeChain.then((_) async {
@@ -160,13 +171,13 @@ class MobileSession extends http.BaseClient {
   bool _persistFailed = false;
   String? _pendingLogoutCookie;
   String? _pendingLogoutOrigin;
+  int _pendingGeneration = 0;
 
   MobileSession({this.isTrustedOrigin}) {
     _activeMobileSession = this;
   }
 
-  bool get hasSessionCookie =>
-      _session != null && _session!.contains('campus.session=');
+  bool get hasSessionCookie => _session != null && _hasSessionValue(_session!);
 
   /// Responses to requests issued before this call can no longer revive the cleared session.
   void clearMemory() {
@@ -215,9 +226,13 @@ class MobileSession extends http.BaseClient {
       _sessionOrigin = null;
       await _deleteStoredSessionQuietly();
     }
+    final pendingGeneration = _pendingGeneration;
     try {
       final pending = await _secureStorage.read(key: _pendingLogoutKey);
-      if (pending != null && pending.startsWith('{')) {
+      // 读取期间内存里已标记或清除过待吊销，以内存为准
+      if (pendingGeneration == _pendingGeneration &&
+          pending != null &&
+          pending.startsWith('{')) {
         final map = jsonDecode(pending) as Map<String, dynamic>;
         final cookie = '${map['cookie'] ?? ''}';
         final origin = '${map['origin'] ?? ''}';
@@ -284,9 +299,8 @@ class MobileSession extends http.BaseClient {
       if (eq <= 0) continue;
       if (attr.substring(0, eq).trim().toLowerCase() != 'expires') continue;
       try {
-        return HttpDate.parse(attr.substring(eq + 1).trim()).isBefore(
-          DateTime.now().toUtc(),
-        );
+        return HttpDate.parse(attr.substring(eq + 1).trim())
+            .isBefore(DateTime.now().toUtc());
       } catch (_) {
         return false;
       }
@@ -340,6 +354,14 @@ class MobileSession extends http.BaseClient {
         final v = pair.substring(eqIdx + 1).trim();
         if (!_persistedCookieNames.contains(k)) continue;
         updates[k] = _isExpiredSetCookie(headerSegment, v) ? null : v;
+      }
+      // 只下发了不需持久化的 Cookie；或换了签发方却没带新会话：保留原会话
+      if (updates.isEmpty ||
+          (!issuerNow &&
+              !_hasSessionValue(
+                'campus.session=${updates['campus.session'] ?? ''}',
+              ))) {
+        return response;
       }
       final merged = mergeSetCookies(
         current: current,
