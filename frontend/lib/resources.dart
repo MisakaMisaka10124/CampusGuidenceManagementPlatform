@@ -11,6 +11,9 @@ class _Field {
   final int minLength;
   final int maxLength;
   final int maxLines;
+  final bool decimal;
+  final num? minValue;
+  final num? maxValue;
 
   const _Field(
     this.key,
@@ -25,7 +28,24 @@ class _Field {
     this.minLength = 0,
     this.maxLength = 300,
     this.maxLines = 1,
+    this.decimal = false,
+    this.minValue,
+    this.maxValue,
   });
+
+  /// 初始值与校验同一口径：去空白、超长截断，选项不在列表里时落到第一个有效选项。
+  String get normalizedInitial {
+    final opts = options;
+    if (opts != null) {
+      if (opts.containsKey(initial)) return initial;
+      final t = initial.trim();
+      if (opts.containsKey(t)) return t;
+      if (optional && opts.containsKey('')) return '';
+      return opts.isNotEmpty ? opts.keys.first : '';
+    }
+    final v = preserveWhitespace ? initial : initial.trim();
+    return v.length > maxLength ? v.substring(0, maxLength) : v;
+  }
 }
 
 /// form() 通过 escapeAction 按钮关闭时返回的标记键。
@@ -39,15 +59,12 @@ extension Resources on _Campus {
     bool dismissible = true,
     String? escapeAction,
   }) async {
-    final values = {
+    final seenKeys = <String>{};
+    fields = [
       for (final f in fields)
-        f.key: f.options != null &&
-                !f.options!.containsKey(f.initial) &&
-                f.options!.isNotEmpty &&
-                f.initial.isEmpty
-            ? f.options!.keys.first
-            : f.initial,
-    };
+        if (seenKeys.add(f.key)) f,
+    ];
+    final values = {for (final f in fields) f.key: f.normalizedInitial};
     final key = GlobalKey<FormState>();
     final revealed = <String>{};
     return showGlassModal<Map<String, String>>(
@@ -68,14 +85,19 @@ extension Resources on _Campus {
                     padding: const EdgeInsets.only(top: 12),
                     child: f.options == null
                         ? TextFormField(
-                            initialValue: f.initial,
+                            initialValue: values[f.key],
                             enabled: !f.readOnly,
                             obscureText: f.hidden && !revealed.contains(f.key),
                             maxLength: f.maxLength,
                             maxLines: f.hidden ? 1 : f.maxLines,
-                            keyboardType: f.numeric
-                                ? TextInputType.number
-                                : TextInputType.text,
+                            keyboardType: f.decimal
+                                ? const TextInputType.numberWithOptions(
+                                    signed: true,
+                                    decimal: true,
+                                  )
+                                : (f.numeric
+                                      ? TextInputType.number
+                                      : TextInputType.text),
                             decoration: InputDecoration(
                               labelText: f.label,
                               counterText: f.maxLength > 300 ? null : '',
@@ -113,9 +135,20 @@ extension Resources on _Campus {
                                   check.length < f.minLength) {
                                 return '${f.label}至少需 ${f.minLength} 位';
                               }
-                              if (f.numeric && check.isNotEmpty) {
-                                if (int.tryParse(check) == null) {
-                                  return '${f.label}须为有效整数';
+                              if ((f.numeric || f.decimal) && check.isNotEmpty) {
+                                final num? n = f.decimal
+                                    ? double.tryParse(check)
+                                    : int.tryParse(check);
+                                if (n == null || !n.isFinite) {
+                                  return f.decimal
+                                      ? '${f.label}须为有效数字'
+                                      : '${f.label}须为有效整数';
+                                }
+                                if (f.minValue != null && n < f.minValue!) {
+                                  return '${f.label}不能小于 ${f.minValue}';
+                                }
+                                if (f.maxValue != null && n > f.maxValue!) {
+                                  return '${f.label}不能大于 ${f.maxValue}';
                                 }
                               }
                               return null;
@@ -1512,38 +1545,87 @@ extension Resources on _Campus {
 
   Future<bool> signedIn() async => signed || await account();
 
+  /// 建筑用途选项：常用分类加上现有建筑里出现过的，保证旧数据也能原样保存。
+  Map<String, String> buildingKindOptions([String current = '']) {
+    final kinds = <String>[
+      ..._Campus._preferredBuildingKinds,
+      for (final b in buildings) safeStr(b['kind']),
+      current.trim(),
+    ];
+    return {
+      for (final k in kinds)
+        if (k.isNotEmpty) k: k,
+    };
+  }
+
+  /// 教室类型选项：可预约与教学类型、现有教室出现过的类型，再加上当前值。
+  Map<String, String> roomKindOptions([String current = '']) {
+    final kinds = <String>[
+      ..._Campus.bookableRoomKinds,
+      ..._Campus.teachingRoomKinds,
+      for (final r in rooms) safeStr(r['kind']),
+      current.trim(),
+    ];
+    return {
+      for (final k in kinds)
+        if (k.isNotEmpty) k: k,
+    };
+  }
+
   Future<void> createBuilding() async {
     final f = await form(
       '新增校园建筑',
-      const [
-        _Field('id', '建筑编码', maxLength: 48),
-        _Field('name', '建筑名称', maxLength: 128),
+      [
+        const _Field('id', '建筑编码', minLength: 2, maxLength: 32),
+        const _Field('name', '建筑名称', maxLength: 128),
         _Field(
           'kind',
           '用途分类',
           initial: '教学',
-          options: {
-            '教学': '教学',
-            '生活': '生活',
-            '餐饮': '餐饮',
-            '文体': '文体',
-            '运动': '运动',
-          },
+          options: buildingKindOptions(),
         ),
-        _Field('floors', '楼层数', initial: '4', numeric: true),
-        _Field('x', '校园 X 坐标', initial: '0', optional: true),
-        _Field('z', '校园 Z 坐标', initial: '0', optional: true),
+        const _Field(
+          'floors',
+          '楼层数',
+          initial: '4',
+          numeric: true,
+          minValue: 1,
+          maxValue: 99,
+        ),
+        const _Field(
+          'x',
+          '校园 X 坐标',
+          initial: '0',
+          optional: true,
+          decimal: true,
+          minValue: -600,
+          maxValue: 600,
+        ),
+        const _Field(
+          'z',
+          '校园 Z 坐标',
+          initial: '0',
+          optional: true,
+          decimal: true,
+          minValue: -600,
+          maxValue: 600,
+        ),
       ],
       action: '创建建筑',
     );
     if (f != null) {
+      double coord(String? v) {
+        final d = double.tryParse((v ?? '').trim());
+        return d != null && d.isFinite ? d : 0.0;
+      }
+
       if (await submit(ApiPaths.adminBuilding, {
         'id': (f['id'] ?? '').trim(),
         'name': (f['name'] ?? '').trim(),
         'kind': (f['kind'] ?? '教学').trim(),
         'floors': int.tryParse(f['floors'] ?? '1') ?? 1,
-        'x': double.tryParse(f['x'] ?? '0') ?? 0.0,
-        'z': double.tryParse(f['z'] ?? '0') ?? 0.0,
+        'x': coord(f['x']),
+        'z': coord(f['z']),
         'isNew': true,
       })) {
         message('建筑已创建');
@@ -1552,22 +1634,42 @@ extension Resources on _Campus {
   }
 
   Future<void> editBuilding(RowData b) async {
+    final bid = safeStr(b['id']);
+    final live = _buildingById[bid];
+    if (live == null) {
+      message('该建筑已不存在');
+      return;
+    }
     final f = await form('编辑建筑资料', [
-      _Field('name', '建筑名称', initial: safeStr(b['name']), maxLength: 128),
-      _Field('kind', '用途分类', initial: safeStr(b['kind']), maxLength: 64),
+      _Field('name', '建筑名称', initial: safeStr(live['name']), maxLength: 128),
+      _Field(
+        'kind',
+        '用途分类',
+        initial: safeStr(live['kind']),
+        options: buildingKindOptions(safeStr(live['kind'])),
+      ),
       _Field(
         'floors',
         '楼层数',
-        initial: '${safeInt(b['floors'], 1)}',
+        initial: '${safeInt(live['floors'], 1).clamp(1, 99)}',
         numeric: true,
+        minValue: 1,
+        maxValue: 99,
       ),
     ]);
     if (f != null) {
-      await submit(ApiPaths.adminBuilding, {
-        ...b,
+      final latest = _buildingById[bid];
+      if (latest == null) {
+        message('该建筑已被删除，未保存');
+        return;
+      }
+      if (await submit(ApiPaths.adminBuilding, {
+        ...latest,
         ...f,
         'floors': int.parse(f['floors']!),
-      });
+      })) {
+        message('建筑资料已更新');
+      }
     }
   }
 
@@ -1587,14 +1689,18 @@ extension Resources on _Campus {
       _Field(
         'floor',
         '楼层',
-        initial: '${safeInt(r?['floor'], 1)}',
+        initial: '${safeInt(r?['floor'], 1).clamp(1, 99)}',
         numeric: true,
+        minValue: 1,
+        maxValue: 99,
       ),
       _Field(
         'capacity',
         '座位数',
-        initial: '${safeInt(r?['capacity'], 40)}',
+        initial: '${safeInt(r?['capacity'], 40).clamp(1, 2000)}',
         numeric: true,
+        minValue: 1,
+        maxValue: 2000,
       ),
       _Field(
         'kind',
@@ -1602,7 +1708,7 @@ extension Resources on _Campus {
         initial: safeStr(r?['kind']).isNotEmpty
             ? safeStr(r?['kind'])
             : '多媒体教室',
-        maxLength: 64,
+        options: roomKindOptions(safeStr(r?['kind'])),
       ),
       _Field(
         'equipment',
@@ -1614,12 +1720,28 @@ extension Resources on _Campus {
       ),
     ]);
     if (f != null) {
-      await submit(ApiPaths.adminRoom, {
+      final b = _buildingById[f['building'] ?? ''];
+      final floor = int.parse(f['floor']!);
+      if (b == null) {
+        message('所选建筑已不存在');
+        return;
+      }
+      if (floor > safeInt(b['floors'], 1)) {
+        message('${safeStr(b['name'])}只有 ${safeInt(b['floors'], 1)} 层，楼层无效');
+        return;
+      }
+      if (r != null && !_roomById.containsKey(safeStr(r['id']))) {
+        message('该教室已被删除，未保存');
+        return;
+      }
+      if (await submit(ApiPaths.adminRoom, {
         ...f,
         'id': safeStr(r?['id']),
-        'floor': int.parse(f['floor']!),
+        'floor': floor,
         'capacity': int.parse(f['capacity']!),
-      });
+      })) {
+        message(r == null ? '教室已添加' : '教室已更新');
+      }
     }
   }
 
