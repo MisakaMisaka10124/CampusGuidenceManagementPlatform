@@ -1827,8 +1827,9 @@ extension Resources on _Campus {
       final synced = await refresh();
       if (f['saveTemplate'] == '1') {
         final pText = safeStr(f['purpose']).trim();
+        var dropped = const <_BookingTemplate>[];
         updateView(() {
-          persistBookingTemplates([
+          dropped = persistBookingTemplates([
             _BookingTemplate(
               title: pText.length > 10 ? pText.substring(0, 10) : pText,
               roomId: snapRoomId,
@@ -1836,9 +1837,12 @@ extension Resources on _Campus {
               end: snapEnd,
               purpose: pText,
             ),
-            ...bookingTemplates.take(5),
+            ...bookingTemplates,
           ]);
         });
+        if (dropped.isNotEmpty) {
+          message('常用模板最多 ${_Campus.maxBookingTemplates} 个，已移除「${dropped.first.title}」');
+        }
       }
       final results = List<RowData>.from(
         (res['results'] as List? ?? const []).map(
@@ -3073,8 +3077,10 @@ extension Resources on _Campus {
                                           final pText = safeStr(
                                             b['purpose'],
                                           ).trim();
+                                          var dropped =
+                                              const <_BookingTemplate>[];
                                           updateView(() {
-                                            persistBookingTemplates([
+                                            dropped = persistBookingTemplates([
                                               _BookingTemplate(
                                                 title: pText.length > 10
                                                     ? pText.substring(0, 10)
@@ -3089,10 +3095,14 @@ extension Resources on _Campus {
                                                 end: safeInt(b['end'], 960),
                                                 purpose: pText,
                                               ),
-                                              ...bookingTemplates.take(5),
+                                              ...bookingTemplates,
                                             ]);
                                           });
-                                          message('已保存并持久化到顶部「常用预约模板」');
+                                          message(
+                                            dropped.isEmpty
+                                                ? '已保存为常用模板'
+                                                : '已保存，最多 ${_Campus.maxBookingTemplates} 个，已移除「${dropped.first.title}」',
+                                          );
                                         },
                                       ),
                                     ],

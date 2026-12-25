@@ -592,10 +592,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           purpose: '学生社团与团队例会',
         ),
     ];
+    if (_templatesOwner.isNotEmpty) persistBookingTemplates(bookingTemplates);
   }
 
-  void persistBookingTemplates(List<_BookingTemplate> next) {
-    bookingTemplates = next.take(6).toList();
+  static const maxBookingTemplates = 6;
+
+  /// 最多保留 [maxBookingTemplates] 个，返回因超出上限被移除的模板，由调用方提示用户。
+  List<_BookingTemplate> persistBookingTemplates(List<_BookingTemplate> next) {
+    final dropped = next.skip(maxBookingTemplates).toList();
+    bookingTemplates = next.take(maxBookingTemplates).toList();
     _templatesSeedAllowed = false;
     final all = _templatesByOwner()
       ..[_templatesOwner] = [
@@ -609,6 +614,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           },
       ];
     saveBookingTemplates(jsonEncode(all));
+    return dropped;
   }
 
   void resetRoomFilters({

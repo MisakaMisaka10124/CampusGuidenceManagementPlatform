@@ -24,14 +24,22 @@ void main() {
     expect((later.store['bob'] as List).length, 1);
   });
 
-  test('账号已有记录时不被旧数据覆盖', () {
+  test('账号已有记录时不被旧数据覆盖，旧数据随即清除', () {
     final raw = jsonEncode({
       legacyTemplatesKey: jsonDecode(legacy),
       'alice': <dynamic>[],
     });
     final r = decodeBookingTemplateStore(raw, 'alice');
-    expect(r.migrated, isFalse);
+    expect(r.migrated, isTrue);
     expect(r.store['alice'], isEmpty);
+    expect(r.store.containsKey(legacyTemplatesKey), isFalse);
+  });
+
+  test('旧模板只给第一个登录账号，之后的账号不再继承', () {
+    final first = decodeBookingTemplateStore(legacy, 'alice');
+    final second = decodeBookingTemplateStore(jsonEncode(first.store), 'bob');
+    expect(second.store.containsKey('bob'), isFalse);
+    expect(shouldSeedDefaultTemplates(second.store, 'bob'), isTrue);
   });
 
   test('删空后不再补默认模板，新账号才补', () {
@@ -40,8 +48,10 @@ void main() {
     expect(shouldSeedDefaultTemplates(store, 'carol'), isTrue);
   });
 
-  test('损坏或空存储返回空表', () {
+  test('空存储返回空表，损坏内容保留备份', () {
     expect(decodeBookingTemplateStore('', 'alice').store, isEmpty);
-    expect(decodeBookingTemplateStore('{oops', 'alice').store, isEmpty);
+    final r = decodeBookingTemplateStore('{oops', 'alice');
+    expect(r.store[corruptBackupKey], '{oops');
+    expect(shouldSeedDefaultTemplates(r.store, 'alice'), isTrue);
   });
 }
