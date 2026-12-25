@@ -110,6 +110,16 @@ public class KnowledgeServiceTests {
         Assert.Contains(a.Conflicts, c => c.Type == "考试周");
         Assert.NotEmpty(a.Proposals);
         Assert.All(a.Proposals, p => Assert.Contains("周次截至第 16 周", p.Reason));
+
+        var noEnd = ReadOnlyKnowledgeService.AnalyzeCourseConflicts(snap,
+            new CourseConflictRequest(null, "b1101", 1, 600, 690, "数学", "", null, null, 1, null, 0, null, null));
+        Assert.NotEmpty(noEnd.Proposals);
+        Assert.All(noEnd.Proposals, p => Assert.Contains("周次截至第 16 周", p.Reason));
+
+        var inside = ReadOnlyKnowledgeService.AnalyzeCourseConflicts(snap,
+            new CourseConflictRequest(null, "b1101", 1, 600, 690, "数学", "", null, null, 17, 18, 0, null, null));
+        Assert.NotEmpty(inside.Proposals);
+        Assert.All(inside.Proposals, p => Assert.Contains("所选周次在考试周内", p.Reason));
     }
     [Fact]
     public void ExamWeekRecommendKeepsLibrary() {

@@ -869,9 +869,13 @@ static partial class ReadOnlyKnowledgeService {
         }
 
         // 替代方案只排到考试周前一周：教学教室考试周统一用于考场
-        bool spansExam = req.EndWeek.HasValue && snap.ExamStartWeek <= snap.TotalWeeks && sw < snap.ExamStartWeek && ew >= snap.ExamStartWeek;
+        bool examConfigured = snap.ExamStartWeek <= snap.TotalWeeks;
+        bool spansExam = examConfigured && sw < snap.ExamStartWeek && ew >= snap.ExamStartWeek;
+        bool insideExam = examConfigured && sw >= snap.ExamStartWeek;
         int altEw = spansExam ? snap.ExamStartWeek - 1 : ew;
-        var examNote = spansExam ? $"；周次截至第 {altEw} 周，考试周（第 {snap.ExamStartWeek} 周起）不排课" : "";
+        var examNote = spansExam ? $"；周次截至第 {altEw} 周，考试周（第 {snap.ExamStartWeek} 周起）不排课"
+            : insideExam ? $"；注意：所选周次在考试周内（第 {snap.ExamStartWeek} 周起），教学教室届时统一用于考场"
+            : "";
 
         bool IsCandidateFree(RoRoom candRoom, int candDay, int candStart, int candEnd) {
             if (!IsTeachingRoom(candRoom)) return false;
