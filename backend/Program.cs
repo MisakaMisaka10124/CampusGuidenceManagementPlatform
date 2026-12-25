@@ -1001,10 +1001,7 @@ app.MapPost(ApiRoutes.Repair, (RepairInput f, HttpContext c) => {
     Store.Check(urgency is "一般" or "加急" or "紧急", "紧急程度须为 一般、加急 或 紧急");
     var photo = (f.PhotoData ?? "").Trim();
     if (photo.Length > 0) {
-        bool validPrefix = photo.StartsWith("data:image/jpeg;base64,", StringComparison.OrdinalIgnoreCase)
-            || photo.StartsWith("data:image/png;base64,", StringComparison.OrdinalIgnoreCase)
-            || photo.StartsWith("data:image/webp;base64,", StringComparison.OrdinalIgnoreCase);
-        Store.Check(validPrefix && photo.Length <= 320_000, "报修照片须为 JPG/PNG/WebP 格式且压缩后不超过 240KB");
+        Store.Check(photo.Length <= 320_000 && RepairPhoto.IsValid(photo), "报修照片须为 JPG/PNG/WebP 格式且压缩后不超过 240KB");
     }
 
     int dupCount = 0;
@@ -1059,12 +1056,16 @@ app.MapPost(ApiRoutes.RepairRate, (RepairRateInput f, HttpContext c) => db.Chang
         c.User.IsInRole("admin") || string.Equals(cur.Owner, caller, StringComparison.OrdinalIgnoreCase),
         "仅报修提交人本人或管理员可评价该工单");
     Store.Check(cur.Status == "已完成", "仅已完成的报修工单可提交评价");
+    Store.Check(cur.Rating == 0, "该工单已经评价过");
     Store.Check(f.Rating is >= 1 and <= 5, "评分须在 1 至 5 星之间");
     var fb = (f.Feedback ?? "").Trim();
     Store.Check(fb.Length <= 500, "评价说明不能超过 500 字");
     s.Repairs[i] = cur with { Rating = f.Rating, Feedback = fb };
     var loc = string.IsNullOrEmpty(cur.Room) ? s.BuildingLabel(cur.Building) : s.RoomLabel(cur.Room);
-    s.TryNotifyRole("admin", "repair", $"报修工单收到 {f.Rating} 星评价", $"{caller} 对「{loc} · {cur.Note}」给出了 {f.Rating} 星评价{(fb.Length > 0 ? $"：{fb}" : "")}。", "repairs", cur.Id.ToString(), excludeUser: caller);
+    // 管理员代评不再通知管理员自己这一方
+    if (string.Equals(cur.Owner, caller, StringComparison.OrdinalIgnoreCase)) {
+        s.TryNotifyRole("admin", "repair", $"报修工单收到 {f.Rating} 星评价", $"{caller} 对「{loc} · {cur.Note}」给出了 {f.Rating} 星评价{(fb.Length > 0 ? $"：{fb}" : "")}。", "repairs", cur.Id.ToString(), excludeUser: caller);
+    }
 })).RequireAuthorization();
 
 const int MaxPinnedAnnouncements = 5;
@@ -5270,6 +5271,26 @@ static class RuntimePaths {
             Path.GetFullPath(Path.Combine(baseDir, NetworkConfig.FrontendBuildRelativePath))
         };
         return candidates.FirstOrDefault(p => File.Exists(Path.Combine(p, "index.html"))) ?? candidates[0];
+    }
+}
+
+static class RepairPhoto {
+    /// data URL 的声明类型、base64 编码和文件头魔数三者都要对得上。
+    public static bool IsValid(string dataUrl) {
+        string? kind = null;
+        foreach (var k in new[] { "jpeg", "png", "webp" }) {
+            if (dataUrl.StartsWith($"data:image/{k};base64,", StringComparison.OrdinalIgnoreCase)) { kind = k; break; }
+        }
+        if (kind == null) return false;
+        var b64 = dataUrl[(dataUrl.IndexOf(',') + 1)..];
+        var buf = new byte[b64.Length * 3 / 4 + 3];
+        if (!Convert.TryFromBase64String(b64, buf, out var n) || n < 12) return false;
+        var h = buf.AsSpan(0, n);
+        return kind switch {
+            "jpeg" => h[0] == 0xFF && h[1] == 0xD8 && h[2] == 0xFF,
+            "png" => h[..8].SequenceEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }),
+            _ => h[..4].SequenceEqual("RIFF"u8) && h[8..12].SequenceEqual("WEBP"u8),
+        };
     }
 }
 

@@ -56,3 +56,16 @@ public class AnnouncementAndNoticeTests {
         Assert.Equal(2, s.Notifications.Count);
     }
 }
+
+public class RepairPhotoTests {
+    [Fact]
+    public void PhotoMustMatchDeclaredType() {
+        var png = Convert.ToBase64String([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 1, 2]);
+        var jpg = Convert.ToBase64String([0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 0x4A, 0x46, 0x49, 0x46, 0, 1, 2]);
+        Assert.True(RepairPhoto.IsValid("data:image/png;base64," + png));
+        Assert.True(RepairPhoto.IsValid("data:image/jpeg;base64," + jpg));
+        Assert.False(RepairPhoto.IsValid("data:image/jpeg;base64," + png));
+        Assert.False(RepairPhoto.IsValid("data:image/png;base64,not-base64!!"));
+        Assert.False(RepairPhoto.IsValid("data:image/png;base64," + Convert.ToBase64String("hello world, not an image"u8.ToArray())));
+    }
+}
