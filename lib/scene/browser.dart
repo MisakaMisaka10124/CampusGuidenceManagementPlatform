@@ -5,7 +5,7 @@ import 'dart:ui_web' as ui;
 import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
 
-const String kSceneAssetVersion = 'v=17';
+const String kSceneAssetVersion = 'v=18';
 
 class CampusScene extends StatefulWidget {
   final Map<String, dynamic> config;
@@ -15,9 +15,10 @@ class CampusScene extends StatefulWidget {
   State<CampusScene> createState() => _Scene();
 }
 
+const String _viewType = 'campus-scene';
+bool _factoryRegistered = false;
+
 class _Scene extends State<CampusScene> {
-  static int sequence = 0;
-  late final String id = 'campus-scene-${sequence++}';
   late final web.HTMLIFrameElement frame;
   late final JSFunction listener;
   String _lastSentPayload = '';
@@ -31,7 +32,14 @@ class _Scene extends State<CampusScene> {
       ..title = '三维校园'
       ..allowFullscreen = true;
     frame.style.cssText = 'border:0;width:100%;height:100%;display:block';
-    ui.platformViewRegistry.registerViewFactory(id, (_) => frame);
+    // 工厂全局只注册一次（Flutter Web 不支持注销），每个实例的 iframe 经 creationParams 传入
+    if (!_factoryRegistered) {
+      _factoryRegistered = true;
+      ui.platformViewRegistry.registerViewFactory(
+        _viewType,
+        (int _, {Object? params}) => params! as web.HTMLIFrameElement,
+      );
+    }
     listener = ((web.MessageEvent e) {
       if (e.origin != web.window.location.origin ||
           e.source != frame.contentWindow) {
@@ -58,11 +66,12 @@ class _Scene extends State<CampusScene> {
     if (!_sceneReady) return;
     final payload = jsonEncode(widget.config);
     if (payload == _lastSentPayload) return;
-    _lastSentPayload = payload;
-    frame.contentWindow?.postMessage(
-      payload.toJS,
-      web.window.location.origin.toJS,
-    );
+    final target = frame.contentWindow;
+    if (target == null) return;
+    try {
+      target.postMessage(payload.toJS, web.window.location.origin.toJS);
+      _lastSentPayload = payload;
+    } catch (_) {}
   }
 
   @override
@@ -79,5 +88,6 @@ class _Scene extends State<CampusScene> {
   }
 
   @override
-  Widget build(BuildContext context) => HtmlElementView(viewType: id);
+  Widget build(BuildContext context) =>
+      HtmlElementView(viewType: _viewType, creationParams: frame);
 }

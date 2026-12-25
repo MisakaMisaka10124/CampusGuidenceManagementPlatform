@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:js_interop';
+import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
@@ -42,6 +43,9 @@ void saveBookingTemplates(String jsonStr) {
   } catch (_) {}
 }
 
+const int _maxTextBytes = 10 * 1024 * 1024;
+const int _maxImageBytes = 25 * 1024 * 1024;
+
 Future<String?> pickLocalTextFile({String accept = '.csv,.json,.txt'}) async {
   final completer = Completer<String?>();
   final input = web.HTMLInputElement()
@@ -69,6 +73,11 @@ Future<String?> pickLocalTextFile({String accept = '.csv,.json,.txt'}) async {
     reader.onerror = (web.Event _) {
       if (!completer.isCompleted) completer.complete(null);
     }.toJS;
+    reader.onabort = reader.onerror;
+    if (file.size > _maxTextBytes) {
+      completer.complete(null);
+      return;
+    }
     reader.readAsText(file, 'UTF-8');
   }.toJS;
 
@@ -82,7 +91,7 @@ Future<String?> pickLocalTextFile({String accept = '.csv,.json,.txt'}) async {
 
 Future<String?> readLocalTextFileByPath(String path) async => null;
 
-/// A3: Trigger browser file download (e.g. .ics standard calendar file).
+/// 触发浏览器下载并返回文件名；浏览器不回报是否真正保存，调用方只能提示「已开始下载」。
 Future<String?> downloadTextFile(
   String filename,
   String content, {
@@ -139,32 +148,40 @@ Future<String?> pickLocalImageDataUrl() async {
       final img = web.HTMLImageElement();
       img.onload = (web.Event _) {
         try {
-          const maxDim = 800;
-          var w = img.naturalWidth;
-          var h = img.naturalHeight;
-          if (w <= 0 || h <= 0) {
+          final srcW = img.naturalWidth;
+          final srcH = img.naturalHeight;
+          if (srcW <= 0 || srcH <= 0) {
             if (!completer.isCompleted) completer.complete(null);
             return;
           }
-          if (w > maxDim || h > maxDim) {
-            if (w >= h) {
-              h = (h * maxDim / w).round();
-              w = maxDim;
-            } else {
-              w = (w * maxDim / h).round();
-              h = maxDim;
+          String? result;
+          // 后端上限 320000 字符；压不下来就继续缩小尺寸，仍超限则返回 null
+          for (
+            var maxDim = 800;
+            maxDim >= 280 && result == null;
+            maxDim = (maxDim * 0.7).round()
+          ) {
+            final scale = math.min(1.0, maxDim / math.max(srcW, srcH));
+            final w = math.max(1, (srcW * scale).round());
+            final h = math.max(1, (srcH * scale).round());
+            final cvs = web.HTMLCanvasElement()
+              ..width = w
+              ..height = h;
+            final ctx = cvs.getContext('2d') as web.CanvasRenderingContext2D?;
+            if (ctx == null) break;
+            // JPEG 没有透明通道，先铺白底，免得透明 PNG 变成黑底
+            ctx.fillStyle = '#ffffff'.toJS;
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            for (final q in const [0.72, 0.5]) {
+              final out = cvs.toDataURL('image/jpeg', q.toJS);
+              if (out.length <= 300000) {
+                result = out;
+                break;
+              }
             }
           }
-          final cvs = web.HTMLCanvasElement()
-            ..width = w
-            ..height = h;
-          final ctx = cvs.getContext('2d') as web.CanvasRenderingContext2D?;
-          ctx?.drawImage(img, 0, 0, w, h);
-          var out = cvs.toDataURL('image/jpeg', 0.72.toJS);
-          if (out.length > 260000) {
-            out = cvs.toDataURL('image/jpeg', 0.50.toJS);
-          }
-          if (!completer.isCompleted) completer.complete(out);
+          if (!completer.isCompleted) completer.complete(result);
         } catch (_) {
           if (!completer.isCompleted) completer.complete(null);
         }
@@ -177,6 +194,11 @@ Future<String?> pickLocalImageDataUrl() async {
     reader.onerror = (web.Event _) {
       if (!completer.isCompleted) completer.complete(null);
     }.toJS;
+    reader.onabort = reader.onerror;
+    if (file.size > _maxImageBytes) {
+      completer.complete(null);
+      return;
+    }
     reader.readAsDataURL(file);
   }.toJS;
 

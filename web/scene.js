@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id), canvas=$('gl')||document.querySelector('canvas'), fxCanvas=$('fx'), fxCtx=fxCanvas?fxCanvas.getContext('2d'):null, fallbackImg=$('fallback');
 const gl=canvas.getContext('webgl2',{antialias:true,alpha:false})||canvas.getContext('webgl2');
-const ASSET_VER='?v=17';
+const ASSET_VER='?v=18';
 const FOV_Y=48*Math.PI/180;
 const MIN_DIST=28, MAX_DIST=430;
 const MIN_PITCH=0.16, MAX_PITCH=1.10;
@@ -311,7 +311,7 @@ const isActualBuilding=b=>BUILDING_IDS.has(b.id)||(b.kind!=='运动'&&b.kind!=='
 
 function markInteracting(){
  if(introActive)stopIntro(false);
- if(settleAnim)stopSettle();
+ // 片头被打断后的回弹（settle）要跑完，立即停住会把超限相机留在原地，下一次钳制时跳变
  interacting=true;
  if(idleTimer)clearTimeout(idleTimer);
  idleTimer=setTimeout(()=>{
@@ -456,6 +456,10 @@ function ensurePinElement(b){
 
 function drawLabels(){
  const overlay=$('overlay'); overlay.replaceChildren();
+ const liveIds=new Set(buildings.map(b=>b.id));
+ for(const [id,rec] of pinPool.entries()){
+  if(!liveIds.has(id)){rec.btn.remove();pinPool.delete(id);}
+ }
  const [ex,ey,ez]=getEye();
  const used=[];
  const shownIds=new Set();
@@ -464,6 +468,7 @@ function drawLabels(){
  for(const b of buildings){
   // Strictly mark actual campus buildings only (never bridges or open-air fields unless explicitly selected)
   if(!isActualBuilding(b)&&b.id!==selected)continue;
+  if(candidates.some(c=>c.b.id===b.id))continue;
   const labelY=buildingRoofY(b)+3.5;
   const p=project(b.x,labelY,b.z);
   if(!p)continue;
@@ -507,18 +512,22 @@ function drawLabels(){
  }
 
  if(route.length){
-  const pts=route.map(r=>r.length>=3?project(r[0],r[1]+0.9,r[2]):project(r[0],2.2,r[1])).filter(Boolean);
-  if(pts.length>1){
-   const dStr=pts.map(p=>p[0].toFixed(1)+','+p[1].toFixed(1)).join(' ');
-   const mainStroke=dark?'#f5f5f7':'#1d1d1f';
-   const dashStroke=dark?'#18181b':'#ffffff';
-   const glowStroke=dark?'rgba(255,255,255,0.28)':'rgba(0,0,0,0.22)';
+  const proj=route.map(r=>r.length>=3?project(r[0],r[1]+0.9,r[2]):project(r[0],2.2,r[1]));
+  const mainStroke=dark?'#f5f5f7':'#1d1d1f';
+  const dashStroke=dark?'#18181b':'#ffffff';
+  const glowStroke=dark?'rgba(255,255,255,0.28)':'rgba(0,0,0,0.22)';
+  for(const seg of visibleRuns(proj)){
+   const dStr=seg.map(p=>p[0].toFixed(1)+','+p[1].toFixed(1)).join(' ');
    overlay.append(svg('polyline',{points:dStr,stroke:glowStroke,'stroke-width':12,'stroke-linecap':'round','stroke-linejoin':'round',fill:'none'}));
    overlay.append(svg('polyline',{points:dStr,stroke:mainStroke,'stroke-width':6,'stroke-linecap':'round','stroke-linejoin':'round',fill:'none'}));
    overlay.append(svg('polyline',{points:dStr,stroke:dashStroke,'stroke-width':2.4,'stroke-dasharray':'8 6','stroke-linecap':'round','stroke-linejoin':'round',fill:'none',class:'nav-dash'}));
-   const s=pts[0], e=pts[pts.length-1];
+  }
+  const s=proj[0], e=proj[proj.length-1];
+  if(s&&proj.length>1){
    overlay.append(svg('circle',{cx:s[0],cy:s[1],r:11,fill:'#16a34a',stroke:'#fff','stroke-width':2.5}));
    const st=svg('text',{x:s[0],y:s[1],class:'nav-marker'});st.textContent='起';overlay.append(st);
+  }
+  if(e&&proj.length>1){
    overlay.append(svg('circle',{cx:e[0],cy:e[1],r:11,fill:'#dc2626',stroke:'#fff','stroke-width':2.5}));
    const et=svg('text',{x:e[0],y:e[1],class:'nav-marker'});et.textContent='终';overlay.append(et);
   }
@@ -540,8 +549,8 @@ function drawLabels(){
   }
   if(Array.isArray(evac.routes)){
    for(const er of evac.routes){
-    const pts=er.map(r=>r.length>=3?project(r[0],r[1]+1.0,r[2]):project(r[0],2.2,r[1])).filter(Boolean);
-    if(pts.length>1){
+    if(!Array.isArray(er))continue;
+    for(const pts of visibleRuns(er.map(r=>r.length>=3?project(r[0],r[1]+1.0,r[2]):project(r[0],2.2,r[1])))){
      const dStr=pts.map(p=>p[0].toFixed(1)+','+p[1].toFixed(1)).join(' ');
      overlay.append(svg('polyline',{points:dStr,stroke:'rgba(245,158,11,0.34)','stroke-width':12,'stroke-linecap':'round','stroke-linejoin':'round',fill:'none'}));
      overlay.append(svg('polyline',{points:dStr,stroke:'#d97706','stroke-width':5.5,'stroke-linecap':'round','stroke-linejoin':'round',fill:'none'}));
@@ -566,15 +575,29 @@ function drawLabels(){
  }
 }
 
+// 投影为 null 的点在相机后方：在那里断开，不能把两侧可见点直接连成一条穿屏假线
+function visibleRuns(proj){
+ const runs=[]; let cur=[];
+ for(const p of proj){
+  if(p)cur.push(p);
+  else{if(cur.length>1)runs.push(cur);cur=[];}
+ }
+ if(cur.length>1)runs.push(cur);
+ return runs;
+}
+
 function pick(b){if(introActive)stopIntro(false);selected=b.id;notify('select',{id:b.id});update(true);}
+let pendingForce=false;
 function update(force=false){
  if(contextLost||introActive)return;
  if(paused&&!force)return;
+ pendingForce=pendingForce||force;
  if(!scheduled){
   scheduled=true;
   requestAnimationFrame(()=>{
    scheduled=false;
-   if(contextLost||introActive||(paused&&!force))return;
+   const forced=pendingForce; pendingForce=false;
+   if(contextLost||introActive||(paused&&!forced))return;
    updateVPMatrix();
    render();
    drawLabels();
@@ -715,16 +738,22 @@ async function decompressGzip(resp){
  if(!resp.ok)throw Error('HTTP_'+resp.status);
  const buf=await resp.arrayBuffer();
  const head=new Uint8Array(buf,0,Math.min(2,buf.byteLength));
- if(head.length===2&&head[0]===0x1f&&head[1]===0x8b&&typeof DecompressionStream!=='undefined'){
+ if(head.length===2&&head[0]===0x1f&&head[1]===0x8b){
+  // 服务端没有替我们解压且浏览器不支持解压时，把压缩数据当几何体解析只会画出乱码
+  if(typeof DecompressionStream==='undefined')throw Error('GZIP_UNSUPPORTED');
   return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
  }
  return buf;
 }
 
-async function fetchChecked(url){
- const r=await fetch(url);
- if(!r.ok)throw Error('HTTP_'+r.status);
- return r;
+async function fetchChecked(url,timeoutMs=30000){
+ const ctl=new AbortController();
+ const timer=setTimeout(()=>ctl.abort(),timeoutMs);
+ try{
+  const r=await fetch(url,{signal:ctl.signal});
+  if(!r.ok)throw Error('HTTP_'+r.status);
+  return r;
+ }finally{clearTimeout(timer);}
 }
 
 async function init(skipIntro=false){
@@ -753,7 +782,7 @@ async function init(skipIntro=false){
  const asset='scene-assets/';
  const [manifest,bin,atlasImg,skyImg]=await Promise.all([
   fetchChecked(asset+'scene.json'+ASSET_VER).then(r=>r.json()),
-  fetch(asset+'campus.bin.gz'+ASSET_VER).then(decompressGzip),
+  fetchChecked(asset+'campus.bin.gz'+ASSET_VER,60000).then(decompressGzip),
   createImageBitmap(await (await fetchChecked(asset+'materials.jpg'+ASSET_VER)).blob()),
   createImageBitmap(await (await fetchChecked(asset+'skybox.jpg'+ASSET_VER)).blob()),
  ]);
@@ -783,6 +812,7 @@ async function init(skipIntro=false){
  shadowGeometry=geometry.filter((_,idx)=>SHADOW_FLAGS[idx]===1);
  gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
  ready=true;$('err').hidden=true;
+ $('pins').style.pointerEvents='';$('overlay').style.pointerEvents='';
  if(skipIntro){
   clampCamera();
   updateVPMatrix();
@@ -793,11 +823,16 @@ async function init(skipIntro=false){
   startIntro();
  }
  syncFxLoop();
+ if(pendingConfig){
+  const cfg=pendingConfig; pendingConfig=null;
+  lastBldSignature=''; lastEvacSig='';
+  try{window.receiveCampusConfig(cfg);}catch(_){}
+ }
 }
 
 canvas.addEventListener('webglcontextlost',e=>{
  e.preventDefault();
- stopIntro(true);
+ if(introActive)stopIntro(true);
  stopSettle();
  contextLost=true; ready=false;
  $('err').hidden=false;
@@ -845,13 +880,16 @@ canvas.onpointerdown=e=>{
   if(pointers.size===1){
    tapCandidate={id:e.pointerId,x:e.clientX,y:e.clientY,moved:false};
    pinchState=null;
+  }else if(pointers.size>2){
+   tapCandidate=null;
+   pinchState=null;
   }else if(pointers.size===2){
    tapCandidate=null;
    const [a,b]=[...pointers.values()];
    pinchState={
     dist:Math.hypot(b.x-a.x,b.y-a.y),
     ang:Math.atan2(b.y-a.y,b.x-a.x),
-    mx:(a.x+b.x)/2, my:(a.y+b.y)/2,
+    mx:(a.x+b.x)/2, my:(a.y+b.y)/2, n:2,
    };
   }
  }else{
@@ -874,7 +912,7 @@ canvas.onpointermove=e=>{
    const pDist=Math.hypot(b.x-a.x,b.y-a.y);
    const ang=Math.atan2(b.y-a.y,b.x-a.x);
    const mx=(a.x+b.x)/2, my=(a.y+b.y)/2;
-   if(pinchState&&pinchState.dist>10){
+   if(pinchState&&pinchState.dist>10&&pinchState.n===pointers.size){
     markInteracting();
     const factor=pDist/pinchState.dist;
     dist=Math.max(MIN_DIST,Math.min(MAX_DIST,dist/factor));
@@ -884,7 +922,7 @@ canvas.onpointermove=e=>{
     yaw-=dAng;
     pitch=Math.max(MIN_PITCH,Math.min(MAX_PITCH,pitch+(my-pinchState.my)*0.003));
    }
-   pinchState={dist:pDist,ang,mx,my};
+   pinchState={dist:pDist,ang,mx,my,n:pointers.size};
    update(true);
   }
  }else if(mouseDrag){
@@ -901,25 +939,28 @@ canvas.onpointermove=e=>{
  }
 };
 
-function handlePointerEnd(e){
+function handlePointerEnd(e,cancelled=false){
  if(e.pointerType==='touch'){
   pointers.delete(e.pointerId);
-  if(pointers.size<2)pinchState=null;
-  if(tapCandidate&&tapCandidate.id===e.pointerId&&!tapCandidate.moved){
+  pinchState=null;
+  if(!cancelled&&tapCandidate&&tapCandidate.id===e.pointerId&&!tapCandidate.moved){
    pickClosestUnoccludedBuilding(e.clientX,e.clientY,42);
   }
   if(pointers.size===0)tapCandidate=null;
  }else if(mouseDrag){
-  if(!mouseDrag.rotate&&Math.hypot(e.clientX-mouseDrag.sx,e.clientY-mouseDrag.sy)<6){
+  if(!cancelled&&!mouseDrag.rotate&&Math.hypot(e.clientX-mouseDrag.sx,e.clientY-mouseDrag.sy)<6){
    pickClosestUnoccludedBuilding(e.clientX,e.clientY,36);
   }
   mouseDrag=null;
  }
 }
-canvas.onpointerup=handlePointerEnd;
-canvas.onpointercancel=handlePointerEnd;
+canvas.onpointerup=e=>handlePointerEnd(e,false);
+canvas.onpointercancel=e=>handlePointerEnd(e,true);
 
-canvas.onwheel=e=>{if(introActive)stopIntro(false);paused=false;document.body.classList.remove('paused');e.preventDefault();changeZoom(Math.exp(-e.deltaY*0.0015));};
+canvas.onwheel=e=>{if(introActive)stopIntro(false);paused=false;document.body.classList.remove('paused');e.preventDefault();
+ // Firefox 常以「行」（deltaMode=1）为单位上报，数值只有 3 左右；统一换算成像素
+ const px=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?Math.max(1,canvas.clientHeight):1);
+ changeZoom(Math.exp(-Math.max(-400,Math.min(400,px))*0.0015));};
 canvas.onkeydown=e=>{
  const delta={ArrowDown:[0,-30],ArrowUp:[0,30],ArrowLeft:[30,0],ArrowRight:[-30,0]}[e.key];
  if(delta){e.preventDefault();markInteracting();pan(...delta);update(true);}
@@ -928,8 +969,19 @@ canvas.onkeydown=e=>{
 };
 
  let lastBldSignature='', lastEvacSig='';
+let pendingConfig=null;
+const routeHash=rs=>(rs||[]).map(r=>Array.isArray(r)?r.length+':'+r.reduce((h,p)=>h+(Number(p[0])||0)*31+(Number(p[p.length-1])||0)*17,0).toFixed(1):'x').join('|');
 window.receiveCampusConfig=function(raw){
  const d=typeof raw==='string'?JSON.parse(raw):raw;
+ if(!d||typeof d!=='object')return;
+ if(Array.isArray(d.buildings)){
+  d.buildings=d.buildings.filter(b=>b&&typeof b==='object'&&typeof b.id==='string'&&Number.isFinite(Number(b.x))&&Number.isFinite(Number(b.z)));
+  if(!Array.isArray(d.route))d.route=[];
+  d.route=d.route.filter(p=>Array.isArray(p)&&p.length>=2);
+  if(d.evac&&d.evac.active&&!Array.isArray(d.evac.routes))d.evac.routes=[];
+ }
+ // 场景还没就绪时先记下，就绪后再整体应用一次，聚焦请求不在此之前被消费掉
+ if(!ready&&Array.isArray(d.buildings))pendingConfig=d;
  const wasPaused=paused;
  if(typeof d.fullPageOpen==='boolean')fullPageOpen=d.fullPageOpen;
  if(typeof d.paused==='boolean'){
@@ -948,7 +1000,7 @@ window.receiveCampusConfig=function(raw){
  }
  const prevDark=dark, prevSel=selected, prevDay=dayPhase, prevWeather=weather;
  const prevRouteLen=route.length;
- const nextBldSig=d.buildings.map(b=>(b.id||'')+':'+(b.name||'')).join('|');
+ const nextBldSig=d.buildings.map(b=>[b.id,b.name||'',b.kind||'',b.x,b.z].join(':')).join('|');
  const bldChanged=nextBldSig!==lastBldSignature;
  lastBldSignature=nextBldSig;
 
@@ -962,19 +1014,21 @@ window.receiveCampusConfig=function(raw){
 
  // C6 evacuation overlay
  evac=d.evac&&d.evac.active?d.evac:null;
- const nextEvacSig=evac?JSON.stringify([evac.incident,evac.radius,evac.assembly,(evac.routes||[]).length]):'';
+ const nextEvacSig=evac?JSON.stringify([evac.incident,evac.radius,evac.assembly,routeHash(evac.routes)]):'';
  const evacChanged=nextEvacSig!==lastEvacSig;
  lastEvacSig=nextEvacSig;
 
  let cameraChanged=false;
- if(d.focus&&d.focus!==window.lastFocus){
-  window.lastFocus=d.focus;
+ const focusKey=d.focus?d.focus+'@'+selected:'';
+ if(ready&&focusKey&&focusKey!==window.lastFocus){
+  window.lastFocus=focusKey;
   if(introActive)stopIntro(false);
   const b=buildings.find(v=>v.id===selected);
   if(b){targetX=b.x;targetZ=b.z;dist=Math.min(dist,150);clampCamera();cameraChanged=true;}
  }
- if(d.navFocus&&d.navFocus!==window.lastNavFocus&&route.length>=2){
-  window.lastNavFocus=d.navFocus;
+ const navKey=d.navFocus&&route.length>=2?d.navFocus+'@'+route[0].join(',')+'>'+route[route.length-1].join(','):'';
+ if(ready&&navKey&&navKey!==window.lastNavFocus){
+  window.lastNavFocus=navKey;
   if(introActive)stopIntro(false);
   const a=route[0], b=route[route.length-1];
   const ax=a[0], az=a.length>=3?a[2]:a[1];
@@ -985,8 +1039,9 @@ window.receiveCampusConfig=function(raw){
   pitch=Math.max(pitch,0.52);
   clampCamera();cameraChanged=true;
  }
- if(d.evacFocus&&d.evacFocus!==window.lastEvacFocus&&evac&&Array.isArray(evac.incident)&&Array.isArray(evac.assembly)){
-  window.lastEvacFocus=d.evacFocus;
+ const evacKey=d.evacFocus&&evac&&Array.isArray(evac.incident)&&Array.isArray(evac.assembly)?d.evacFocus+'@'+nextEvacSig:'';
+ if(ready&&evacKey&&evacKey!==window.lastEvacFocus){
+  window.lastEvacFocus=evacKey;
   if(introActive)stopIntro(false);
   targetX=(evac.incident[0]+evac.assembly[0])/2;
   targetZ=(evac.incident[1]+evac.assembly[1])/2;
@@ -1025,6 +1080,8 @@ onmessage=e=>{
 function handleInitError(e){
  console.warn(e);
  $('err').hidden=false;
+ $('pins').style.pointerEvents='none';$('overlay').style.pointerEvents='none';
+ $('pins').replaceChildren();pinPool.clear();
  if(e&&e.code==='NO_WEBGL2'){
   if(fallbackImg){fallbackImg.style.display='block';}
   canvas.style.display='none';
@@ -1034,6 +1091,6 @@ function handleInitError(e){
  }
 }
 
-new ResizeObserver(()=>update(false)).observe(canvas);
+new ResizeObserver(()=>{if(paused)dirtyWhilePaused=true;update(false);}).observe(canvas);
 notify('ready');
 init().catch(handleInitError);

@@ -286,7 +286,7 @@ class CampusNavigator {
     double avoidRadius = 0,
   }) {
     final avoidKey = (avoidCenter != null && avoidRadius > 0)
-        ? '|av:${avoidCenter[0].toStringAsFixed(0)},${avoidCenter[1].toStringAsFixed(0)},${avoidRadius.toStringAsFixed(0)}'
+        ? '|av:${avoidCenter[0].toStringAsFixed(2)},${avoidCenter[1].toStringAsFixed(2)},${avoidRadius.toStringAsFixed(2)}'
         : '';
     final cacheKey =
         '${cacheTag ?? ''}@${startAnchor[0].toStringAsFixed(1)},${startAnchor[1].toStringAsFixed(1)}->${endAnchor[0].toStringAsFixed(1)},${endAnchor[1].toStringAsFixed(1)}$avoidKey';
@@ -474,7 +474,7 @@ class CampusNavigator {
           smooth.add(b);
         }
       }
-      smooth.add(pts.last);
+      if (!identical(smooth.last, pts.last)) smooth.add(pts.last);
       pts = smooth;
     }
 
@@ -490,10 +490,10 @@ class CampusNavigator {
     required double blockRadius,
     required List<Map<String, dynamic>> buildings,
   }) {
-    final assembly = safeAssemblyPoints.firstWhere(
-      (p) => p['id'] == assemblyPointId,
-      orElse: () => safeAssemblyPoints.first,
-    );
+    // 集结点无效时不画线，由调用方回写有效集结点后重算，免得把人引到错误地点
+    final matches = safeAssemblyPoints.where((p) => p['id'] == assemblyPointId);
+    if (matches.isEmpty) return const [];
+    final assembly = matches.first;
     final goal = [(assembly['x'] as double), (assembly['z'] as double)];
     final incId = '${incidentBuilding['id']}';
     final incCenter = [
