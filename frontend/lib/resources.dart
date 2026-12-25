@@ -3187,6 +3187,7 @@ extension Resources on _Campus {
                               date = targetDate;
                               start = tpl.start;
                               end = tpl.end;
+                              _userPickedSlot = true;
                             });
                             reserve(rm, initialPurpose: tpl.purpose);
                           },
