@@ -1727,7 +1727,8 @@ management.MapPost(ApiRoutes.AdminRole, (RoleChange f, HttpContext c) => db.Chan
     s.Users[i] = cur with {
         Role = f.Role,
         ClassId = nextClassId,
-        SessionVersion = cur.SessionVersion + 1
+        // 只调班级不影响权限，不必踢下线
+        SessionVersion = cur.Role != f.Role ? cur.SessionVersion + 1 : cur.SessionVersion
     };
     if (f.Role == "disabled" && cur.Role != "disabled") s.ReleaseDisabledUser(cur.Name, CampusClock.Now);
     s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "user.role_change", "user", cur.Name,
