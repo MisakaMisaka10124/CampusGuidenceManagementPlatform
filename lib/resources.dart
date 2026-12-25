@@ -999,7 +999,7 @@ extension Resources on _Campus {
         mimeType: 'text/calendar;charset=utf-8',
       );
       if (saved != null && saved.isNotEmpty) {
-        message('已下载 $saved');
+        message('已开始下载 $saved');
       } else {
         await Clipboard.setData(ClipboardData(text: ics));
         message('当前终端不支持直接保存文件，已将 .ics 日历内容复制到剪贴板；请在电脑上保存为 .ics 文件后导入日历');

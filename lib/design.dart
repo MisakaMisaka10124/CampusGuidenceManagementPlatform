@@ -573,13 +573,17 @@ class _RenderShapeReporter extends RenderProxyBox {
   GlassShapeReporter config;
   _RenderShapeReporter(this.config);
 
-  String get key => 'shape-${identityHashCode(this)}';
+  static int _nextId = 0;
+  final String key = 'shape-${_nextId++}';
 
   @override
   void paint(PaintingContext context, Offset offset) {
     super.paint(context, offset);
     final group = config.controller.groupBox;
-    if (group == null || !group.attached || !hasSize) return;
+    if (group == null || !group.attached || !hasSize) {
+      config.controller.remove(key);
+      return;
+    }
     final origin = localToGlobal(Offset.zero, ancestor: group);
     final corner = localToGlobal(
       size.bottomRight(Offset.zero),
@@ -766,22 +770,28 @@ class GlassButton extends StatelessWidget {
     final fg = primary
         ? (p.dark ? const Color(0xFF141416) : Colors.white)
         : p.ink;
-    final label = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (icon != null) ...[
-          Icon(icon, size: compact ? 17 : 18, color: fg),
-          const SizedBox(width: 6),
+    final caption = Text(
+      text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: compact ? HigTokens.subhead : HigTokens.body,
+        fontWeight: FontWeight.w600,
+        color: fg,
+      ),
+    );
+    // 宽度有上限时文字可收缩省略；放在不限宽的 Row 里时 Flexible 会断言失败，只能按原宽排
+    final label = LayoutBuilder(
+      builder: (_, box) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: compact ? 17 : 18, color: fg),
+            const SizedBox(width: 6),
+          ],
+          if (box.hasBoundedWidth) Flexible(child: caption) else caption,
         ],
-        Text(
-          text,
-          style: TextStyle(
-            fontSize: compact ? HigTokens.subhead : HigTokens.body,
-            fontWeight: FontWeight.w600,
-            color: fg,
-          ),
-        ),
-      ],
+      ),
     );
     final pad = EdgeInsets.symmetric(
       horizontal: compact ? 13 : 17,
@@ -1240,6 +1250,11 @@ Future<String?> showGlassOptionPicker({
   required String currentValue,
 }) {
   final dark = Theme.of(context).brightness == Brightness.dark;
+  const rowExtent = 50.0;
+  final selectedIdx = options.keys.toList().indexOf(currentValue);
+  final scroll = ScrollController(
+    initialScrollOffset: selectedIdx > 2 ? (selectedIdx - 2) * rowExtent : 0,
+  );
   return showGeneralDialog<String>(
     context: context,
     barrierDismissible: true,
@@ -1312,7 +1327,9 @@ Future<String?> showGlassOptionPicker({
                           else
                             Flexible(
                               child: ListView.builder(
+                                controller: scroll,
                                 shrinkWrap: true,
+                                itemExtent: rowExtent,
                                 itemCount: entries.length,
                                 itemBuilder: (_, idx) {
                                   final e = entries[idx];
@@ -1338,6 +1355,8 @@ Future<String?> showGlassOptionPicker({
                                             Expanded(
                                               child: Text(
                                                 e.value,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
                                                   fontSize: HigTokens.body,
                                                   fontWeight: selected
@@ -1386,6 +1405,9 @@ Future<String?> showGlassOptionPicker({
         ),
       );
     },
+  ).whenComplete(
+    // 退场动画仍在使用列表，等它结束再释放
+    () => Future<void>.delayed(const Duration(milliseconds: 400), scroll.dispose),
   );
 }
 
@@ -1477,7 +1499,10 @@ class GlassSelectField extends StatelessWidget {
                     options: choices,
                     currentValue: value,
                   );
-                  if (picked != null) onChanged(picked);
+                  if (!context.mounted || picked == null || picked == value) {
+                    return;
+                  }
+                  onChanged(picked);
                 },
           child: Container(
             padding: EdgeInsets.symmetric(
