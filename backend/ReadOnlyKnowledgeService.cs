@@ -525,6 +525,8 @@ static partial class ReadOnlyKnowledgeService {
             if (explicitWeekday.HasValue) cList = cList.Where(c => CourseActiveOn(snap, c, targetDate)).ToList();
             else if (q.Contains("这周") || q.Contains("本周")) cList = cList.Where(c => WeeksOverlap(curWeek, curWeek, 0, c.StartWeek, c.EndWeek, c.WeekType)
                 && (c.WeekType == 0 || (c.WeekType == 1) == (curWeek % 2 == 1))).ToList();
+            else if (q.Contains("下周")) cList = cList.Where(c => WeeksOverlap(targetWeek, targetWeek, 0, c.StartWeek, c.EndWeek, c.WeekType)
+                && (c.WeekType == 0 || (c.WeekType == 1) == (targetWeek % 2 == 1))).ToList();
             var items = cList.OrderBy(c => c.Day).ThenBy(c => c.Start).Take(12).Select(c => {
                 var rm = snap.Rooms.FirstOrDefault(r => r.Id == c.Room);
                 var rLabel = rm != null ? RoomLabel(snap, rm) : c.Room;
