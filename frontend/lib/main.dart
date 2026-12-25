@@ -4894,11 +4894,24 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   void buildingDetails(RowData b) {
     if (b.isEmpty) return;
     final bid = safeStr(b['id']);
+    if (!_buildingById.containsKey(bid)) {
+      message('该建筑已不存在');
+      return;
+    }
     showGlassModal(
       builder: (c) => ValueListenableBuilder<int>(
         valueListenable: dataRevision,
         builder: (c, _, __) {
-          final liveB = _buildingById[bid] ?? b;
+          final liveB = _buildingById[bid];
+          if (liveB == null) {
+            return GlassDialog(
+              title: safeStr(b['name']),
+              content: label('该建筑已被删除', color: pal.muted),
+              actions: [
+                GlassButton(text: '关闭', onPressed: () => Navigator.pop(c)),
+              ],
+            );
+          }
           final occ = buildingSceneData(liveB);
           final st = safeStr(occ['occState']);
           return GlassDialog(
@@ -4981,7 +4994,21 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                       confirmText: '确认删除',
                     )) {
                       if (await submit(ApiPaths.adminBuildingDelete, {'id': bid})) {
-                        if (selected == bid) setState(() => selected = '');
+                        if (!mounted) return;
+                        setState(() {
+                          if (selected == bid) selected = '';
+                          // 删除成功但随后的刷新失败时，列表里不能还留着它
+                          final cur = data;
+                          if (cur != null && _buildingById.containsKey(bid)) {
+                            final next = Map<String, dynamic>.from(cur);
+                            next['buildings'] = [
+                              for (final x in rows('buildings'))
+                                if (safeStr(x['id']) != bid) x,
+                            ];
+                            data = next;
+                            _rebuildDataIndexes(next);
+                          }
+                        });
                         message('建筑已删除');
                       }
                     }
