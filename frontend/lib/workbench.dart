@@ -3389,6 +3389,9 @@ extension WorkbenchAndTimetable on _Campus {
 
   // --- C6: Emergency Evacuation Drill & Pre-Plan Management Modal ---
 
+  static double _planRadius(RowData pl) =>
+      (num.tryParse('${pl['blockRadius'] ?? ''}') ?? 60).toDouble().clamp(20.0, 180.0);
+
   Future<void> openEvacuationDrillModal() async {
     if (!hasPermission('evac:run')) return;
     final bChoices = {
@@ -3420,7 +3423,13 @@ extension WorkbenchAndTimetable on _Campus {
           valueListenable: dataRevision,
           builder: (c, _, __) => StatefulBuilder(
             builder: (c, setModalState) {
-              final incB = _buildingById[pickedBuilding] ?? buildings.first;
+              final bChoices = {
+                for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
+              };
+              if (!bChoices.containsKey(pickedBuilding) && bChoices.isNotEmpty) {
+                pickedBuilding = bChoices.keys.first;
+              }
+              final incB = _buildingById[pickedBuilding] ?? const <String, dynamic>{};
               final bRooms =
                   rooms.where((r) => r['building'] == pickedBuilding).toList();
               final bRoomIds = {for (final r in bRooms) safeStr(r['id'])};
@@ -3446,12 +3455,14 @@ extension WorkbenchAndTimetable on _Campus {
               }
               final estStudents =
                   peakByRoom.values.fold<int>(0, (acc, n) => acc + n);
-              final routes = CampusNavigator.buildEvacuationRoutes(
-                incidentBuilding: incB,
-                assemblyPointId: pickedAssembly,
-                blockRadius: radius,
-                buildings: buildings,
-              );
+              final routes = incB.isEmpty
+                  ? const <List<List<double>>>[]
+                  : CampusNavigator.buildEvacuationRoutes(
+                      incidentBuilding: incB,
+                      assemblyPointId: pickedAssembly,
+                      blockRadius: radius,
+                      buildings: buildings,
+                    );
               final primaryDist = routes.isNotEmpty
                   ? CampusNavigator.routeDistanceMeters(routes.first).round()
                   : 0;
@@ -3689,7 +3700,7 @@ extension WorkbenchAndTimetable on _Campus {
                                       weight: FontWeight.w600,
                                     ),
                                     label(
-                                      '${buildingName(safeStr(pl['buildingId']))} → ${assemblyChoices[safeStr(pl['assemblyPoint'])] ?? safeStr(pl['assemblyPoint'])} · 半径 ${((pl['blockRadius'] as num?) ?? 60).round()}m',
+                                      '${buildingName(safeStr(pl['buildingId']))} → ${assemblyChoices[safeStr(pl['assemblyPoint'])] ?? safeStr(pl['assemblyPoint'])} · 半径 ${_planRadius(pl).round()}m',
                                       size: HigTokens.footnote,
                                       color: pal.muted,
                                     ),
@@ -3703,8 +3714,7 @@ extension WorkbenchAndTimetable on _Campus {
                                   bId: safeStr(pl['buildingId']),
                                   incType: safeStr(pl['incidentType'], '火情演练'),
                                   asmId: safeStr(pl['assemblyPoint'], 'track'),
-                                  rad: ((pl['blockRadius'] as num?) ?? 60)
-                                      .toDouble(),
+                                  rad: _planRadius(pl),
                                 ),
                               ),
                               IconButton(
