@@ -3861,6 +3861,9 @@ extension Resources on _Campus {
                                 } on PhotoAccessDeniedException {
                                   message(camera ? '没有相机权限，请在系统设置中打开' : '没有相册权限，请在系统设置中打开');
                                   return;
+                                } catch (_) {
+                                  message('图片读取或压缩失败，请换一张照片');
+                                  return;
                                 }
                                 if (picked == null) {
                                   if (photoData.isEmpty) {
