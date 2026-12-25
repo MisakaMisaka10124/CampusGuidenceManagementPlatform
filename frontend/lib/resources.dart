@@ -2096,6 +2096,21 @@ extension Resources on _Campus {
     );
   }
 
+  /// 表单停留期间时段可能已过去、教室可能被删或状态变化，提交前再核一遍；返回不能提交的原因。
+  String? _recheckSlot(String roomId, DateTime d, int a, int e, String expectStatus) {
+    final live = _roomById[roomId];
+    if (live == null) return '该教室已不存在';
+    if (!isBookableRoom(live)) return '该教室已不开放预约';
+    final today = campusToday;
+    if (d.isBefore(today) ||
+        (d.isAtSameMomentAs(today) && a < campusNow.hour * 60 + campusNow.minute)) {
+      return '所选时段已开始或已过去，请重新选择';
+    }
+    final st = status(live, d, a, e);
+    if (st != expectStatus) return '该时段当前状态为「$st」，请重新选择';
+    return null;
+  }
+
   Future<void> reserve(RowData r, {String initialPurpose = ''}) async {
     if (!isBookableRoom(r)) {
       message('只有教室、自习室、研讨室和图书馆可以预约');
@@ -2150,6 +2165,16 @@ extension Resources on _Campus {
       action: '提交申请',
     );
     if (f == null) return;
+    final blocked = _recheckSlot(snapRoomId, snapDate, snapStart, snapEnd, '空闲');
+    if (blocked != null) {
+      message(blocked);
+      return;
+    }
+    if (mustChangePassword) {
+      message('请先修改初始密码');
+      changePassword(forced: true);
+      return;
+    }
     if (_inFlightSubmits.contains(ApiPaths.book)) return;
     _inFlightSubmits.add(ApiPaths.book);
     final rep = int.tryParse(f['repeatWeeks'] ?? '1') ?? 1;
@@ -2163,13 +2188,25 @@ extension Resources on _Campus {
         'repeatWeeks': rep,
       });
       final synced = await refresh();
-      if (f['saveTemplate'] == '1') {
+      final results = List<RowData>.from(
+        (res['results'] as List? ?? const []).map(
+          (e) => Map<String, dynamic>.from(e as Map),
+        ),
+      );
+      final anyBooked = rep <= 1 ||
+          results.isEmpty ||
+          safeInt(res['succeeded'], results.length) > 0;
+      // 至少有一周真正预约成功才存模板
+      if (f['saveTemplate'] == '1' && anyBooked) {
         final pText = safeStr(f['purpose']).trim();
+        final title = pText.characters.length > 10
+            ? pText.characters.take(10).toString()
+            : pText;
         var dropped = const <_BookingTemplate>[];
         updateView(() {
           dropped = persistBookingTemplates([
             _BookingTemplate(
-              title: pText.length > 10 ? pText.substring(0, 10) : pText,
+              title: title,
               roomId: snapRoomId,
               start: snapStart,
               end: snapEnd,
@@ -2182,11 +2219,6 @@ extension Resources on _Campus {
           message('常用模板最多 ${_Campus.maxBookingTemplates} 个，已移除「${dropped.first.title}」');
         }
       }
-      final results = List<RowData>.from(
-        (res['results'] as List? ?? const []).map(
-          (e) => Map<String, dynamic>.from(e as Map),
-        ),
-      );
       if (rep > 1 && results.isNotEmpty) {
         final okCnt = safeInt(res['succeeded'], results.length);
         final failCnt = safeInt(res['failed']);
@@ -2228,6 +2260,11 @@ extension Resources on _Campus {
       return;
     }
     if (!await signedIn()) return;
+    if (mustChangePassword) {
+      message('请先修改初始密码');
+      changePassword(forced: true);
+      return;
+    }
     final snapRoomId = safeStr(r['id']);
     final snapDate = DateTime(date.year, date.month, date.day);
     final snapStart = start;
@@ -2239,7 +2276,7 @@ extension Resources on _Campus {
       message('不能候补今天已过去的时段');
       return;
     }
-    if (status(r, snapDate, snapStart, snapEnd) != '已预约') {
+    if (status(_roomById[snapRoomId] ?? r, snapDate, snapStart, snapEnd) != '已预约') {
       message('仅「已预约」时段开放候补；上课或维护时段不可候补');
       return;
     }
@@ -2254,43 +2291,56 @@ extension Resources on _Campus {
       ],
       action: '加入候补队列',
     );
-    if (f != null &&
-        await submit(ApiPaths.waitlist, {
+    if (f == null) return;
+    final blocked = _recheckSlot(snapRoomId, snapDate, snapStart, snapEnd, '已预约');
+    if (blocked != null) {
+      message(blocked == '该时段当前状态为「空闲」，请重新选择'
+          ? '该时段已空出，可以直接预约'
+          : blocked);
+      return;
+    }
+    if (await submit(ApiPaths.waitlist, {
           'room': snapRoomId,
           'date': day(snapDate),
           'start': snapStart,
           'end': snapEnd,
           'purpose': f['purpose'],
         })) {
-      message('已加入候补队列！一旦该时段释放将立即为您递补并发送通知');
+      message('已加入候补队列，该时段空出后会自动递补并通知你');
     }
   }
 
   Future<void> chooseDate() async {
     final today = campusToday;
-    final initial = DateTime(date.year, date.month, date.day).isBefore(today)
+    final lastDate = DateTime(today.year + 2, 12, 31);
+    final cur = DateTime(date.year, date.month, date.day);
+    final initial = cur.isBefore(today)
         ? today
-        : DateTime(date.year, date.month, date.day);
+        : (cur.isAfter(lastDate) ? lastDate : cur);
     final d = await showDatePicker(
       context: context,
       initialDate: initial,
       firstDate: today,
-      lastDate: DateTime(today.year + 2, 12, 31),
+      lastDate: lastDate,
       builder: (c, child) => PointerInterceptor(child: child!),
     );
     if (d != null) {
       updateView(() {
+        final duration = (end - start).clamp(30, 900);
         date = d;
         _userPickedSlot = true;
         if (DateTime(d.year, d.month, d.day).isAtSameMomentAs(today)) {
-          final now = campusNow;
-          final minSlot = (((now.hour * 60 + now.minute + 29) ~/ 30) * 30)
-              .clamp(0, 1410);
-          if (start < minSlot) {
+          // 今天已过 22:30 时没有可选的开始时间，顺延到次日 8:00
+          final (slotDay, minSlot) = defaultBookingSlot(campusNow);
+          if (!slotDay.isAtSameMomentAs(today)) {
+            date = slotDay;
             start = minSlot;
-            if (end <= start) end = (start + 60).clamp(30, 1440);
+          } else if (start < minSlot) {
+            start = minSlot;
           }
         }
+        start = start.clamp(0, 1410);
+        end = (start + duration).clamp(start + 30, 1440);
       });
     }
   }
