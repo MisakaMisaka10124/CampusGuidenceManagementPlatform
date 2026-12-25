@@ -2594,16 +2594,19 @@ extension Resources on _Campus {
   }
 
   Widget resourceScrollView(bool narrow) {
+    final nameQ = roomQuery.trim().toLowerCase();
+    final deviceQ = roomDevice.trim().toLowerCase();
+    // 目录与预约同一口径：可预约教室加上教学楼里的全部房间（不可预约的标「不开放预约」）
     final matches = rooms.where((r) {
       return (admin ||
-              isTeachingRoom(r) ||
+              isBookableRoom(r) ||
               safeStr(_buildingById[safeStr(r['building'])]?['kind']) ==
                   '教学') &&
           (roomBuilding == '' || r['building'] == roomBuilding) &&
           (floor == 0 || safeInt(r['floor']) == floor) &&
           safeInt(r['capacity']) >= capacity &&
-          safeStr(r['name']).contains(roomQuery) &&
-          safeStr(r['equipment']).contains(roomDevice) &&
+          safeStr(r['name']).toLowerCase().contains(nameQ) &&
+          safeStr(r['equipment']).toLowerCase().contains(deviceQ) &&
           (!onlyFree ||
               (isBookableRoom(r) && status(r, date, start, end) == '空闲'));
     }).toList();
@@ -2615,14 +2618,29 @@ extension Resources on _Campus {
       date.month,
       date.day,
     ).isAtSameMomentAs(today);
+    // 已经开始的半点不再给选；当前值不在半点上时也放进选项，避免显示成原始分钟数
     final minStartToday = isToday
-        ? (((campusNow.hour * 60 + campusNow.minute) ~/ 30) * 30).clamp(0, 1410)
+        ? (((campusNow.hour * 60 + campusNow.minute + 29) ~/ 30) * 30).clamp(0, 1410)
         : 0;
-    final availableStartSlots = {
-      for (final e in slots.entries)
-        if (int.parse(e.key) < 1440 && int.parse(e.key) >= minStartToday)
-          e.key: e.value,
-    };
+    Map<String, String> withCurrent(Iterable<int> mins, int current) {
+      final all = {...mins, current}.toList()..sort();
+      return {for (final m in all) '$m': clock(m)};
+    }
+
+    final availableStartSlots = withCurrent(
+      [
+        for (final k in slots.keys)
+          if (int.parse(k) < 1440 && int.parse(k) >= minStartToday) int.parse(k),
+      ],
+      start,
+    );
+    final availableEndSlots = withCurrent(
+      [
+        for (final k in slots.keys)
+          if (int.parse(k) > start) int.parse(k),
+      ],
+      end,
+    );
 
     return CustomScrollView(
       key: const ValueKey('virtualized-resource-page'),
@@ -2670,9 +2688,7 @@ extension Resources on _Campus {
                         drop(
                           '开始时间',
                           '$start',
-                          availableStartSlots.isEmpty
-                              ? slots
-                              : availableStartSlots,
+                          availableStartSlots,
                           (s) => updateView(() {
                             _userPickedSlot = true;
                             start = math.min(int.parse(s), 1410);
@@ -2683,10 +2699,7 @@ extension Resources on _Campus {
                         drop(
                           '结束时间',
                           '$end',
-                          {
-                            for (final e in slots.entries)
-                              if (int.parse(e.key) > start) e.key: e.value,
-                          },
+                          availableEndSlots,
                           (s) => updateView(() {
                             _userPickedSlot = true;
                             end = int.parse(s);
