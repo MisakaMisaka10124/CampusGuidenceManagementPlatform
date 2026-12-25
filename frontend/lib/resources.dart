@@ -3111,7 +3111,7 @@ extension Resources on _Campus {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (signed && !admin && bookingTemplates.isNotEmpty) ...[
+        if (signed && bookingTemplates.isNotEmpty) ...[
           section(
             '常用预约模板',
             Wrap(
