@@ -10,6 +10,7 @@ import 'package:flutter/services.dart'
 import 'package:material_ui/material_ui.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
+import 'account_rules.dart';
 import 'announcement_scope.dart';
 import 'api.dart';
 import 'booking_template_store.dart';
@@ -626,6 +627,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   /// 最多保留 [maxBookingTemplates] 个，返回因超出上限被移除的模板，由调用方提示用户。
   List<_BookingTemplate> persistBookingTemplates(List<_BookingTemplate> next) {
+    // 同一房间、时段与用途只留最前面那份，重复保存等于移到最前
+    final seen = <String>{};
+    next = [
+      for (final t in next)
+        if (seen.add('${t.roomId}|${t.start}|${t.end}|${t.purpose}')) t,
+    ];
     final dropped = next.skip(maxBookingTemplates).toList();
     bookingTemplates = next.take(maxBookingTemplates).toList();
     _templatesSeedAllowed = false;
@@ -765,6 +772,38 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     return false;
   }
 
+  /// 按日期判断考试日，与后端 ExamOn 一致：考试事件 ∪ 学期考试周至末周。
+  bool examOnDate(DateTime d) {
+    final target = day(d);
+    for (final ev in rows('calendarEvents')) {
+      if (safeStr(ev['kind']) != 'exam') continue;
+      final s = safeStr(ev['startDate']);
+      final e = safeStr(ev['endDate']);
+      if (s.isNotEmpty && e.isNotEmpty && target.compareTo(s) >= 0 && target.compareTo(e) <= 0) {
+        return true;
+      }
+    }
+    final w = weekOfDate(d);
+    return w >= examStartWeek && w <= totalSemesterWeeks;
+  }
+
+  int get bookingAdvanceDays {
+    final ops = data?['opsConfig'];
+    return safeInt(ops is Map ? ops['bookingAdvanceDays'] : null, 180).clamp(7, 365);
+  }
+
+  /// 与后端预约规则一致：非管理员考试日不能约教学教室（图书馆照常），日期不能超过提前天数上限。
+  String? bookingRuleBlock(RowData r, DateTime d) {
+    final dd = DateTime(d.year, d.month, d.day);
+    if (!admin && isTeachingRoom(r) && examOnDate(dd)) {
+      return '${day(dd)} 处于考试周，教学教室不开放预约';
+    }
+    if (dd.isAfter(campusToday.add(Duration(days: bookingAdvanceDays)))) {
+      return '仅支持预约未来 $bookingAdvanceDays 天内的时段';
+    }
+    return null;
+  }
+
   bool courseMatchesWeek(RowData c, int week) {
     final sw = safeInt(c['startWeek'], 1);
     final ew = safeInt(c['endWeek'], totalSemesterWeeks);
@@ -884,6 +923,19 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         date = slotDay;
         start = nextStart;
         end = (nextStart + 90).clamp(30, 1440);
+        needRootRebuild = true;
+      }
+    }
+
+    // 没手动选过时段时，默认时段随时间往后滚到下一个半点（保持时长），空闲判断不再停在打开页面那一刻
+    if (!_userPickedSlot) {
+      final (slotDay, nextStart) = defaultBookingSlot(campusNow);
+      final cur = DateTime(date.year, date.month, date.day);
+      if (cur.isBefore(slotDay) || (cur.isAtSameMomentAs(slotDay) && start < nextStart)) {
+        final duration = (end - start).clamp(30, 900);
+        date = slotDay;
+        start = nextStart;
+        end = (nextStart + duration).clamp(nextStart + 30, 1440);
         needRootRebuild = true;
       }
     }
@@ -1087,6 +1139,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         message('分享的路线已失效');
         return;
       }
+      if (CampusNavigator.findRoute(from, to, building(from), building(to)).isEmpty) {
+        message('分享的路线已失效：未找到可行校内步行路线');
+        return;
+      }
       if (page != 0) go(0);
       setState(() {
         routeA = from;
@@ -1249,6 +1305,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     closeNavPopover();
     closeSettingsPopover();
     closeProfilePopover();
+    // 疏散推演的清除入口需要权限，下一位使用者清不掉，登出时一并撤下
+    evacActive = false;
+    evacRoutes = const [];
     if (data == null) return;
     final old = data!;
     final cleared = <String, dynamic>{
@@ -1413,6 +1472,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     setState(() {
       searchExpanded = false;
       searchFocused = false;
+      // 结果层直接移除时收不到 onExit，悬停暂停要在这里复位
+      uiHovering = false;
       if (clearText) {
         globalSearchQuery = '';
         globalSearchCtrl.clear();
@@ -2919,7 +2980,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 actionIcon: Icons.refresh_rounded,
                 onAction: () {
                   globalSearchCtrl.clear();
-                  setState(() => globalSearchQuery = '');
+                  setState(() {
+                    globalSearchQuery = '';
+                    uiHovering = false;
+                  });
                 },
               )
             : Column(
@@ -4808,7 +4872,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                       }
                                       if (!c.mounted) return;
                                       Navigator.of(c).pop();
-                                      if (targetP != 0) go(targetP);
+                                      final annId = safeStr(n['targetId']);
+                                      if (kind == 'announce' && annId.isNotEmpty) {
+                                        _openAnnouncement(annId);
+                                      } else if (targetP != 0) {
+                                        go(targetP);
+                                      }
                                     },
                                     child: Container(
                                       padding: const EdgeInsets.all(13),

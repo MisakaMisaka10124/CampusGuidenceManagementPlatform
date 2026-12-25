@@ -24,6 +24,9 @@ class CampusTimeSync extends ChangeNotifier {
   Future<bool>? _inflight;
   Timer? _midnightTimer;
   Timer? _clockTickTimer;
+  Uri Function()? _timeEndpointBuilder;
+  http.Client? _client;
+  DateTime? _lastDriftRecalibration;
 
   int get offsetMs => _offsetMs;
   String get source => _source;
@@ -88,6 +91,8 @@ class CampusTimeSync extends ChangeNotifier {
     required Uri Function() timeEndpointBuilder,
     required http.Client client,
   }) {
+    _timeEndpointBuilder = timeEndpointBuilder;
+    _client = client;
     _clockTickTimer?.cancel();
     _clockTickTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       _notify();
@@ -199,6 +204,22 @@ class CampusTimeSync extends ChangeNotifier {
         _warning = serverWarn;
         _usedFallback = _warning.isNotEmpty;
         _notify();
+      }
+      return;
+    }
+
+    // 已校准时 state 的 epochMs 没有往返补偿，直接写偏移会把传输延迟算进去；改走带补偿的重新校准（10 分钟最多一次）
+    final builder = _timeEndpointBuilder;
+    final client = _client;
+    if (!isOffline &&
+        driftFromServerMs > _backendCorrectionDriftThresholdMs &&
+        builder != null &&
+        client != null) {
+      final last = _lastDriftRecalibration;
+      final nowUtc = DateTime.now().toUtc();
+      if (last == null || nowUtc.difference(last) > const Duration(minutes: 10)) {
+        _lastDriftRecalibration = nowUtc;
+        calibrateNow(timeEndpoint: builder(), client: client, trigger: 'drift');
       }
       return;
     }
