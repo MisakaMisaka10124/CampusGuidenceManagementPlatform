@@ -1964,7 +1964,27 @@ management.MapPost(ApiRoutes.AdminImport, (ImportInput f, HttpContext c) => {
     if (classes.Length + rooms.Length + courses.Length > State.MaxImportItems) {
         return Results.Json(new { error = $"单次导入最多 {State.MaxImportItems} 条记录，请拆分后分批导入" }, statusCode: 400);
     }
-    var autoSnap = db.TryCreateAutoSnapshot("pre-import");
+    // 先在只读副本上试跑一遍：全部失败或全部幂等时不建快照；会写库时快照失败就中止
+    bool willMutate = db.Read(s => {
+        var now = CampusClock.Now;
+        s.SweepExpiredBookings(now);
+        bool any = f.SemesterStartDate.HasValue
+            && s.GetMeta("semester.startDate") != State.AlignMonday(f.SemesterStartDate.Value).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        foreach (var cl in classes) {
+            try { any |= s.UpsertClass(cl, isEditOnly: false, allowOverwrite: true); } catch (Exception ex) when (ex is InvalidDataException or ConflictDataException) { }
+        }
+        foreach (var r in rooms) {
+            try { any |= s.UpsertRoom(r); } catch (Exception ex) when (ex is InvalidDataException or ConflictDataException) { }
+        }
+        foreach (var cItem in courses) {
+            try { any |= !s.UpsertCourse(cItem, sendIndividualNotifications: false).Item2; } catch (Exception ex) when (ex is InvalidDataException or ConflictDataException) { }
+        }
+        return any;
+    });
+    var autoSnap = willMutate ? db.TryCreateAutoSnapshot("pre-import") : null;
+    if (willMutate && db.SupportsFileSnapshot && autoSnap == null) {
+        return Results.Json(new { error = "无法创建导入前的保护快照，已中止导入，请检查磁盘空间后重试" }, statusCode: 500);
+    }
 
     db.Change(s => {
         var now = CampusClock.Now;
