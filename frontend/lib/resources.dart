@@ -3020,7 +3020,7 @@ extension Resources on _Campus {
 
   Future<void> reviewSelectedBookings(String status) async {
     final ids = _bookingSelection.toList();
-    if (ids.isEmpty) return;
+    if (ids.isEmpty || _batchReviewing) return;
     final pass = status == '已通过';
     if (!await confirmAction(
       title: pass ? '批量通过' : '批量拒绝',
@@ -3029,25 +3029,35 @@ extension Resources on _Campus {
     )) {
       return;
     }
+    updateView(() => _batchReviewing = true);
     try {
-      final res = await api.send(ApiPaths.adminBookingBatch, {
+      final res = await submitForResult(ApiPaths.adminBookingBatch, {
         'ids': ids,
         'status': status,
       });
+      if (res == null) return;
       final results = res['results'] is List ? res['results'] as List : const [];
-      final failed = results
-          .whereType<Map>()
-          .where((r) => r['ok'] != true)
-          .toList();
-      updateView(() => _bookingSelection.clear());
-      await refresh();
-      message(
-        failed.isEmpty
-            ? '已处理 ${ids.length} 条申请'
-            : '已处理 ${ids.length - failed.length} 条，${failed.length} 条未处理：${safeStr(failed.first['error'])}',
-      );
-    } catch (e) {
-      message(e.toString().replaceFirst('Exception: ', ''));
+      final okIds = <String>{};
+      final errors = <String, String>{};
+      for (final r in results.whereType<Map>()) {
+        final id = safeStr(r['id']);
+        if (r['ok'] == true) {
+          okIds.add(id);
+        } else {
+          errors[id] = safeStr(r['error'], '未处理');
+        }
+      }
+      // 应答里缺失的条目不能当成功，留在勾选里等再次处理
+      final failedIds = ids.where((id) => !okIds.contains(id)).toList();
+      updateView(() => _bookingSelection.removeAll(okIds));
+      if (failedIds.isEmpty) {
+        message('已处理 ${ids.length} 条申请');
+      } else {
+        final why = errors[failedIds.first] ?? '服务器未返回处理结果';
+        message('已处理 ${okIds.length} 条，${failedIds.length} 条未处理（仍保持勾选）：$why');
+      }
+    } finally {
+      updateView(() => _batchReviewing = false);
     }
   }
 
@@ -3289,14 +3299,14 @@ extension Resources on _Campus {
                         compact: true,
                         primary: true,
                         text: '批量通过',
-                        onPressed: _bookingSelection.isEmpty
+                        onPressed: _bookingSelection.isEmpty || _batchReviewing
                             ? null
                             : () => reviewSelectedBookings('已通过'),
                       ),
                       GlassButton(
                         compact: true,
                         text: '批量拒绝',
-                        onPressed: _bookingSelection.isEmpty
+                        onPressed: _bookingSelection.isEmpty || _batchReviewing
                             ? null
                             : () => reviewSelectedBookings('已拒绝'),
                       ),

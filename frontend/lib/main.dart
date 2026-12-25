@@ -1753,6 +1753,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   /// 预约审核页勾选的待审核申请。
   final Set<String> _bookingSelection = {};
+  bool _batchReviewing = false;
 
   /// 二级页之间跳转的历史，返回时逐层回退；回到场景时清空。
   final List<int> _pageHistory = [];
