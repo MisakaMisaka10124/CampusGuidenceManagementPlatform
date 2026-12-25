@@ -1047,16 +1047,26 @@ extension Resources on _Campus {
                         me.isNotEmpty &&
                         authorId.isNotEmpty &&
                         authorId == me);
-                return Container(
+                final focused =
+                    _focusAnnouncementId != null &&
+                    safeStr(a['id']) == _focusAnnouncementId;
+                return AnimatedContainer(
+                  key: focused ? _focusAnnouncementKey : null,
+                  duration: const Duration(milliseconds: 250),
                   margin: const EdgeInsets.only(bottom: 10),
                   padding: const EdgeInsets.all(15),
                   decoration: BoxDecoration(
-                    color: isPinned ? pal.cardFill : pal.inputFill,
+                    color: focused
+                        ? pal.accentSoft
+                        : (isPinned ? pal.cardFill : pal.inputFill),
                     borderRadius: BorderRadius.circular(HigTokens.rCard),
                     border: Border.all(
-                      color: isPinned
-                          ? pal.accent.withValues(alpha: 0.38)
-                          : pal.glassBorder,
+                      color: focused
+                          ? pal.accent
+                          : (isPinned
+                                ? pal.accent.withValues(alpha: 0.38)
+                                : pal.glassBorder),
+                      width: focused ? 1.5 : 1,
                     ),
                   ),
                   child: Row(
@@ -1827,8 +1837,9 @@ extension Resources on _Campus {
       final synced = await refresh();
       if (f['saveTemplate'] == '1') {
         final pText = safeStr(f['purpose']).trim();
+        var dropped = const <_BookingTemplate>[];
         updateView(() {
-          persistBookingTemplates([
+          dropped = persistBookingTemplates([
             _BookingTemplate(
               title: pText.length > 10 ? pText.substring(0, 10) : pText,
               roomId: snapRoomId,
@@ -1836,9 +1847,12 @@ extension Resources on _Campus {
               end: snapEnd,
               purpose: pText,
             ),
-            ...bookingTemplates.take(5),
+            ...bookingTemplates,
           ]);
         });
+        if (dropped.isNotEmpty) {
+          message('常用模板最多 ${_Campus.maxBookingTemplates} 个，已移除「${dropped.first.title}」');
+        }
       }
       final results = List<RowData>.from(
         (res['results'] as List? ?? const []).map(
@@ -3073,8 +3087,10 @@ extension Resources on _Campus {
                                           final pText = safeStr(
                                             b['purpose'],
                                           ).trim();
+                                          var dropped =
+                                              const <_BookingTemplate>[];
                                           updateView(() {
-                                            persistBookingTemplates([
+                                            dropped = persistBookingTemplates([
                                               _BookingTemplate(
                                                 title: pText.length > 10
                                                     ? pText.substring(0, 10)
@@ -3089,10 +3105,14 @@ extension Resources on _Campus {
                                                 end: safeInt(b['end'], 960),
                                                 purpose: pText,
                                               ),
-                                              ...bookingTemplates.take(5),
+                                              ...bookingTemplates,
                                             ]);
                                           });
-                                          message('已保存并持久化到顶部「常用预约模板」');
+                                          message(
+                                            dropped.isEmpty
+                                                ? '已保存为常用模板'
+                                                : '已保存，最多 ${_Campus.maxBookingTemplates} 个，已移除「${dropped.first.title}」',
+                                          );
                                         },
                                       ),
                                     ],
