@@ -81,9 +81,21 @@ class CampusApi {
       } catch (_) {}
     }
     if (!hasPendingServerLogout()) return;
-    return _flushing ??= send(ApiPaths.logout, {})
-        .then((_) {})
-        .whenComplete(() => _flushing = null);
+    return _flushing ??= _flushAcrossWindows().whenComplete(() => _flushing = null);
+  }
+
+  static const _signingInMark = 'campus_signing_in';
+  static const _logoutFlushingMark = 'campus_logout_flushing';
+
+  // 先写自己的标记再看对方的：另一窗口正在登录就本次不发，留到下次刷新，避免旧登出响应清掉它的新会话
+  Future<void> _flushAcrossWindows() async {
+    setCrossWindowMark(_logoutFlushingMark);
+    try {
+      if (crossWindowMarkFresh(_signingInMark, ApiHost.longRequestTimeout)) return;
+      await send(ApiPaths.logout, {});
+    } finally {
+      clearCrossWindowMark(_logoutFlushingMark);
+    }
   }
 
   Future<http.Response> _guard(
@@ -272,6 +284,14 @@ class CampusApi {
       if (isLogout || isSignIn) clearPendingServerLogout();
     }
     try {
+      if (isSignIn) {
+        setCrossWindowMark(_signingInMark);
+        final deadline = DateTime.now().add(ApiHost.longRequestTimeout);
+        while (crossWindowMarkFresh(_logoutFlushingMark, ApiHost.longRequestTimeout) &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
+      }
       final r = await _guard(
         client.post(
           endpoint(path),
@@ -315,6 +335,7 @@ class CampusApi {
       rethrow;
     } finally {
       if (signInDone != null) {
+        clearCrossWindowMark(_signingInMark);
         if (identical(_signingIn, signInDone.future)) _signingIn = null;
         signInDone.complete();
       }

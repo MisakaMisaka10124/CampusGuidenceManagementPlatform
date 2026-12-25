@@ -3395,6 +3395,7 @@ extension WorkbenchAndTimetable on _Campus {
 
   Future<void> openEvacuationDrillModal() async {
     if (!hasPermission('evac:run')) return;
+    final epoch = _authEpoch;
     final bChoices = {
       for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
     };
@@ -3475,6 +3476,11 @@ extension WorkbenchAndTimetable on _Campus {
                 required String asmId,
                 required double rad,
               }) {
+                // 弹窗打开期间换了账号或被收回权限，不能再挂上覆盖层
+                if (epoch != _authEpoch || !hasPermission('evac:run')) {
+                  closeFloating(c);
+                  return;
+                }
                 final targetB = _buildingById[bId];
                 if (targetB == null) return;
                 final computed = CampusNavigator.buildEvacuationRoutes(

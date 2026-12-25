@@ -42,3 +42,27 @@ void clearPendingServerLogout() {
 }
 
 bool sessionPersistenceFailed() => false;
+
+/// 同源各窗口共用 Cookie 罐：登录与待吊销登出各写一个带时间戳的标记互相避让，超过 maxAge 视为残留。
+void setCrossWindowMark(String key) {
+  try {
+    web.window.localStorage.setItem(key, DateTime.now().millisecondsSinceEpoch.toString());
+  } catch (_) {}
+}
+
+void clearCrossWindowMark(String key) {
+  try {
+    web.window.localStorage.removeItem(key);
+  } catch (_) {}
+}
+
+bool crossWindowMarkFresh(String key, Duration maxAge) {
+  try {
+    final at = int.tryParse(web.window.localStorage.getItem(key) ?? '');
+    if (at == null) return false;
+    final age = DateTime.now().millisecondsSinceEpoch - at;
+    return age >= 0 && age < maxAge.inMilliseconds;
+  } catch (_) {
+    return false;
+  }
+}
