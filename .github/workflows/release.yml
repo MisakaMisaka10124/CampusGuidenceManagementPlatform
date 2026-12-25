@@ -394,7 +394,7 @@ jobs:
           unzip -q "${zips[0]}" -d pkg
           exe="$(pwd)/pkg/campus-server/backend/Campus"
           mkdir -p /tmp/elsewhere && cd /tmp/elsewhere
-          CAMPUS_ADMIN_PASSWORD=smoke-test-pass CAMPUS_ALLOW_HTTP=true "${exe}" > /tmp/campus.log 2>&1 &
+          CAMPUS_ADMIN_PASSWORD=smoke-test-pass1 CAMPUS_ALLOW_HTTP=true "${exe}" > /tmp/campus.log 2>&1 &
           pid=$!
           ok=false
           for _ in $(seq 1 60); do
