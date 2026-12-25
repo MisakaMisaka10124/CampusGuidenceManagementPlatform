@@ -1384,7 +1384,7 @@ management.MapPost(ApiRoutes.AdminCalendarDelete, (IdInput f, HttpContext c) => 
         s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "calendar.delete", "calendar", removedEvent.Id.ToString(),
             $"删除校历事件「{removedEvent.Title}」（{removedEvent.StartDate:yyyy-MM-dd} 至 {removedEvent.EndDate:yyyy-MM-dd}）");
         s.SetMeta("seed.calendarInitialized", "1");
-        warnings = s.AuditCalendarAndSemesterImpact(now);
+        warnings = s.AuditCalendarAndSemesterImpact(now, notifyOwners: true);
         promoted = s.SweepAndPromoteAllWaitlists(now);
         if (warnings.Count > 0) {
             s.TryNotifyRole("admin", "system", $"删除校历事件后复检发现 {warnings.Count} 项受影响记录", string.Join("；", warnings.Take(5)), "bookings");
