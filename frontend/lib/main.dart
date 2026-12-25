@@ -927,6 +927,19 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       }
     }
 
+    // 没手动选过时段时，默认时段随时间往后滚到下一个半点（保持时长），空闲判断不再停在打开页面那一刻
+    if (!_userPickedSlot) {
+      final (slotDay, nextStart) = defaultBookingSlot(campusNow);
+      final cur = DateTime(date.year, date.month, date.day);
+      if (cur.isBefore(slotDay) || (cur.isAtSameMomentAs(slotDay) && start < nextStart)) {
+        final duration = (end - start).clamp(30, 900);
+        date = slotDay;
+        start = nextStart;
+        end = (nextStart + duration).clamp(nextStart + 30, 1440);
+        needRootRebuild = true;
+      }
+    }
+
     // Auto-advance date & academic week across midnight (F-27, F-34)
     if (_lastCampusDay == null || !_lastCampusDay!.isAtSameMomentAs(today)) {
       _lastCampusDay = today;
