@@ -25,6 +25,63 @@ void main() {
     }
   });
 
+  testWidgets('键盘弹起时弹窗里的输入框不被重建，焦点和已输入文字都保留', (t) async {
+    t.view.physicalSize = const Size(375, 667) * 2;
+    t.view.devicePixelRatio = 2;
+    addTearDown(t.view.reset);
+
+    await t.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(
+          fontFamily: 'Campus Sans',
+          brightness: Brightness.dark,
+        ),
+        home: ColoredBox(
+          color: const Color(0xFF202124),
+          child: GlassDialog(
+            title: '报修',
+            content: const Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(decoration: InputDecoration(labelText: '故障描述')),
+              ],
+            ),
+            actions: [
+              GlassButton(primary: true, text: '提交工单', onPressed: () {}),
+            ],
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    await t.tap(find.byType(TextField));
+    await t.enterText(find.byType(TextField), '投影仪不亮');
+    await t.pump();
+    final before = t.state<EditableTextState>(find.byType(EditableText));
+    expect(before.widget.focusNode.hasFocus, isTrue);
+
+    t.view.viewInsets = const FakeViewPadding(bottom: keyboard * 2);
+    await t.pumpAndSettle();
+
+    final after = t.state<EditableTextState>(find.byType(EditableText));
+    expect(identical(before, after), isTrue);
+    expect(after.widget.focusNode.hasFocus, isTrue);
+    expect(after.widget.controller.text, '投影仪不亮');
+
+    t.view.resetViewInsets();
+    await t.pumpAndSettle();
+    expect(
+      t
+          .state<EditableTextState>(find.byType(EditableText))
+          .widget
+          .focusNode
+          .hasFocus,
+      isTrue,
+    );
+  });
+
   for (final entry in screens.entries) {
     testWidgets('${entry.key} 键盘弹起时登录按钮可滚到可见区域并点击', (t) async {
       final size = entry.value;

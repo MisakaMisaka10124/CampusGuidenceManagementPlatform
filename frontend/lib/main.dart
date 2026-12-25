@@ -2324,6 +2324,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                           if (reveal.isAnimating)
                             Positioned.fill(
                               child: PointerInterceptor(
+                                intercepting: interceptScenePointers,
                                 child: const AbsorbPointer(
                                   absorbing: true,
                                   child: SizedBox.expand(),
@@ -2340,6 +2341,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                   radiusT * maxR,
                                 ),
                                 child: PointerInterceptor(
+                                  intercepting: interceptScenePointers,
                                   child: contentPage(narrow, pageAlpha),
                                 ),
                               ),
@@ -2542,6 +2544,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           Positioned.fill(
             key: const ValueKey('overlay-search-backdrop'),
             child: PointerInterceptor(
+              intercepting: interceptScenePointers,
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 onTap: () => collapseGlobalSearch(clearText: true),
@@ -2572,6 +2575,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   reverseCurve: Curves.easeInCubic,
                 ),
                 child: PointerInterceptor(
+                  intercepting: interceptScenePointers,
                   child: wrapUiPauseRegion(
                     ConstrainedBox(
                       constraints: BoxConstraints(maxHeight: navMaxH),
@@ -2629,6 +2633,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     reverseCurve: Curves.easeInCubic,
                   ),
                   child: PointerInterceptor(
+                    intercepting: interceptScenePointers,
                     child: wrapUiPauseRegion(
                       GlassMiniWindowScope(
                         onClose: closeMiniWindow,
@@ -2666,6 +2671,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   reverseCurve: Curves.easeInCubic,
                 ),
                 child: PointerInterceptor(
+                  intercepting: interceptScenePointers,
                   child: wrapUiPauseRegion(
                     portraitMoreMenuSheet(maxPopoverHeight),
                   ),
@@ -2694,6 +2700,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   reverseCurve: Curves.easeInCubic,
                 ),
                 child: PointerInterceptor(
+                  intercepting: interceptScenePointers,
                   child: wrapUiPauseRegion(
                     Glass(
                       radius: HigTokens.rPanel,
@@ -2716,6 +2723,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             top: topSafe + 12,
             right: 16,
             child: PointerInterceptor(
+              intercepting: interceptScenePointers,
               child: wrapUiPauseRegion(
                 GlassGroup(
                   child: Row(
@@ -2786,6 +2794,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             top: topSafe + 12,
             left: 14,
             child: PointerInterceptor(
+              intercepting: interceptScenePointers,
               child: wrapUiPauseRegion(
                 portraitMorphingSearchBar(screenSize.width),
               ),
@@ -2801,6 +2810,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             right: narrow ? 14 : null,
             width: narrow ? null : 390,
             child: PointerInterceptor(
+              intercepting: interceptScenePointers,
               child: wrapUiPauseRegion(
                 globalSearchResultsCard(searchHits, searchResultsMaxH),
               ),
@@ -2819,6 +2829,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
                 child: PointerInterceptor(
+                  intercepting: interceptScenePointers,
                   child: wrapUiPauseRegion(
                     Glass(
                       radius: 34,
@@ -2839,6 +2850,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             bottom: 16,
             width: navW,
             child: PointerInterceptor(
+              intercepting: interceptScenePointers,
               child: wrapUiPauseRegion(navDock()),
             ),
           ),
@@ -4463,29 +4475,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        LayoutBuilder(
-          builder: (context, box) {
-            final heading = label(
-              title,
-              size: HigTokens.title2,
-              weight: FontWeight.w700,
-            );
-            if (action == null) return heading;
-            // 窄屏时按钮组换到标题下方，避免标题被挤成竖排
-            if (box.maxWidth < 560) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [heading, const SizedBox(height: 10), action],
-              );
-            }
-            return Row(
-              children: [
-                Expanded(child: heading),
-                Flexible(child: action),
-              ],
-            );
-          },
-        ),
+        SectionHeading(title: title, action: action),
         const SizedBox(height: 14),
         child,
       ],
@@ -4639,6 +4629,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       children: [
         Positioned.fill(
           child: PointerInterceptor(
+            intercepting: interceptScenePointers,
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
               onTap: barrierDismissible
@@ -4648,7 +4639,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             ),
           ),
         ),
-        PointerInterceptor(child: builder(c)),
+        PointerInterceptor(
+          intercepting: interceptScenePointers,
+          child: builder(c),
+        ),
       ],
     ),
     transitionBuilder: (c, anim, _, child) {

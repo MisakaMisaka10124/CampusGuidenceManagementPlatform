@@ -276,19 +276,21 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
     }
 
     final params = <String, dynamic>{'url': url};
-    if (Platform.isIOS) {
-      return UiKitView(
-        viewType: 'cn.campusatlas/scene_webview',
-        creationParams: params,
-        creationParamsCodec: const StandardMessageCodec(),
-        onPlatformViewCreated: _onPlatformViewCreated,
-      );
-    }
-    return AndroidView(
-      viewType: 'cn.campusatlas/scene_webview',
-      creationParams: params,
-      creationParamsCodec: const StandardMessageCodec(),
-      onPlatformViewCreated: _onPlatformViewCreated,
+    // 场景 WebView 没有输入控件；它被触摸或重新布局时会向框架要焦点，会把弹窗输入框的焦点抢走、键盘收起
+    return ExcludeFocus(
+      child: Platform.isIOS
+          ? UiKitView(
+              viewType: 'cn.campusatlas/scene_webview',
+              creationParams: params,
+              creationParamsCodec: const StandardMessageCodec(),
+              onPlatformViewCreated: _onPlatformViewCreated,
+            )
+          : AndroidView(
+              viewType: 'cn.campusatlas/scene_webview',
+              creationParams: params,
+              creationParamsCodec: const StandardMessageCodec(),
+              onPlatformViewCreated: _onPlatformViewCreated,
+            ),
     );
   }
 
