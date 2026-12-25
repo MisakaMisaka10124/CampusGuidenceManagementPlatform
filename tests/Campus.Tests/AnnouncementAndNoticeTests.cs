@@ -53,6 +53,22 @@ public class AnnouncementAndNoticeTests {
     }
 
     [Fact]
+    public void EditedAnnouncementNotifiesOnlyNewAudience() {
+        var s = new State();
+        s.Classes.AddRange([new SchoolClass("c1", "一班", "2024", "cs"), new SchoolClass("c2", "二班", "2024", "cs")]);
+        s.Users.AddRange([U("s1", "student", "c1"), U("s2", "student", "c2")]);
+        var old = new Announcement(Guid.NewGuid(), "通知", "正文", "管理员", Now.AddHours(-1), 0, "admin", "class", "c1");
+        s.NotifyAnnouncement(old);
+        Assert.Single(s.Notifications);
+
+        s.NotifyAnnouncementEdit(old, old with { Body = "正文（改错字）" }, Now);
+        Assert.Single(s.Notifications);
+
+        s.NotifyAnnouncementEdit(old, old with { TargetScope = "grade", TargetValue = "2024" }, Now);
+        Assert.Equal(["s1", "s2"], s.Notifications.Select(n => n.Recipient).OrderBy(x => x).ToArray());
+    }
+
+    [Fact]
     public void PermissionNotifyReachesAdminsAndGrantedUsersOnce() {
         var s = new State();
         s.Users.AddRange([U("admin", "admin"), U("t1", "teacher") with { Permissions = "booking:approve" }, U("t2", "teacher"), U("s1", "student")]);

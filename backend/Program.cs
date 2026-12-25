@@ -1183,6 +1183,7 @@ app.MapPost(ApiRoutes.AnnounceUpdate, (AnnounceUpdateInput f, HttpContext c) => 
         PublishAt = pubStr,
         ExpiresAt = expStr
     };
+    s.NotifyAnnouncementEdit(cur, s.Announcements[i], CampusClock.Now);
     s.RecordAudit(caller, callerUser?.Role ?? "teacher", "announce.update", "announcement", cur.Id.ToString(), $"更新公告《{nextTitle}》");
 })).RequireAuthorization();
 
@@ -3815,6 +3816,37 @@ class State {
             TryNotifyGrade(ann.TargetValue, "announce", $"{prefix}{ann.Title}", summary, "announcements", id, excludeUser: ann.AuthorId);
         } else {
             TryNotifyAllUsers("announce", $"{prefix}{ann.Title}", summary, "announcements", id, excludeUser: ann.AuthorId);
+        }
+    }
+
+    // 与 NotifyAnnouncement 的投放口径一致
+    List<Account> AnnouncementRecipients(Announcement ann) {
+        if (ann.TargetScope == "class") {
+            if (string.IsNullOrWhiteSpace(ann.TargetValue)) return [];
+            return Users.Where(u => u.Role == "student" && string.Equals(u.ClassId, ann.TargetValue, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+        bool notAuthor(Account u) => !string.Equals(u.Name, ann.AuthorId, StringComparison.OrdinalIgnoreCase);
+        if (ann.TargetScope == "grade") {
+            if (string.IsNullOrWhiteSpace(ann.TargetValue)) return [];
+            var gradeClasses = Classes.Where(c => string.Equals(c.Grade, ann.TargetValue, StringComparison.OrdinalIgnoreCase)).Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return Users.Where(u => u.Role == "student" && gradeClasses.Contains(u.ClassId) && notAuthor(u)).ToList();
+        }
+        return Users.Where(u => u.Role != "disabled" && notAuthor(u)).ToList();
+    }
+
+    /// 编辑公告后只给新增受众补发：变为已发布或范围扩大时才发，原本已收到或原本就在受众里的不重发。
+    public void NotifyAnnouncementEdit(Announcement old, Announcement next, DateTimeOffset now) {
+        if (AnnouncementScheduleStatus(next, now) != "已发布") return;
+        var id = next.Id.ToString();
+        var skip = Notifications.Where(n => n.Kind == "announce" && n.TargetId == id).Select(n => n.Recipient).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (AnnouncementScheduleStatus(old, now) == "已发布") {
+            foreach (var u in AnnouncementRecipients(old)) skip.Add(u.Name);
+        }
+        var prefix = next.Pinned == 1 ? "【重要置顶】" : "校园公告：";
+        var summary = next.Body.Length > 120 ? next.Body[..120] + "…" : next.Body;
+        foreach (var u in AnnouncementRecipients(next)) {
+            if (skip.Contains(u.Name)) continue;
+            TryNotifyUser(u.Name, "announce", $"{prefix}{next.Title}", summary, "announcements", id);
         }
     }
 
