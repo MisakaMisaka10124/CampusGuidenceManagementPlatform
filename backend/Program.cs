@@ -3964,8 +3964,18 @@ class State {
         int holidayBookingConflicts = 0;
         foreach (var b in Bookings) {
             if (b.Date < today || !IsBookingOccupying(b, now)) continue;
-            if (Courses.Any(c => c.Room == b.Room && IsCourseActiveOnDate(c, b.Date) && c.Start < b.End && c.End > b.Start)) {
+            var clash = Courses.FirstOrDefault(c => c.Room == b.Room && IsCourseActiveOnDate(c, b.Date) && c.Start < b.End && c.End > b.Start);
+            if (clash != null) {
                 courseBookingOverlaps++;
+                if (notifyOwners) {
+                    TryNotifyUserOnce(
+                        b.Owner,
+                        "booking",
+                        "预约与调整后的课程冲突",
+                        $"您预约的 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）与调整后的课程《{clash.Name}》（{FormatClock(clash.Start)}-{FormatClock(clash.End)}）时段重叠，请联系管理员协调或改约。",
+                        "bookings",
+                        b.Id.ToString());
+                }
             }
             var owner = FindUser(b.Owner);
             var hol = HolidayOn(b.Date);

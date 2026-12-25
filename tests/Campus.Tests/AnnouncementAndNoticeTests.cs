@@ -69,6 +69,22 @@ public class AnnouncementAndNoticeTests {
     }
 
     [Fact]
+    public void SemesterAuditNotifiesOwnerOfCourseClash() {
+        var s = new State();
+        s.SetMeta("semester.startDate", "2026-03-02");
+        s.Buildings.Add(new Building("b1", "第一教学楼", "教学", 3, 0, 0));
+        s.Rooms.Add(new Room("b1101", "b1", 1, "101", 60, "教室", "投影"));
+        s.Users.Add(U("s1", "student", "c1"));
+        s.Courses.Add(new Course("k1", "b1101", 3, 570, 690, "高数", "c1", "t1", "老师", 1, 18, 0));
+        var id = Guid.NewGuid();
+        s.Bookings.Add(new Booking(id, "b1101", new DateOnly(2026, 3, 11), 600, 660, "自习", "s1", "已通过", Now, ""));
+
+        var warnings = s.AuditCalendarAndSemesterImpact(Now, notifyOwners: true);
+        Assert.NotEmpty(warnings);
+        Assert.Contains(s.Notifications, n => n.Recipient == "s1" && n.TargetId == id.ToString() && n.Title.Contains("课程冲突"));
+    }
+
+    [Fact]
     public void NonAdminReviewerCannotReviewOwnBooking() {
         var s = new State();
         var reviewer = U("t1", "teacher") with { Permissions = "booking:approve" };
