@@ -2306,7 +2306,7 @@ extension Resources on _Campus {
     }
   }
 
-  Future<void> joinWaitlist(RowData r) async {
+  Future<void> joinWaitlist(RowData r, {String initialPurpose = ''}) async {
     if (!isBookableRoom(r)) {
       message('只有教室、自习室、研讨室和图书馆可以预约');
       return;
@@ -2339,10 +2339,11 @@ extension Resources on _Campus {
     }
     final f = await form(
       '加入候补 · ${roomName(snapRoomId)} · ${day(snapDate)} ${clock(snapStart)}-${clock(snapEnd)}',
-      const [
+      [
         _Field(
           'purpose',
           '候补借用用途',
+          initial: initialPurpose,
           maxLength: 260,
         ),
       ],
@@ -2364,6 +2365,9 @@ extension Resources on _Campus {
           'purpose': f['purpose'],
         })) {
       message('已加入候补队列，该时段空出后会自动递补并通知你');
+    } else if (mounted && signed) {
+      // 被拒后带着已填的用途重开，不用重打
+      joinWaitlist(r, initialPurpose: f['purpose'] ?? '');
     }
   }
 
