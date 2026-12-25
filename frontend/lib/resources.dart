@@ -770,28 +770,50 @@ extension Resources on _Campus {
     );
   }
 
+  /// 年级统一存成不带「级」的写法，显示时再补，避免出现「2023级级」。
+  static String normalizeGrade(String raw) =>
+      raw.trim().replaceFirst(RegExp(r'级+$'), '').trim();
+
+  String gradeText(String raw) {
+    final g = normalizeGrade(raw);
+    return g.isEmpty ? '' : '$g级';
+  }
+
   Future<void> manageClasses() async {
-    final action = await showGlassModal<String>(
+    // 用记录区分「添加」与「编辑某班」，不会和任何班级编号撞上
+    final action = await showGlassModal<({bool add, String id})>(
       builder: (c) => GlassDialog(
         title: '班级管理',
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (final k in classes)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.class_outlined, color: pal.accent),
-                title: label(safeStr(k['name']), weight: FontWeight.w600),
-                subtitle: label(
-                  '${safeStr(k['id'])} · ${safeStr(k['grade'])}级 · ${safeStr(k['department'])}',
-                  size: 14,
-                  color: pal.muted,
+        content: ValueListenableBuilder<int>(
+          valueListenable: dataRevision,
+          builder: (_, __, ___) => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (classes.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 20),
+                  child: label('还没有班级', color: pal.muted, align: TextAlign.center),
                 ),
-                trailing: Icon(Icons.edit_outlined, size: 18, color: pal.muted),
-                onTap: () => Navigator.pop(c, safeStr(k['id'])),
-              ),
-          ],
+              for (final k in classes)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.class_outlined, color: pal.accent),
+                  title: label(safeStr(k['name']), weight: FontWeight.w600),
+                  subtitle: label(
+                    [
+                      safeStr(k['id']),
+                      gradeText(safeStr(k['grade'])),
+                      safeStr(k['department']),
+                    ].where((e) => e.isNotEmpty).join(' · '),
+                    size: 14,
+                    color: pal.muted,
+                  ),
+                  trailing: Icon(Icons.edit_outlined, size: 18, color: pal.muted),
+                  onTap: () => Navigator.pop(c, (add: false, id: safeStr(k['id']))),
+                ),
+            ],
+          ),
         ),
         actions: [
           GlassButton(
@@ -806,13 +828,13 @@ extension Resources on _Campus {
             primary: true,
             icon: Icons.add_rounded,
             text: '添加班级',
-            onPressed: () => Navigator.pop(c, '__add__'),
+            onPressed: () => Navigator.pop(c, (add: true, id: '')),
           ),
         ],
       ),
     );
     if (action == null) return;
-    if (action == '__add__') {
+    if (action.add) {
       final f = await form('添加班级', const [
         _Field('id', '班级编号', minLength: 2, maxLength: 32),
         _Field('name', '班级名称', maxLength: 128),
@@ -828,18 +850,26 @@ extension Resources on _Campus {
           message('班级编号「$newId」已存在，请更换编号或点击原班级进行编辑');
           return;
         }
-        if (await submit(ApiPaths.adminClass, {...f, 'id': newId, 'isEdit': false})) {
+        if (await submit(ApiPaths.adminClass, {
+          ...f,
+          'id': newId,
+          'grade': normalizeGrade(f['grade'] ?? ''),
+          'isEdit': false,
+        })) {
           message('班级已添加');
         }
       }
       return;
     }
-    final k = classes.firstWhere((x) => x['id'] == action, orElse: () => {});
-    if (k.isEmpty) return;
+    final k = _classById[action.id.toLowerCase()] ?? const {};
+    if (k.isEmpty) {
+      message('该班级已不存在');
+      return;
+    }
     final f = await form('编辑或删除班级', [
       _Field('id', '班级编号', initial: safeStr(k['id']), readOnly: true),
       _Field('name', '班级名称', initial: safeStr(k['name']), maxLength: 128),
-      _Field('grade', '年级', initial: safeStr(k['grade']), maxLength: 64),
+      _Field('grade', '年级', initial: normalizeGrade(safeStr(k['grade'])), maxLength: 64),
       _Field(
         'department',
         '院系',
@@ -857,6 +887,10 @@ extension Resources on _Campus {
       ),
     ]);
     if (f == null) return;
+    if (!_classById.containsKey(action.id.toLowerCase())) {
+      message('该班级已被删除');
+      return;
+    }
     if (f['op'] == 'delete') {
       final ok = await confirmAction(
         title: '确认删除班级',
@@ -868,14 +902,17 @@ extension Resources on _Campus {
       }
       return;
     }
-    await submit(ApiPaths.adminClass, {
+    if (await submit(ApiPaths.adminClass, {
       'id': safeStr(k['id']),
       'name': f['name'],
-      'grade': f['grade'],
+      'grade': normalizeGrade(f['grade'] ?? ''),
       'department': f['department'],
       'isEdit': true,
-    });
+    })) {
+      message('班级已更新');
+    }
   }
+
 
   Widget timetablePage() {
     if (!signed) {
@@ -1159,7 +1196,7 @@ extension Resources on _Campus {
                 final expiresAt = safeStr(a['expiresAt']);
                 final schedStatus = safeStr(a['scheduleStatus'], '已发布');
                 final scopeText = targetScope == 'grade'
-                    ? '仅 $targetValue级'
+                    ? '仅 ${gradeText(targetValue)}'
                     : (targetScope == 'class'
                         ? '仅 ${className(targetValue)}'
                         : '');
@@ -1542,7 +1579,7 @@ extension Resources on _Campus {
                           return;
                         }
                         final tv = scope == 'grade'
-                            ? gradeCtrl.text.trim()
+                            ? normalizeGrade(gradeCtrl.text)
                             : (scope == 'class' ? selectedClassId : '');
                         if (scope == 'class' && tv.isEmpty) {
                           setModalState(() => errMsg = '暂无可投放的授课班级');
