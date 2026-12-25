@@ -107,7 +107,9 @@ sealed record RescheduleProposal(
     int Day,
     int Start,
     int End,
-    string Reason
+    string Reason,
+    int StartWeek,
+    int EndWeek
 );
 
 sealed record CourseConflictAnalysis(
@@ -911,7 +913,7 @@ static partial class ReadOnlyKnowledgeService {
                 proposals.Add(new(
                     $"方案 {proposals.Count + 1}（换教室）", "swap-room",
                     ar.Id, RoomLabel(snap, ar), ar.Building, req.Day, req.Start, req.End,
-                    $"保持 {DayName(req.Day)} {Clock(req.Start)}-{Clock(req.End)} 不变，改至 {RoomLabel(snap, ar)}（{ar.Capacity}座，{ar.Equipment}），按当前数据教室/教师/班级/设备/预约/维护均无冲突{examNote}"));
+                    $"保持 {DayName(req.Day)} {Clock(req.Start)}-{Clock(req.End)} 不变，改至 {RoomLabel(snap, ar)}（{ar.Capacity}座，{ar.Equipment}），按当前数据教室/教师/班级/设备/预约/维护均无冲突{examNote}", sw, altEw));
             }
         }
 
@@ -929,7 +931,7 @@ static partial class ReadOnlyKnowledgeService {
                         proposals.Add(new(
                             $"方案 {proposals.Count + 1}（换时段）", "swap-slot",
                             roomForSlot.Id, RoomLabel(snap, roomForSlot), roomForSlot.Building, candDay, ps, pe,
-                            $"在 {RoomLabel(snap, roomForSlot)} 调整至 {DayName(candDay)} {plabel}，按当前数据教室/教师/班级/设备/预约/维护均无冲突{examNote}"));
+                            $"在 {RoomLabel(snap, roomForSlot)} 调整至 {DayName(candDay)} {plabel}，按当前数据教室/教师/班级/设备/预约/维护均无冲突{examNote}", sw, altEw));
                     }
                 }
             }
