@@ -125,6 +125,8 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
   MethodChannel? _channel;
   bool _sceneReady = false;
   String _lastSentPayload = '';
+  Timer? _readyTimer;
+  static const _readyTimeout = Duration(seconds: 25);
 
   @override
   void initState() {
@@ -135,6 +137,10 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
   }
 
   void _startLocalServer() {
+    _readyTimer?.cancel();
+    _channel?.setMethodCallHandler(null);
+    _channel = null;
+    _sceneReady = false;
     setState(() {
       _loadError = null;
       _sceneUrl = null;
@@ -151,17 +157,36 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
     });
   }
 
+  void _failScene(String message) {
+    _readyTimer?.cancel();
+    if (!mounted) return;
+    setState(() {
+      _sceneReady = false;
+      _loadError = message;
+    });
+  }
+
   void _onPlatformViewCreated(int id) {
     _channel?.setMethodCallHandler(null);
     _sceneReady = false;
     final ch = MethodChannel('cn.campusatlas/scene_webview_$id');
     _channel = ch;
+    _readyTimer?.cancel();
+    _readyTimer = Timer(_readyTimeout, () {
+      if (!_sceneReady && identical(_channel, ch)) _failScene('三维场景加载超时');
+    });
     ch.setMethodCallHandler((call) async {
+      if (!identical(_channel, ch)) return;
+      if (call.method == 'onLoadError') {
+        _failScene('三维场景加载失败');
+        return;
+      }
       if (call.method == 'onEvent' && call.arguments is String) {
         try {
           final decoded = jsonDecode(call.arguments as String);
           if (decoded is! Map<String, dynamic>) return;
           if (decoded['kind'] == 'ready') {
+            _readyTimer?.cancel();
             _sceneReady = true;
             _sendFailures = 0;
             _lastSentPayload = '';
@@ -203,6 +228,7 @@ class _NativeWebGlCampusSceneState extends State<CampusScene> {
 
   @override
   void dispose() {
+    _readyTimer?.cancel();
     _channel?.setMethodCallHandler(null);
     super.dispose();
   }
