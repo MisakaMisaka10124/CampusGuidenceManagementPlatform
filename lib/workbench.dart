@@ -4638,8 +4638,9 @@ extension WorkbenchAndTimetable on _Campus {
                                       'end': safeInt(p['end'], 570),
                                       'classId': analyzedParams['classId'],
                                       'teacherId': analyzedParams['teacherId'],
-                                      'startWeek': analyzedParams['startWeek'],
-                                      'endWeek': analyzedParams['endWeek'],
+                                      // 方案按考试周前收窄过周次，采纳时以方案为准
+                                      'startWeek': p['startWeek'] ?? analyzedParams['startWeek'],
+                                      'endWeek': p['endWeek'] ?? analyzedParams['endWeek'],
                                       'weekType': analyzedParams['weekType'],
                                     })) {
                                       if (c.mounted) Navigator.of(c).pop();
