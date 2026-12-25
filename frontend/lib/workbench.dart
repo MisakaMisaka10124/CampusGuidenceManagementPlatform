@@ -2808,6 +2808,12 @@ extension WorkbenchAndTimetable on _Campus {
     return (v >= 0 && v <= 1440) ? v : -1;
   }
 
+  static List<RowData> _importResultRows(Object? raw) => [
+    if (raw is List)
+      for (final e in raw)
+        if (e is Map) Map<String, dynamic>.from(e),
+  ];
+
   Future<void> openBatchCourseImportModal() async {
     const templateCourseCsv =
         '# 课程名称,教室编号(如 main101),星期(1-7),开始时间,结束时间,班级(编号或班级名称),任课教师(账号或姓名),起始周,结束周,单双周(每周/单周/双周)\n'
@@ -2998,10 +3004,15 @@ extension WorkbenchAndTimetable on _Campus {
                           }
                           RowData payload;
                           try {
-                            if (text.startsWith('{')) {
-                              payload = Map<String, dynamic>.from(
-                                jsonDecode(text) as Map,
-                              );
+                            if (text.startsWith('{') || text.startsWith('[')) {
+                              final decoded = jsonDecode(text);
+                              if (decoded is List) {
+                                payload = {'courses': decoded};
+                              } else if (decoded is Map) {
+                                payload = Map<String, dynamic>.from(decoded);
+                              } else {
+                                throw const FormatException('JSON 需为课程数组或包含 courses 的对象');
+                              }
                             } else {
                               final parsedCourses = <RowData>[];
                               final csvLines = <int>[];
@@ -3067,9 +3078,20 @@ extension WorkbenchAndTimetable on _Campus {
                             }
                             final semDate = semStartCtrl.text.trim();
                             if (semDate.isNotEmpty &&
-                                semDate != day(semesterStartMonday) &&
-                                !payload.containsKey('semesterStartDate')) {
+                                (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(semDate) ||
+                                    DateTime.tryParse(semDate) == null)) {
+                              throw const FormatException('开学日期请按 YYYY-MM-DD 填写');
+                            }
+                            if (semDate.isNotEmpty && semDate != day(semesterStartMonday)) {
                               payload['semesterStartDate'] = semDate;
+                            } else if (payload.containsKey('semesterStartDate') &&
+                                safeStr(payload['semesterStartDate']) != day(semesterStartMonday)) {
+                              final ok = await confirmAction(
+                                title: '修改开学日期',
+                                body: '导入内容会把开学日期改为 ${safeStr(payload['semesterStartDate'])}，确定继续吗？',
+                                confirmText: '继续导入',
+                              );
+                              if (!ok) return;
                             }
                           } catch (e) {
                             setModalState(() => summary = '格式解析错误：$e');
@@ -3077,13 +3099,14 @@ extension WorkbenchAndTimetable on _Campus {
                           }
 
                           setModalState(() => busy = true);
+                          final epoch = _authEpoch;
                           try {
                             final res = await api.send(ApiPaths.adminImport, payload);
-                            final rowsList = List<RowData>.from(
-                              (res['results'] as List? ?? const []).map(
-                                (e) => Map<String, dynamic>.from(e as Map),
-                              ),
-                            );
+                            if (epoch != _authEpoch) {
+                              if (c.mounted) Navigator.pop(c);
+                              return;
+                            }
+                            final rowsList = _importResultRows(res['results']);
                             final synced = await refresh();
                             final sumText =
                                 '导入完成：成功 ${res['succeeded'] ?? 0} 条（其中幂等跳过 ${res['skippedDuplicate'] ?? 0} 条），失败 ${res['failed'] ?? 0} 条；已自动向 ${res['distributedClasses'] ?? 0} 个班级（${res['distributedStudents'] ?? 0} 名学生）与 ${res['distributedTeachers'] ?? 0} 名教师分发课表！${synced ? '' : '（提示：刷新界面失败，请手动刷新）'}';
@@ -3098,11 +3121,11 @@ extension WorkbenchAndTimetable on _Campus {
                               reportRows = rowsList;
                             });
                           } on ApiException catch (e) {
-                            final rowsList = List<RowData>.from(
-                              (e.data['results'] as List? ?? const []).map(
-                                (x) => Map<String, dynamic>.from(x as Map),
-                              ),
-                            );
+                            if (epoch != _authEpoch) {
+                              if (c.mounted) Navigator.pop(c);
+                              return;
+                            }
+                            final rowsList = _importResultRows(e.data['results']);
                             final errSum = rowsList.isNotEmpty
                                 ? '${e.message}（成功 ${e.data['succeeded'] ?? 0} 条，失败 ${e.data['failed'] ?? rowsList.length} 条）'
                                 : e.message;
@@ -3286,21 +3309,26 @@ extension WorkbenchAndTimetable on _Campus {
                           }
                           Map<String, dynamic> body;
                           try {
-                            body = Map<String, dynamic>.from(
-                              jsonDecode(rawText) as Map,
-                            );
+                            final decoded = jsonDecode(rawText);
+                            if (decoded is! Map ||
+                                (decoded['classes'] == null && decoded['rooms'] == null)) {
+                              setModalState(() => report = '内容需为包含 classes 或 rooms 的 JSON 对象');
+                              return;
+                            }
+                            body = Map<String, dynamic>.from(decoded);
                           } catch (e) {
                             setModalState(() => report = 'JSON 格式无效：$e');
                             return;
                           }
                           setModalState(() => busy = true);
+                          final epoch = _authEpoch;
                           try {
                             final res = await api.send(ApiPaths.adminImport, body);
-                            final rowsList = List<RowData>.from(
-                              (res['results'] as List? ?? const []).map(
-                                (e) => Map<String, dynamic>.from(e as Map),
-                              ),
-                            );
+                            if (epoch != _authEpoch) {
+                              if (c.mounted) Navigator.pop(c);
+                              return;
+                            }
+                            final rowsList = _importResultRows(res['results']);
                             final synced = await refresh();
                             final repText =
                                 '导入完成：成功 ${res['succeeded'] ?? 0} 条，失败 ${res['failed'] ?? 0} 条${synced ? '' : '（提示：刷新界面失败，请手动刷新）'}';
@@ -3316,11 +3344,11 @@ extension WorkbenchAndTimetable on _Campus {
                               });
                             }
                           } on ApiException catch (e) {
-                            final rowsList = List<RowData>.from(
-                              (e.data['results'] as List? ?? const []).map(
-                                (x) => Map<String, dynamic>.from(x as Map),
-                              ),
-                            );
+                            if (epoch != _authEpoch) {
+                              if (c.mounted) Navigator.pop(c);
+                              return;
+                            }
+                            final rowsList = _importResultRows(e.data['results']);
                             final errRep = rowsList.isNotEmpty
                                 ? '${e.message}（成功 ${e.data['succeeded'] ?? 0} 条，失败 ${e.data['failed'] ?? rowsList.length} 条）'
                                 : e.message;
