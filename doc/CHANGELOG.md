@@ -35,6 +35,10 @@
 - 仓库：忽略 iOS 签名材料，`data/` 只忽略仓库根与后端旁，新增 `.gitattributes` 固定脚本换行。
 - 版本号改为 `1.1.3+113`；文档补扫码、角色权限、原生壳在分支改与验证等说明。
 
+### 文档与仓库
+- 更新前端、后端开发文档：补 `share_link` / `announcement_scope` / `booking_template_store` / `cookie_merge` / `glass_shapes` 模块与 `test/` 目录；键盘弹窗、工作台入口、分享与扫码、场景加载失败重试、版本与构建号、测试命令；后端补 `CampusRooms.cs`、测试项目、可预约范围与房间迁移键、代理与 HTTPS 等环境变量、通知 `expired` 字段。
+- 按项目所有者决定删除 `doc/TODO.md`，文档中不再引用。
+
 ### 说明
 - 以上只做代码级验证（analyze / 单测 / 构建；iOS RunnerTests 只编译通过，本机没有模拟器运行时未实际运行），未做真机验证。
 - Web 端摄像头扫码用到的识别库从 CDN 加载；Android 拒绝相机权限后没有跳转系统设置的按钮。

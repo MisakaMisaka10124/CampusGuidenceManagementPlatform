@@ -9,7 +9,8 @@
 
 ```text
 frontend/
-├── pubspec.yaml                  # 依赖声明、字体（Campus Sans）及三维资产打包配置
+├── pubspec.yaml                  # 依赖声明、字体（Campus Sans）、三维资产打包配置与版本号（当前 1.1.3+113）
+├── test/                         # 单元与组件测试（flutter test）：公告范围、预约模板、Cookie 合并、边缘右滑返回、格式化、键盘弹窗、导航数据、扫码、分享链接、授时
 ├── lib/
 │   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含 RBAC hasPermission、O(1) 索引缓存与局部刷新）、锚定小窗（天气/问答/疏散，`showMiniWindow` 与导航等浮层互斥）、全局搜索、通知中心、建筑目录
 │   ├── design.dart               # Apple HIG Liquid Glass 设计系统（HigTokens、CampusPalette、Glass、GlassCircleButton、GlassButton、GlassSelectField、GlassSegmentedControl、GlassDialog、GlassSkeletonView、GlassEmptyState）
@@ -17,6 +18,11 @@ frontend/
 │   ├── glass_native.dart         # 原生端应用私有支持目录偏好/预约模板持久化、文本读取与深链辅助
 │   ├── qr_code.dart              # 零依赖纯 Dart ISO/IEC 18004 二维码编码器与 Apple Liquid Glass 分享弹窗（A8）
 │   ├── qr_scan.dart              # 扫码：手机拍照 / 相册选图，电脑上传图片；分享链接交给 openSharedTarget 在应用内打开
+│   ├── share_link.dart           # 分享链接生成（composeShareUrl，带子路径的完整网址）与扫码结果分类（classifyScan，只在本平台主机上带 share 参数时才在应用内打开）
+│   ├── announcement_scope.dart   # 公告编辑器投放范围初值：编辑旧公告时保留原范围与目标班级，新建时教师只能选授课班级
+│   ├── booking_template_store.dart # 预约模板按账号分组存储、旧版不分账号数据迁移与损坏内容备份
+│   ├── cookie_merge.dart         # 并发请求的 Set-Cookie 合并：只有更晚发出的请求能改写 Cookie，旧会话不覆盖新会话
+│   ├── glass_shapes.dart         # iOS 玻璃组：同一原生容器内的玻璃形状描述与按帧合并提交
 │   ├── resources.dart            # part of main.dart：课表页（含 .ics 导出与冲突检测调课入口）、教室资源目录、预约/候补、报修工单、定向定时公告、建筑增改删、用户与细粒度 RBAC 权限矩阵、班级管理
 │   ├── workbench.dart            # part of main.dart：NTP 标准时钟横幅、学期与校历管理、7天×5节周课表网格、空教室智能找房、应急疏散推演（C6）、「校园智能问答助手」问答/推荐/异常预警弹窗（D1/D4/D5/D6）、管理工作台与企业级运维中心（E1–E7）
 │   ├── time_sync.dart            # 前端标准授时服务（CampusTimeSync：启动校准、每日 00:00 自动校准、教学周次与单双周推算）
@@ -31,7 +37,7 @@ frontend/
 │   └── scene/
 │       ├── scene.dart            # 条件导出三维场景组件
 │       ├── browser.dart          # Web 端 HtmlElementView iframe 桥接（postMessage 同源校验双向通信，v=18）
-│       └── native.dart           # iOS/Android 本地 127.0.0.1 回环 HTTP 资产服务 + 原生 WebView 桥接（v=18）；桌面端提供二维交互式校园平面沙盘
+│       └── native.dart           # iOS/Android 本地 127.0.0.1 回环 HTTP 资产服务 + 原生 WebView 桥接（v=18）；原生端回报 onLoadError、25 秒未就绪超时，均显示「点击重试」；桌面端提供二维交互式校园平面沙盘
 └── web/
     ├── index.html                # Web 入口（仅清理自身旧版本缓存）
     ├── scene.html                # WebGL 2 三维校园承载页、#fx 粒子层与磨砂标注/疏散覆盖层样式（scene.js?v=18）
@@ -45,12 +51,13 @@ frontend/
 
 全端 UI 严格遵循 Apple Human Interface Guidelines（Materials / Liquid Glass）：
 - **色板策略（`CampusPalette`）**：主体采用克制的单色体系（浅色 `#F5F5F7` / `#141416` / `#86868B`，深色 `#111114` / `#F5F5F7` / `#8E8E93`），仅在教室/业务状态胶囊中使用语义色（空闲绿 `#059669` / `#34D399`、上课或占用红 `#DC2626` / `#F87171`、维护或告警琥珀 `#D97706` / `#FBBF24`）。
+- **字号与文案**：小字统一用 `HigTokens.footnote`（12.5），不再写说明性小字；确认语和提示只写事实本身。
 - **核心组件**：
   - `Glass`：三段微光渐变 + 高斯模糊 + 高光细描边 + 柔影。
   - `GlassCircleButton`：46×46 圆形磨砂浮钮（用于竖屏左上角搜索与首页右上角带未读角标的通知铃铛）。
   - `GlassSelectField`：自绘磨砂弹出菜单，替代原生 `DropdownButton`（彻底避免 Web iframe 吞点击与色板违和）。
   - `GlassSegmentedControl<T>`：Apple 胶囊分段切换器。
-  - `showGlassModal` + `GlassDialog`：统一缩放+淡入回弹磨砂弹窗（全局通知中心、表单、详情、确认框统一使用）。
+  - `showGlassModal` + `GlassDialog`：统一缩放+淡入回弹磨砂弹窗（全局通知中心、表单、详情、确认框统一使用）。键盘弹起时弹窗贴着键盘上沿、按剩余高度收缩，底部按钮跟内容一起滚动；窄屏浮层与小窗同样扣掉键盘高度（`MediaQuery.viewInsetsOf`）。新增弹窗不要自己处理键盘。
   - `GlassSkeletonView` / `GlassEmptyState`：统一加载骨架屏与带行动按钮的引导式空状态。
 
 ---
@@ -66,6 +73,10 @@ frontend/
 | **3D 互操作** | 所有浮层与弹窗均包裹 `PointerInterceptor` 防止穿透至 WebGL iframe；动画/悬停期间自动暂停场景重绘省电 | 底部悬浮窗叠加 `SafeArea` 与 `maxHeight` 滚动约束 |
 
 > **竖屏布局冻结**：竖屏现有布局（左上搜索钮、首页右上铃铛、底部 4 入口胶囊 `课表 / 导航 / 问答 / 更多`，Stage 7 按用户要求调整）不得改动；新增功能按钮一律放进 `main.dart` 中竖屏「更多功能与设置」二级菜单。
+>
+> **管理工作台入口**：`canOpenWorkbench`（已登录且为管理员，或有 `analytics:read` / `audit:read`）决定入口显示与页面 7 是否可停留；刷新后权限失效会自动退回首页。页面标题管理员为「管理工作台」，其余为「工作台」。
+>
+> **分享与扫码**：分享二维码编码 `composeShareUrl` 生成的完整网址（`https://域名/子路径/?share=building|room|route&…`），网页打开链接与扫码都进入 `openSharedTarget`，执行时按 id 取最新数据，目标不存在时提示而不跳转。手机「更多」里扫码（拍照 / 相册），电脑左侧栏上传图片识别；Web 端摄像头识别库从 CDN 加载。Android 需要 `CAMERA` 权限，iOS 需要相机与相册用途说明，二者都写在各自分支的原生壳里。
 >
 > **弹窗异步约定**：`showGlassModal` 内的首次加载放在 `WidgetsBinding.instance.addPostFrameCallback` 中触发，不要在 `build` 里直接请求；异步回调更新弹窗状态时使用 `workbench.dart` 的 `guardSetter(context, setModalState)`，避免弹窗关闭后继续 `setState`。
 
@@ -103,14 +114,15 @@ cd frontend
 # 1. 安装依赖
 flutter pub get
 
-# 2. 静态代码分析（须保持 0 warnings / 0 errors）
+# 2. 静态代码分析（须保持 0 warnings / 0 errors）与测试
 flutter analyze
+flutter test
 
 # 3. 构建 Web 生产产物（后端将自动托管 frontend/build/web）
 flutter build web --no-web-resources-cdn
 
 # 4. 可选：构建原生移动包（需配置对应平台 SDK）
-# iOS 需要 Xcode 26+（UIGlassEffect 依赖 iOS 26 SDK；工程 objectVersion = 54），并复制 ios/Flutter/LocalSigning.xcconfig.example 为 LocalSigning.xcconfig 配置个人 Team ID
+# iOS 需要 Xcode 26+（UIGlassEffect 依赖 iOS 26 SDK；工程 objectVersion = 54），在 iosbranch 的 ios/Flutter/ 里复制 LocalSigning.xcconfig.example 为 LocalSigning.xcconfig 配置个人 Team ID（示例默认 dev Bundle ID，已 gitignore）
 # 环境核对：App 启动时比对 dart-define 的 CAMPUS_ENV / --flavor 与原生壳环境（Android flavor 资源 campus_env、iOS Info.plist CampusEnv），不一致直接报错
 # Android 明文：dev flavor 允许局域网 HTTP 联调；staging/prod 只允许本机 127.0.0.1 场景资源服务，后端必须 HTTPS
 # Android 签名：prod release 必须有 android/key.properties；staging 本地验证可设 CAMPUS_ALLOW_DEBUG_SIGNING=1 用 debug 签名
@@ -122,11 +134,16 @@ flutter build web --no-web-resources-cdn
 # 出包同样用分支上的脚本，它会读取 config/<env>.json（--dart-define-from-file）并检查占位地址与签名：
 #   androidbranch：CAMPUS_API=https://your-domain ./build_android.sh <dev|staging|prod> <debug|profile|release|appbundle>
 #   iosbranch：    CAMPUS_API=https://your-domain ./build_ios.sh <dev|staging|prod> <simulator|debug|release|ipa>
+# 真机联调（iosbranch）：flutter run -d <设备ID> --dart-define-from-file=config/dev.json
+# 三维场景页面加载失败或原生 WebView 进程反复崩溃（Android 渲染进程最多重建 3 次并退避，iOS 内容进程连续终止 3 次）会通过 onLoadError 通知 Dart 显示重试
+# 版本与构建号：pubspec.yaml 的 version（1.1.3+113）；发布流水线的构建号 = 提交数 × 100 + 运行序号末两位；Flutter / .NET 版本统一在 .github/tool-versions.env
+# 重新生成三维资产：python3 scripts/build_scene.py（会校验 GLB 结构与材质约定，整目录原子替换 scene-assets）；应用图标：python3 scripts/make_app_icon.py
 # prod release 没有 android/key.properties 时，任何 Gradle 任务（assemble / build / assembleProd / bundleRelease）都会在 preProdReleaseBuild 被拦截
 # macOS 桌面端说明：仓库当前未生成 frontend/macos/ 平台工程，桌面模式默认运行二维交互式校园平面沙盘；
 # 若需打包 macOS 原生应用并接入原生 WKWebView，请在本地 macOS 环境先执行 flutter create --platforms=macos .
 ```
 
 > 约定：
+> 0. 提交前在 `frontend/` 跑 `flutter analyze` 和 `flutter test`；CI（`.github/workflows/ci.yml`）会再跑一遍，并跑后端测试与 Web 构建。
 > 1. 修改 `frontend/web/scene.js` 后，需同步递增 `frontend/web/scene.html`、`frontend/web/scene.js`、`frontend/lib/scene/browser.dart` 与 `frontend/lib/scene/native.dart` 中的 `v=18` 版本号并重新执行 `flutter build web`，避免缓存旧脚本。
 > 2. 同步代码至 `android` / `ios` 独立构建分支时，**严禁 `git merge`**，请使用仓库根目录的 `./scripts/sync_branches.sh all`（默认 dry-run）预检，再 `./scripts/sync_branches.sh --apply all` 写入 worktree，分别 analyze / 构建后各自提交。

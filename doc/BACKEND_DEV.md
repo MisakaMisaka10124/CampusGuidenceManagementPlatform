@@ -16,9 +16,12 @@ backend/
 ├── ICampusDatabase.cs           # 统一数据库抽象（含 SupportsFileSnapshot / CreateSnapshot）、Record 反射序列化、ConflictDataException 约束异常定义
 ├── SqliteDatabase.cs            # SQLite 驱动（WAL 模式、外键强约束、VACUUM INTO 在线热快照、自动建表与增量迁移）
 ├── MySqlDatabase.cs             # MySQL 驱动（库不存在时自动 CREATE DATABASE utf8mb4、INFORMATION_SCHEMA 增量迁移、Meta.Value TEXT、显式 ORDER BY 排序、连接池恢复）
+├── CampusRooms.cs               # A / B / C 座教学楼真实房间表（相邻奇数门或偶数门合为一间，如「101-103」）、演示课表生成与房间迁移键
 ├── ReadOnlyKnowledgeService.cs  # 物理隔离纯只读 AI 知识库与教务智能分析引擎（零写库依赖、敏感字段脱敏、可选 LLM 润色自动降级）
 ├── CampusCli.cs                 # 给大模型用的只读「校园命令行」：白名单解析 + 在只读快照上执行 + 多轮协议（非 shell、无进程、无 SQL）
 └── Program.cs                   # 全部 HTTP API 路由、安全中间件、CampusClock（NTPv4）、后台巡检、State 领域逻辑与 Store 事务同步
+
+tests/Campus.Tests/           # xUnit 测试（预约审核、问答与只读命令、验证码、教学楼房间、网络与路径配置、利用率、公告通知等），运行：dotnet test tests/Campus.Tests/Campus.Tests.csproj
 ```
 
 ---
@@ -47,7 +50,7 @@ backend/
 | `Users` | `Name` | 用户账号、PBKDF2 密码哈希、`Role`（`admin`/`dept_admin`/`maintainer`/`observer`/`teacher`/`student`/`disabled`）、`RealName`、唯一 `Code`、`ClassId`、`Phone`、`SessionVersion`、`MustChangePassword`、细粒度 `Permissions` 令牌串 |
 | `Classes` | `Id` | 班级目录（`Id` 编辑时锁定只读防分裂） |
 | `Buildings` | `Id` | 校园建筑目录与三维坐标（已规范为 `A/B/C座教学楼`、`一公寓`～`五公寓`、`艺体中心`、`学生食堂`、`小食堂`、`田径场`、`篮球场`） |
-| `Rooms` | `Id` | 教室/宿舍/场馆空间，外键关联 `Buildings(Id)` |
+| `Rooms` | `Id` | 教室/宿舍/场馆空间，外键关联 `Buildings(Id)`。**教学用房**（排课、利用率、考试周规则）= 教室 / 多媒体教室 / 研讨室 / 自习室；**可预约**（`State.IsBookableRoom`）= 教学楼里的教室 / 多媒体教室 / 研讨室 / 自习室 / 图书馆，笔记本实验室按教室处理，宿舍、场地、艺体中心不可预约。预约、候补、审批通过与候补递补都校验这一口径 |
 | `Courses` | `Id` | 课程表，强关联 `Room`、`ClassId`、`TeacherId`，包含 `StartWeek`、`EndWeek`、`WeekType`（`0`=每周、`1`=仅单周、`2`=仅双周） |
 | `Bookings` | `Id` | 教室预约申请（支持单次与周期批量预约，待审核超时时长按动态运营配置自动释放） |
 | `Waitlists` | `Id` | 满员候补队列（原预约取消/拒绝/过期或报修完工时按 FIFO 自动递补并推送通知） |
@@ -61,6 +64,8 @@ backend/
 | `ApiKeys` | `Id` | 开放数据同步 API 密钥（仅保存前缀与 SHA-256 哈希、权限范围 `read:all`/`read:schedule`/`read:facilities`、启用状态与最近使用时间） |
 | `Meta` | `Key` | 系统元数据（`Value` 均为 `TEXT`）：`version`、`updatedAt`、学期参数、动态运营配置（`ops.*`）及 `IDataProtector` 加密后的 LLM 密钥（`ops.llmApiKeyEnc`） |
 
+> **一次性迁移键（`Meta`）**：`migration.teachingRoomsV2`（三座教学楼房间表替换，先自动快照并把被删除的旧数据另存为 `snapshots/rooms-v2-removed-*.json`）、`migration.notebookLabsAsClassroom`（笔记本实验室改为教室类型，只改类型）、`migration.announcementAuthorIdBackfilled`（公告作者 id 回填）。新库初始化直接写入新数据并标记迁移已完成。
+>
 > **ORM 铁律**：`ICampusDatabase.cs` 按 C# `record` 构造参数顺序与名称映射 SQL 列。新增或修改表字段时，必须同步更新 `SqliteDatabase.cs`、`MySqlDatabase.cs` 的建表/迁移语句以及 `Program.cs` 中对应 `record` 的构造参数。  
 > **外键同步顺序与大小写兼容**：`Store.Save` 采用两阶段同步——先自底向上通过 `DeleteIds<T>` 仅删除确实移除的旧主键行（字符串主键按不区分大小写规范化匹配，避免 MySQL `_ci` 排序规则下误删），再自顶向下通过 `Sync<T>` 执行父子表更新插入，避免外键报错与冗余全表覆写。
 
@@ -86,6 +91,11 @@ backend/
   - `CAMPUS_MYSQL_CONNECTION`：MySQL 模式必填连接串。
   - `CAMPUS_LLM_ENDPOINT` / `CAMPUS_LLM_MODEL` / `CAMPUS_LLM_API_KEY`：可选外部大模型只读润色配置（亦可在管理员运营配置中心动态配置，经 `IDataProtector` 加密存储，接口绝不向前端回传明文密钥；未配置或超时自动降级本地规则引擎）。
   - `CAMPUS_SSO_ISSUER` / `CAMPUS_SSO_PROVIDER`：仅作为元数据回显；统一身份认证尚未实现。
+  - `CAMPUS_WEB_ROOT`：Web 产物目录，默认按内容根目录与程序目录逐级查找 `frontend/build/web`。
+  - `CAMPUS_REQUIRE_HTTPS` / `CAMPUS_ALLOW_HTTP`：Production 环境默认要求 HTTPS，设 `CAMPUS_ALLOW_HTTP=true` 才允许明文；`CAMPUS_REQUIRE_HTTPS=true` 强制要求。
+  - `CAMPUS_CROSS_SITE_COOKIES`：前端与后端不同站点时设为 `true`（Cookie 改 `SameSite=None`）；`CAMPUS_SESSION_DAYS`：登录会话天数，默认 30，范围 1–90。
+  - `CAMPUS_CORS_ORIGINS`：逗号分隔的允许来源；Development 未设置时放行 `localhost` / `127.0.0.1`。
+  - `CAMPUS_TRUST_PROXY` / `CAMPUS_KNOWN_PROXIES` / `CAMPUS_KNOWN_NETWORKS`：挂在 CDN / 反向代理后面时必须设置，后端才会采信转发的真实访客 IP（Cloudflare 需让 nginx 传 `CF-Connecting-IP`）；只设 `CAMPUS_TRUST_PROXY` 时只信任本机代理。不设置则按 IP 的登录、验证码、注册限流对所有访客形同虚设。
   - `CAMPUS_URLS`：未传 `--urls` / `ASPNETCORE_URLS` 时的监听地址（默认 `http://localhost:5180`）。
   - `CAMPUS_WEATHER_LAT` / `CAMPUS_WEATHER_LON` / `CAMPUS_WEATHER_CITY`：天气坐标与城市名；管理员在「运营规则」里设置的值优先，都没有时默认哈尔滨。
 - **鉴权与物理隔离**：
@@ -106,7 +116,7 @@ backend/
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/time` | 公开 | 返回后端 NTP 校准后的标准时间与偏差信息（`calibrated` 标明是否曾成功校准） |
 | `GET` | `/api/weather` | 公开 | 15 分钟缓存的 Open-Meteo 校园实时气象与昼夜阶段代理（离线自动降级） |
-| `GET` | `/api/state` | 公开（登录后返回个人/管理视图） | 单一数据源全量状态（含 `version`、`timeCalibration`、`semester`、`calendarEvents`、`buildings`、`rooms`、`courses`、`classes`、`announcements`、`bookings`、`busy`、`waitlists`、`repairs`、`maintenance`、`notifications`、`evacuationPlans`、`permissions`、`opsConfig`） |
+| `GET` | `/api/state` | 公开（登录后返回个人/管理视图） | 单一数据源全量状态（通知带 `expired` 字段：预约已结束、审批人视角下已处理或记录已不存在的预约通知转入历史，不计入未读；含 `version`、`timeCalibration`、`semester`、`calendarEvents`、`buildings`、`rooms`、`courses`、`classes`、`announcements`、`bookings`、`busy`、`waitlists`、`repairs`、`maintenance`、`notifications`、`evacuationPlans`、`permissions`、`opsConfig`） |
 | `GET` | `/api/captcha?purpose=login\|register` | 公开（限流） | 获取图形验证码（BMP Base64 + `id`） |
 | `POST` | `/api/login` / `/api/register` | 公开（限流） | 登录与在校学生自助注册 |
 | `GET` | `/api/open/sync/snapshot` | `X-API-Key` | 外部教务/BI 只读同步快照（按密钥 `scope` 返回教学楼/教室/班级/课表/校历） |
@@ -125,7 +135,7 @@ backend/
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/logout` / `/api/profile` / `/api/password` | 任意已登录 | 会话吊销、个人资料维护与强口令修改 |
 | `GET` | `/api/timetable/ics` | 任意已登录 | 导出标准 RFC 5545 `.ics` 完整学期课表（自动跳过法定节假日） |
-| `POST` | `/api/book` / `/api/book/cancel` | 任意已登录 / 本人或管理员 | 单次与周期预约（受动态运营规则约束）、取消预约并自动递补候补队列 |
+| `POST` | `/api/book` / `/api/book/cancel` | 任意已登录 / 本人或管理员 | 单次与周期预约（受动态运营规则约束，房间须在可预约范围内，否则返回「只有教室、自习室、研讨室和图书馆可以预约」）、取消预约并自动递补候补队列；已结束的预约不能再取消 |
 | `POST` | `/api/waitlist` / `/api/waitlist/cancel` | 任意已登录 / 本人或管理员 | 满员候补登记与取消 |
 | `POST` | `/api/repair` / `/api/repair/rate` | 任意已登录 / 提交人或管理员 | 设施报修（分类/紧急度/压缩照片/重复提醒）与完工 1–5 星满意度评价 |
 | `GET` | `/api/repair/photo?id=` | 提交人 / `repair:manage` / `analytics:read` | 按需读取报修现场照片（`/api/state` 只下发 `hasPhoto`，不再携带 `PhotoData`；无权或不存在均返回 404） |
