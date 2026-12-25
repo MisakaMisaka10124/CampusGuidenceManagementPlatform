@@ -194,25 +194,34 @@ const icons = [
 
 String safeStr(dynamic v, [String fallback = '']) {
   final s = v?.toString() ?? '';
-  return s.isEmpty ? fallback : s;
+  return s.trim().isEmpty ? fallback : s;
 }
-int safeInt(dynamic v, [int fallback = 0]) => v is int
-    ? v
-    : (v is num ? v.round() : (int.tryParse(v?.toString() ?? '') ?? fallback));
-double safeDouble(dynamic v, [double fallback = 0]) =>
-    v is num ? v.toDouble() : (double.tryParse(v?.toString() ?? '') ?? fallback);
+int safeInt(dynamic v, [int fallback = 0]) {
+  if (v is int) return v;
+  final d = v is num ? v.toDouble() : double.tryParse(v?.toString().trim() ?? '');
+  return d == null || !d.isFinite ? fallback : d.round();
+}
+double safeDouble(dynamic v, [double fallback = 0]) {
+  final d = v is num ? v.toDouble() : double.tryParse(v?.toString().trim() ?? '');
+  return d == null || !d.isFinite ? fallback : d;
+}
 
 String day(DateTime d) =>
     '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
-String clock(int m) =>
-    '${(m ~/ 60).toString().padLeft(2, '0')}:${(m % 60).toString().padLeft(2, '0')}';
+String clock(int m) {
+  final v = m.clamp(0, 1440);
+  return '${(v ~/ 60).toString().padLeft(2, '0')}:${(v % 60).toString().padLeft(2, '0')}';
+}
+
+final RegExp _tzSuffix = RegExp(r'(Z|[+-]\d{2}:?\d{2})$', caseSensitive: false);
 
 String formatTimestamp(dynamic raw) {
   final s = safeStr(raw).trim();
   if (s.isEmpty) return '';
   final dt = DateTime.tryParse(s);
-  if (dt != null) {
+  // 不带时区的时间戳本来就是校园时间，按设备时区再换算会偏移
+  if (dt != null && _tzSuffix.hasMatch(s)) {
     final local = dt.toUtc().add(const Duration(hours: 8));
     return '${day(local)} ${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
   }
@@ -231,10 +240,18 @@ String roleLabel(String? r) => switch (r) {
   _ => '访客',
 };
 
-int _initialSlotStart() {
-  final now = DateTime.now();
-  final m = ((now.hour * 60 + now.minute + 29) ~/ 30) * 30;
-  return m.clamp(480, 1350);
+/// 校园时间（UTC+8）的墙钟时间，时间服务还没就绪时使用。
+DateTime _campusWallClock() {
+  final u = DateTime.now().toUtc().add(const Duration(hours: 8));
+  return DateTime(u.year, u.month, u.day, u.hour, u.minute);
+}
+
+/// 默认预约时段：向上取整到半点；22:30 以后已没有可约时段，改为次日 08:00。
+(DateTime, int) defaultBookingSlot(DateTime campusNow) {
+  final today = DateTime(campusNow.year, campusNow.month, campusNow.day);
+  final m = ((campusNow.hour * 60 + campusNow.minute + 29) ~/ 30) * 30;
+  if (m > 1350) return (today.add(const Duration(days: 1)), 480);
+  return (today, m < 480 ? 480 : m);
 }
 
 class _GlobalSearchHit {
@@ -292,8 +309,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   List<RowData> lastClassRoomImportRows = const [];
   int page = 0,
       _targetPage = 0,
-      start = _initialSlotStart(),
-      end = (_initialSlotStart() + 90).clamp(30, 1440),
+      start = defaultBookingSlot(_campusWallClock()).$2,
+      end = (defaultBookingSlot(_campusWallClock()).$2 + 90).clamp(30, 1440),
       capacity = 0,
       floor = 0,
       focus = 0,
@@ -301,7 +318,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       viewingWeek = 0,
       finderDurationMin = 90,
       finderMinSeats = 0;
-  DateTime date = DateTime.now();
+  DateTime date = defaultBookingSlot(_campusWallClock()).$1;
   bool navOpen = false,
       navigating = false,
       profileOpen = false,
@@ -632,8 +649,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   bool get teacher => data?['teacher'] == true;
   bool get mustChangePassword => signed && data?['mustChangePassword'] == true;
   String get currentRole => safeStr(data?['role']);
-  List<String> get permissions =>
-      (data?['permissions'] as List? ?? const []).map((e) => e.toString()).toList();
+  List<String> get permissions {
+    final raw = data?['permissions'];
+    return raw is List ? [for (final e in raw) if (e != null) e.toString()] : const [];
+  }
   bool hasPermission(String perm) =>
       admin || permissions.contains('*') || permissions.contains(perm);
   int get unreadNotifications => safeInt(data?['unreadNotifications']);
@@ -816,10 +835,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     // On first valid NTP sync, align default slot to NTP campusNow unless user manually picked one (F-27)
     if (!_ntpSlotSynced && !_userPickedSlot && timeSync.lastCalibratedAt != null) {
       _ntpSlotSynced = true;
-      final now = campusNow;
-      final nextStart = (((now.hour * 60 + now.minute + 29) ~/ 30) * 30).clamp(480, 1350);
-      if (start != nextStart || !DateTime(date.year, date.month, date.day).isAtSameMomentAs(today)) {
-        date = today;
+      final (slotDay, nextStart) = defaultBookingSlot(campusNow);
+      if (start != nextStart || !DateTime(date.year, date.month, date.day).isAtSameMomentAs(slotDay)) {
+        date = slotDay;
         start = nextStart;
         end = (nextStart + 90).clamp(30, 1440);
         needRootRebuild = true;
@@ -855,7 +873,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     _loadPersistedBookingTemplates();
-    for (final ctrl in [reveal, navCtrl, settingsCtrl, miniCtrl]) {
+    for (final ctrl in [reveal, navCtrl, settingsCtrl, profileCtrl, miniCtrl]) {
       ctrl.addStatusListener((_) {
         if (mounted) setState(() {});
       });
@@ -1140,6 +1158,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   void _clearPrivateCaches() {
     _authEpoch++;
+    _bookingSelection.clear();
     lastUserImportSummary = '';
     lastUserImportExportToken = '';
     lastUserImportCsvCache = '';
