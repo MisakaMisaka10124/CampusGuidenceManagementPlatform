@@ -5387,7 +5387,7 @@ extension WorkbenchAndTimetable on _Campus {
         ),
       );
     } finally {
-      keyNameCtrl.dispose();
+      disposeAfterModal([keyNameCtrl]);
     }
   }
 
@@ -5408,6 +5408,15 @@ extension WorkbenchAndTimetable on _Campus {
     String keySource = '';
     bool loading = true;
     bool busy = false;
+    String errMsg = '';
+    // 后端把经纬度当数字返回，按数字格式化回填，否则输入框永远是空的
+    String numText(dynamic v) {
+      if (v is num) {
+        if (!v.isFinite) return '';
+        return v == v.roundToDouble() ? v.toInt().toString() : v.toString();
+      }
+      return safeStr(v);
+    }
 
     try {
       bool booted = false;
@@ -5426,8 +5435,8 @@ extension WorkbenchAndTimetable on _Campus {
                 llmEpCtrl.text = safeStr(res['llmEndpoint']);
                 llmModelCtrl.text = safeStr(res['llmModel']);
                 weatherCityCtrl.text = safeStr(res['weatherCity']);
-                weatherLatCtrl.text = safeStr(res['weatherLat']);
-                weatherLonCtrl.text = safeStr(res['weatherLon']);
+                weatherLatCtrl.text = numText(res['weatherLat']);
+                weatherLonCtrl.text = numText(res['weatherLon']);
                 setModalState(() {
                   llmEnabled = res['llmEnabled'] == true;
                   keySource = safeStr(res['llmKeySource']);
@@ -5555,6 +5564,10 @@ extension WorkbenchAndTimetable on _Campus {
                             ),
                           ],
                         ),
+                        if (errMsg.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          label(errMsg, size: 13.5, color: pal.busyColor),
+                        ],
                       ],
                     ),
               actions: [
@@ -5563,6 +5576,12 @@ extension WorkbenchAndTimetable on _Campus {
                   onPressed: busy || loading
                       ? null
                       : () async {
+                          final sure = await confirmAction(
+                            title: '清除已保存的大模型密钥',
+                            body: '清除后外部大模型润色将不可用，直到重新填写密钥。确定清除吗？',
+                            confirmText: '清除',
+                          );
+                          if (!sure || !c.mounted) return;
                           setModalState(() => busy = true);
                           final ok = await submit(ApiPaths.adminConfig, {'clearLlmKey': true});
                           if (!c.mounted) return;
@@ -5583,20 +5602,60 @@ extension WorkbenchAndTimetable on _Campus {
                   onPressed: busy || loading
                       ? null
                       : () async {
-                          final lat = double.tryParse(weatherLatCtrl.text.trim());
-                          final lon = double.tryParse(weatherLonCtrl.text.trim());
-                          setModalState(() => busy = true);
+                          // 逐项按后端范围校验，非法值直接提示，不再悄悄当成「不修改」
+                          String? problem;
+                          int? intIn(TextEditingController ctl, String name, int lo, int hi) {
+                            final n = int.tryParse(ctl.text.trim());
+                            if (n == null || n < lo || n > hi) {
+                              problem ??= '$name须为 $lo 至 $hi 之间的整数';
+                              return null;
+                            }
+                            return n;
+                          }
+
+                          final adv = intIn(advCtrl, '预约提前天数上限', 7, 365);
+                          final quota = intIn(quotaCtrl, '单人待审配额', 1, 50);
+                          final expH = intIn(expCtrl, '待审自动过期小时', 1, 168);
+                          final annMax = intIn(annCtrl, '公告正文字数上限', 200, 10000);
+                          final aiRate = intIn(aiRateCtrl, '智能问答每分钟限流次数', 5, 120);
+                          final latText = weatherLatCtrl.text.trim();
+                          final lonText = weatherLonCtrl.text.trim();
+                          final lat = double.tryParse(latText);
+                          final lon = double.tryParse(lonText);
+                          final hasCoord = latText.isNotEmpty || lonText.isNotEmpty;
+                          if (hasCoord &&
+                              (lat == null ||
+                                  lon == null ||
+                                  !lat.isFinite ||
+                                  !lon.isFinite ||
+                                  lat < -90 ||
+                                  lat > 90 ||
+                                  lon < -180 ||
+                                  lon > 180)) {
+                            problem ??= '纬度（-90 至 90）和经度（-180 至 180）须同时填写有效数字';
+                          }
+                          if (weatherCityCtrl.text.trim().length > 20) {
+                            problem ??= '城市名称不能超过 20 字';
+                          }
+                          if (problem != null) {
+                            setModalState(() => errMsg = problem!);
+                            return;
+                          }
+                          setModalState(() {
+                            busy = true;
+                            errMsg = '';
+                          });
                           final ok = await submit(ApiPaths.adminConfig, {
-                            if (lat != null && lon != null) ...{
+                            if (hasCoord) ...{
                               'weatherLat': lat,
                               'weatherLon': lon,
                             },
                             'weatherCity': weatherCityCtrl.text.trim(),
-                            'bookingAdvanceDays': int.tryParse(advCtrl.text.trim()),
-                            'maxPendingBookings': int.tryParse(quotaCtrl.text.trim()),
-                            'pendingExpireHours': int.tryParse(expCtrl.text.trim()),
-                            'announcementMaxChars': int.tryParse(annCtrl.text.trim()),
-                            'aiRatePerMin': int.tryParse(aiRateCtrl.text.trim()),
+                            'bookingAdvanceDays': adv,
+                            'maxPendingBookings': quota,
+                            'pendingExpireHours': expH,
+                            'announcementMaxChars': annMax,
+                            'aiRatePerMin': aiRate,
                             'llmEnabled': llmEnabled,
                             'llmEndpoint': llmEpCtrl.text.trim(),
                             'llmModel': llmModelCtrl.text.trim(),
@@ -5604,7 +5663,10 @@ extension WorkbenchAndTimetable on _Campus {
                               'llmApiKey': llmKeyCtrl.text.trim(),
                           });
                           if (!c.mounted) return;
-                          setModalState(() => busy = false);
+                          setModalState(() {
+                            busy = false;
+                            if (!ok) errMsg = lastSubmitError;
+                          });
                           if (ok) {
                             Navigator.of(c).pop();
                             message('运营规则已保存');
@@ -5618,17 +5680,19 @@ extension WorkbenchAndTimetable on _Campus {
         ),
       );
     } finally {
-      advCtrl.dispose();
-      quotaCtrl.dispose();
-      expCtrl.dispose();
-      annCtrl.dispose();
-      aiRateCtrl.dispose();
-      llmEpCtrl.dispose();
-      llmModelCtrl.dispose();
-      llmKeyCtrl.dispose();
-      weatherCityCtrl.dispose();
-      weatherLatCtrl.dispose();
-      weatherLonCtrl.dispose();
+      disposeAfterModal([
+        advCtrl,
+        quotaCtrl,
+        expCtrl,
+        annCtrl,
+        aiRateCtrl,
+        llmEpCtrl,
+        llmModelCtrl,
+        llmKeyCtrl,
+        weatherCityCtrl,
+        weatherLatCtrl,
+        weatherLonCtrl,
+      ]);
     }
   }
 }
