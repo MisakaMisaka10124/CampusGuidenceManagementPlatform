@@ -37,8 +37,17 @@ class MainActivity : FlutterActivity() {
         // Dart 端启动时核对 --flavor 与 dart-define 的 CAMPUS_ENV 一致，防止 prod 包混入 dev 配置。
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cn.campusatlas/build")
             .setMethodCallHandler { call, result ->
-                if (call.method == "buildEnv") result.success(getString(R.string.campus_env))
-                else result.notImplemented()
+                when (call.method) {
+                    "buildEnv" -> result.success(getString(R.string.campus_env))
+                    "appVersion" -> result.success(
+                        try {
+                            packageManager.getPackageInfo(packageName, 0).versionName
+                        } catch (_: Exception) {
+                            null
+                        }
+                    )
+                    else -> result.notImplemented()
+                }
             }
     }
 }

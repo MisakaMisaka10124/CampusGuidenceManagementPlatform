@@ -18,8 +18,10 @@ bool get useAppleNativeLiquidGlass => Platform.isIOS;
 
 bool _cachedDarkMode = false;
 String _cachedTemplatesJson = '';
+String _cachedIgnoredUpdateVersion = '';
 File? _resolvedThemeFile;
 File? _resolvedTemplatesFile;
+File? _resolvedIgnoredUpdateFile;
 
 bool get supportsBrowserFileUpload => false;
 
@@ -41,6 +43,16 @@ Future<File?> _templatesFileAsync() async {
     '${dir.path}${Platform.pathSeparator}campus_booking_templates.json',
   );
   return _resolvedTemplatesFile;
+}
+
+Future<File?> _ignoredUpdateFileAsync() async {
+  if (_resolvedIgnoredUpdateFile != null) return _resolvedIgnoredUpdateFile;
+  final dir = await resolveCampusAppSupportDir();
+  if (dir == null) return null;
+  _resolvedIgnoredUpdateFile = File(
+    '${dir.path}${Platform.pathSeparator}campus_ignored_update_version.txt',
+  );
+  return _resolvedIgnoredUpdateFile;
 }
 
 /// Initializes saved dark-mode preference from the app-private support directory
@@ -89,6 +101,23 @@ String loadSavedBookingTemplates() => _cachedTemplatesJson;
 void saveBookingTemplates(String jsonStr) {
   _cachedTemplatesJson = jsonStr;
   _enqueueWrite(_templatesFileAsync, jsonStr);
+}
+
+Future<String> initSavedIgnoredUpdateVersion() async {
+  try {
+    final file = await _ignoredUpdateFileAsync();
+    if (file != null && await file.exists()) {
+      _cachedIgnoredUpdateVersion = (await file.readAsString()).trim();
+    }
+  } catch (_) {}
+  return _cachedIgnoredUpdateVersion;
+}
+
+String loadSavedIgnoredUpdateVersion() => _cachedIgnoredUpdateVersion;
+
+void saveIgnoredUpdateVersion(String version) {
+  _cachedIgnoredUpdateVersion = version.trim();
+  _enqueueWrite(_ignoredUpdateFileAsync, _cachedIgnoredUpdateVersion);
 }
 
 Future<String?> pickLocalTextFile({String accept = '.csv,.json,.txt'}) async =>
