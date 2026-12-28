@@ -24,6 +24,16 @@ class BuildConfig {
     defaultValue: env != 'prod',
   );
 
+  /// Compile-time fallback app version (aligned with pubspec.yaml; overridden by native package info when available).
+  static const String compiledAppVersion = String.fromEnvironment(
+    'CAMPUS_APP_VERSION',
+    defaultValue: '1.2.1',
+  );
+
+  static String _runtimeAppVersion = compiledAppVersion;
+
+  static String get appVersion => _runtimeAppVersion;
+
   static bool get isProd => env == 'prod';
   static bool get isStaging => env == 'staging';
   static bool get isDev => env == 'dev';
@@ -57,6 +67,14 @@ class BuildConfig {
       throw StateError(
         '原生包环境为 $nativeEnv，但 Dart 环境为 $env；请用 build 脚本或 --dart-define-from-file=config/$nativeEnv.json 构建',
       );
+    }
+    try {
+      final ver = await _buildChannel.invokeMethod<String>('appVersion');
+      if (ver != null && ver.trim().isNotEmpty) {
+        _runtimeAppVersion = ver.trim();
+      }
+    } catch (_) {
+      // 兼容尚未提供 appVersion 方法的原生壳或测试运行器，平滑回退至编译期版本号
     }
   }
 }

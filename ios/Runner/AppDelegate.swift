@@ -31,6 +31,8 @@ import WebKit
       buildChannel.setMethodCallHandler { call, result in
         if call.method == "buildEnv" {
           result(Bundle.main.object(forInfoDictionaryKey: "CampusEnv") as? String)
+        } else if call.method == "appVersion" {
+          result(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
         } else {
           result(FlutterMethodNotImplemented)
         }

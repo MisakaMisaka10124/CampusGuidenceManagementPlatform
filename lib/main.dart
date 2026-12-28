@@ -4,15 +4,18 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show lerpDouble;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, LogicalKeyboardKey, SystemUiOverlayStyle;
 import 'package:material_ui/material_ui.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
+import 'package:url_launcher/url_launcher.dart' show LaunchMode, launchUrl;
 
 import 'account_rules.dart';
 import 'announcement_scope.dart';
 import 'api.dart';
+import 'app_update.dart';
 import 'booking_template_store.dart';
 import 'build_config.dart';
 import 'design.dart';
@@ -31,6 +34,7 @@ Future<void> main() async {
   await BuildConfig.verifyNativeBuildEnv();
   await initSavedDarkMode();
   await initSavedBookingTemplates();
+  await initSavedIgnoredUpdateVersion();
   runApp(const CampusApp());
 }
 
@@ -346,6 +350,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       evacActive = false;
   String dayPhaseOverride = 'auto',
       weatherOverride = 'auto',
+      _promptedUpdateVersion = '',
+      _pendingLatestAppVersion = '',
       evacIncidentId = '',
       evacIncidentType = '火情演练',
       evacAssemblyId = 'track';
@@ -1001,16 +1007,23 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     );
   }
 
-  /// Cold-start persistent session verification (F-41): validates any stored cookie
-  /// via `/api/session`, clears stale credentials on expiry/revocation, then loads state.
+  /// Cold-start persistent session verification (F-41) + account status landing & version check (§1).
   Future<void> _bootstrapSessionAndLoad() async {
     bool expiredDetected = false;
+    String accountStatus = '';
+    String disableReason = '';
+    String latestAppVersion = '';
     try {
       final hadLocal = await api.hasLocalSessionCookie();
       final res = await api.session();
       final isAuth = res['authenticated'] == true;
       final isExpired = res['expired'] == true;
-      if (isExpired || (hadLocal && !isAuth)) {
+      accountStatus = safeStr(res['accountStatus']);
+      disableReason = safeStr(res['disableReasonCategory']);
+      latestAppVersion = safeStr(res['latestAppVersion']);
+      if (accountStatus == 'disabled') {
+        await api.clearLocalSession();
+      } else if (isExpired || (hadLocal && !isAuth)) {
         await api.clearLocalSession();
         expiredDetected = true;
       }
@@ -1019,9 +1032,178 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
     await refresh();
     unawaited(_loadWeather());
-    if (expiredDetected && mounted) {
+    if (!mounted) return;
+    if (accountStatus == 'disabled') {
+      await _showAccountStatusGateDialog(
+        title: '账号已停用',
+        body: disableReason.isNotEmpty
+            ? disableReason
+            : '当前账号已被停用，如有疑问请联系管理员。',
+      );
+      if (!mounted) return;
+    } else if (accountStatus == 'pending') {
+      await _showAccountStatusGateDialog(
+        title: '账号审核中',
+        body: '您的注册申请正在等待审核，审核通过后即可使用完整功能。',
+      );
+      if (!mounted) return;
+    } else if (expiredDetected) {
       message('登录状态已过期或已在其他设备失效，请重新登录');
     }
+    if (latestAppVersion.isNotEmpty) {
+      _pendingLatestAppVersion = latestAppVersion;
+      if (!mustChangePassword) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !mustChangePassword) {
+            unawaited(_maybePromptAppUpdate(_pendingLatestAppVersion));
+          }
+        });
+      }
+    }
+  }
+
+  Future<void> _showAccountStatusGateDialog({
+    required String title,
+    required String body,
+  }) => showGlassModal<void>(
+    builder: (c) => GlassDialog(
+      maxWidth: 420,
+      title: title,
+      content: label(body, size: HigTokens.body, color: pal.ink),
+      actions: [
+        GlassButton(
+          primary: true,
+          text: '知道了',
+          onPressed: () => Navigator.of(c).pop(),
+        ),
+      ],
+    ),
+  );
+
+  Future<void> _maybePromptAppUpdate(String latestRaw) async {
+    if (!mounted) return;
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final isIOS = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+    if (!isAndroid && !isIOS) return;
+
+    final cleanLatest = normalizeFormalReleaseVersion(latestRaw);
+    if (cleanLatest == null || _promptedUpdateVersion == cleanLatest) return;
+    if (!shouldPromptAppUpdate(
+      currentVersion: BuildConfig.appVersion,
+      latestVersion: cleanLatest,
+      ignoredVersion: loadSavedIgnoredUpdateVersion(),
+      isWeb: kIsWeb,
+    )) {
+      return;
+    }
+    _promptedUpdateVersion = cleanLatest;
+    final apkUri = isAndroid ? buildAndroidReleaseApkUri(cleanLatest) : null;
+    if (isAndroid && apkUri == null) return;
+
+    bool launching = false;
+    String launchError = '';
+    await showGlassModal<void>(
+      builder: (ctx) => StatefulBuilder(
+        builder: (c, setModalState) => GlassDialog(
+          maxWidth: 440,
+          title: '发现新版本 v$cleanLatest',
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              label(
+                '当前版本：v${BuildConfig.appVersion}  →  最新版本：v$cleanLatest',
+                size: HigTokens.subhead,
+                weight: FontWeight.w600,
+                color: pal.ink,
+              ),
+              const SizedBox(height: 8),
+              label(
+                isAndroid
+                    ? '是否立即下载最新正式版安装包（campus-android-$cleanLatest-prod-release.apk）进行更新？'
+                    : '新版本 v$cleanLatest 已发布，建议前往更新渠道获取最新版本以获得完整体验。',
+                size: HigTokens.subhead,
+                color: pal.muted,
+              ),
+              if (launchError.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                label(launchError, size: HigTokens.footnote, color: pal.busyColor),
+                if (apkUri != null) ...[
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: GlassButton(
+                      text: '复制下载链接',
+                      icon: Icons.copy_rounded,
+                      onPressed: () => copyText(
+                        apkUri.toString(),
+                        '已复制安装包下载链接，可在系统浏览器中粘贴打开',
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ],
+          ),
+          actions: [
+            GlassButton(
+              text: '直到下一个版本前永远不提示',
+              onPressed: launching
+                  ? null
+                  : () {
+                      saveIgnoredUpdateVersion(cleanLatest);
+                      Navigator.of(c).pop();
+                      message('在 v$cleanLatest 之后的新版本发布前将不再提示');
+                    },
+            ),
+            if (isAndroid) ...[
+              GlassButton(
+                text: '暂不更新',
+                onPressed: launching ? null : () => Navigator.of(c).pop(),
+              ),
+              GlassButton(
+                primary: true,
+                text: launching
+                    ? '正在拉起下载…'
+                    : (launchError.isEmpty ? '立即更新' : '重试下载'),
+                onPressed: launching || apkUri == null
+                    ? null
+                    : () async {
+                        setModalState(() {
+                          launching = true;
+                          launchError = '';
+                        });
+                        var launched = false;
+                        try {
+                          launched = await launchUrl(
+                            apkUri,
+                            mode: LaunchMode.externalApplication,
+                          );
+                        } catch (_) {
+                          launched = false;
+                        }
+                        if (!c.mounted) return;
+                        if (launched) {
+                          Navigator.of(c).pop();
+                          message('已开始下载新版本安装包，下载完成后请按系统提示安装');
+                        } else {
+                          setModalState(() {
+                            launching = false;
+                            launchError = '无法拉起系统下载器，请检查网络后重试，或复制下载链接到浏览器打开。';
+                          });
+                        }
+                      },
+              ),
+            ] else
+              GlassButton(
+                primary: true,
+                text: '知道了',
+                onPressed: () => Navigator.of(c).pop(),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   int _weatherSeq = 0;

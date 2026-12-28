@@ -291,6 +291,13 @@ extension Resources on _Campus {
           updateView(() => data = {...cur, 'mustChangePassword': false});
         }
         message('密码已修改');
+        if (_pendingLatestAppVersion.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !mustChangePassword) {
+              unawaited(_maybePromptAppUpdate(_pendingLatestAppVersion));
+            }
+          });
+        }
         return;
       }
       // 失败时带着刚填的内容重开，原因已由 submit 提示
