@@ -76,6 +76,7 @@ class ApiPaths {
 
   // 登录用户业务
   static const String timetableIcs = 'timetable/ics';
+  static const String teacherMyClasses = 'teacher/my-classes';
   static const String book = 'book';
   static const String bookCancel = 'book/cancel';
   static const String waitlist = 'waitlist';
@@ -104,10 +105,12 @@ class ApiPaths {
   static const String adminUserDelete = 'admin/user/delete';
   static const String adminUserResetPassword = 'admin/user/reset-password';
   static const String adminUserPermissions = 'admin/user/permissions';
+  static const String adminUserStatus = 'admin/user/status';
   static const String adminRole = 'admin/role';
   static const String adminImportUsers = 'admin/import-users';
   static String adminImportUsersExport(String token) =>
       'admin/import-users/export/${Uri.encodeComponent(token)}';
+  static const String adminDepartment = 'admin/department';
   static const String adminClass = 'admin/class';
   static const String adminClassDelete = 'admin/class/delete';
   static const String adminBuilding = 'admin/building';
