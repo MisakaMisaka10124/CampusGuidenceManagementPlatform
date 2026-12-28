@@ -96,9 +96,11 @@ public sealed class Stage0SnapshotAndVersionTests : IDisposable {
         Assert.Equal("", bobAfter.Permissions);
         Assert.Equal("已取消", Assert.Single(restored.Bookings, b => b.Owner == "bob").Status);
 
-        // 3. Deleted user Charlie cannot log in with old password, is disabled, holds no future booking, and yielded code S999 to Dave
+        // 3. Deleted user Charlie cannot log in with old password, is disabled via Status (preserving Role), holds no future booking, and yielded code S999 to Dave
         var charlieAfter = Assert.Single(restored.Users, u => u.Name == "charlie");
-        Assert.Equal("disabled", charlieAfter.Role);
+        Assert.Equal("student", charlieAfter.Role);
+        Assert.Equal("disabled", charlieAfter.Status);
+        Assert.False(charlieAfter.IsActive);
         Assert.False(charlieAfter.Verify("CharlieOld123"));
         Assert.NotEqual("S999", charlieAfter.Code);
         Assert.Equal("已取消", Assert.Single(restored.Bookings, b => b.Owner == "charlie").Status);

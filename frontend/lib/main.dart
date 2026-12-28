@@ -391,6 +391,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   bool isBookableRoom(RowData r) =>
       bookableRoomKinds.contains(safeStr(r['kind'])) &&
       safeStr(_buildingById[safeStr(r['building'])]?['kind']) == '教学';
+  Map<String, RowData> _departmentById = const {};
   Map<String, RowData> _classById = const {};
   Map<String, List<RowData>> _coursesByRoom = const {};
   Map<String, List<RowData>> _busyByRoom = const {};
@@ -481,6 +482,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       _rowsCache = const {};
       _buildingById = const {};
       _roomById = const {};
+      _departmentById = const {};
       _classById = const {};
       _coursesByRoom = const {};
       _busyByRoom = const {};
@@ -489,7 +491,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       return;
     }
     final nextCache = <String, List<RowData>>{};
-    const uniqueById = {'buildings', 'rooms', 'classes'};
+    const uniqueById = {'buildings', 'rooms', 'departments', 'classes'};
     for (final entry in fresh.entries) {
       final raw = entry.value;
       if (raw is List) {
@@ -510,6 +512,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     _roomById = {
       for (final r in (nextCache['rooms'] ?? const <RowData>[]))
         safeStr(r['id']): r,
+    };
+    _departmentById = {
+      for (final d in (nextCache['departments'] ?? const <RowData>[]))
+        safeStr(d['id']).toLowerCase(): d,
     };
     _classById = {
       for (final c in (nextCache['classes'] ?? const <RowData>[]))
@@ -857,6 +863,79 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     ('student', 5) => '校园公告',
     _ => pages[i],
   };
+
+  List<RowData> get departments => rows('departments');
+  List<RowData> get assignableDepartments => departments
+      .where((d) => d['active'] == true && d['isSystem'] != true)
+      .toList();
+  RowData departmentById(String id) =>
+      _departmentById[id.trim().toLowerCase()] ?? const {};
+  String departmentName(String id) {
+    if (id.trim().isEmpty) return '未分配院系';
+    final d = departmentById(id);
+    final n = safeStr(d['name']);
+    return n.isNotEmpty ? n : id;
+  }
+
+  /// 单一事实来源：优先从 departments[cl.departmentId] 派生院系名，仅在院系表尚未加载时回退兼容字段。
+  String classDepartmentName(RowData cl) {
+    final did = safeStr(cl['departmentId']).trim();
+    if (did.isNotEmpty) {
+      final d = departmentById(did);
+      final n = safeStr(d['name']);
+      if (n.isNotEmpty) return n;
+    }
+    return safeStr(cl['department'], '未分配院系');
+  }
+
+  bool isClassDepartmentUnassigned(RowData cl) {
+    final did = safeStr(cl['departmentId']).trim();
+    if (did.isEmpty) return true;
+    final d = departmentById(did);
+    return d.isEmpty || d['isSystem'] == true;
+  }
+
+  List<String> get myDepartmentIds {
+    final raw = data?['departmentIds'];
+    return raw is List
+        ? [for (final e in raw) if (e != null && e.toString().trim().isNotEmpty) e.toString().trim()]
+        : const [];
+  }
+
+  String departmentListLabel(Iterable<String> ids, {String emptyText = '未分配院系'}) {
+    final names = [
+      for (final id in ids)
+        if (id.trim().isNotEmpty) departmentName(id),
+    ];
+    return names.isEmpty ? emptyText : names.join('、');
+  }
+
+  /// 单一事实来源：班主任所负责班级直接由 classes[*].headTeacherId 派生，不维护平行状态副本。
+  List<RowData> get myHeadTeacherClasses {
+    if (!signed || currentRole != 'teacher') return const [];
+    final me = safeStr(data?['user']).toLowerCase();
+    if (me.isEmpty) return const [];
+    return classes
+        .where(
+          (cl) =>
+              safeInt(cl['active'], 1) == 1 &&
+              safeStr(cl['headTeacherId']).toLowerCase() == me,
+        )
+        .toList();
+  }
+
+  String accountStatusLabel(String? s) => switch (s) {
+    'disabled' => '已停用',
+    'pending' => '待审核',
+    'rejected' => '已拒绝',
+    'archived' => '已归档',
+    _ => '正常',
+  };
+
+  String courseTeacherLabel(RowData c) {
+    final base = safeStr(c['teacher']);
+    return c['teacherDisabled'] == true ? '$base（授课教师已停用）' : base;
+  }
 
   List<RowData> get classes => rows('classes');
   String className(String id) {
@@ -1484,8 +1563,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   static const _guestStateKeys = {
     'version', 'updatedAt', 'serverTime', 'timeCalibration', 'semester',
-    'navigation', 'calendarEvents', 'todayEvents', 'buildings', 'rooms',
-    'classes', 'maintenance',
+    'navigation', 'calendarEvents', 'todayEvents', 'departments', 'buildings',
+    'rooms', 'classes', 'maintenance',
   };
   static const _guestOpsKeys = {
     'bookingAdvanceDays', 'maxPendingBookings', 'pendingExpireHours',
@@ -1505,6 +1584,17 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       for (final k in _guestStateKeys)
         if (old.containsKey(k)) k: old[k],
     };
+    cleared['classes'] = [
+      for (final cl in (old['classes'] is List ? old['classes'] as List : const []))
+        if (cl is Map)
+          {
+            ...cl,
+            'headTeacherId': '',
+            'headTeacherName': '',
+            'headTeacherPhone': '',
+            'headTeacherDisabled': false,
+          },
+    ];
     cleared['courses'] = [
       for (final c in (old['courses'] is List ? old['courses'] as List : const []))
         if (c is Map) {...c, 'teacherId': ''},
@@ -1525,6 +1615,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     cleared.addAll({
       'user': null,
       'role': '',
+      'accountStatus': 'guest',
+      'departmentIds': const [],
+      'stage1MigrationReport': null,
       'realName': '',
       'classId': '',
       'code': '',
@@ -3889,13 +3982,42 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         if (currentRole == 'student') ...[
           infoRow('学号', code),
           infoRow('班级', className(cid)),
+          infoRow(
+            '院系',
+            _classById.containsKey(cid.toLowerCase())
+                ? classDepartmentName(_classById[cid.toLowerCase()]!)
+                : '未分配院系',
+          ),
+          if (_classById[cid.toLowerCase()] case final myCls?
+              when safeStr(myCls['headTeacherName']).isNotEmpty)
+            infoRow(
+              '班主任',
+              '${safeStr(myCls['headTeacherName'])}'
+              '${safeStr(myCls['headTeacherPhone']).isNotEmpty ? '（${safeStr(myCls['headTeacherPhone'])}）' : ''}',
+            ),
           infoRow('手机号', phone),
         ] else if (currentRole == 'teacher') ...[
           infoRow('账号', user),
           infoRow('工号', code),
+          if (myDepartmentIds.isNotEmpty)
+            infoRow('所属院系', departmentListLabel(myDepartmentIds)),
+          if (myHeadTeacherClasses.isNotEmpty)
+            infoRow(
+              '班主任班级',
+              myHeadTeacherClasses.map((cl) => safeStr(cl['name'])).join('、'),
+            ),
           infoRow('手机号', phone),
         ] else ...[
           infoRow('账号', user),
+          if (currentRole == 'dept_admin')
+            infoRow(
+              '管理院系',
+              myDepartmentIds.isEmpty
+                  ? '待分配院系（请联系系统管理员）'
+                  : departmentListLabel(myDepartmentIds),
+            )
+          else if (myDepartmentIds.isNotEmpty)
+            infoRow('所属院系', departmentListLabel(myDepartmentIds)),
           infoRow('手机号', phone),
         ],
         const SizedBox(height: 10),
@@ -3922,7 +4044,27 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                 changePassword();
               },
             ),
+            if (myHeadTeacherClasses.isNotEmpty)
+              GlassButton(
+                compact: true,
+                icon: Icons.groups_rounded,
+                text: '我的班级',
+                onPressed: () {
+                  if (inPopover) closeProfilePopover();
+                  closeSettingsPopover();
+                  openHeadTeacherClassesModal();
+                },
+              ),
             if (admin) ...[
+              GlassButton(
+                compact: true,
+                text: '院系管理',
+                onPressed: () {
+                  if (inPopover) closeProfilePopover();
+                  closeSettingsPopover();
+                  manageDepartments();
+                },
+              ),
               GlassButton(
                 compact: true,
                 text: '用户管理',

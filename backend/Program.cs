@@ -110,7 +110,7 @@ builder.Services.AddAuthentication("campus").AddCookie("campus", o => {
             return Task.CompletedTask;
         }
         var u = db.RequestUser(c.HttpContext, name);
-        if (u == null || u.SessionVersion.ToString(CultureInfo.InvariantCulture) != svClaim || u.Role == "disabled") {
+        if (u == null || u.SessionVersion.ToString(CultureInfo.InvariantCulture) != svClaim || !u.IsActive) {
             c.RejectPrincipal();
             return Task.CompletedTask;
         }
@@ -254,7 +254,7 @@ app.MapGet(ApiRoutes.Session, async (HttpContext c) => {
     var latestVersion = db.Read(s => s.LatestAppVersion);
     if (c.User.Identity?.IsAuthenticated == true && !string.IsNullOrEmpty(c.User.Identity.Name)) {
         var u = db.RequestUser(c, c.User.Identity.Name);
-        if (u != null && u.Role != "disabled") {
+        if (u != null && u.IsActive) {
             return Results.Ok(new {
                 authenticated = true,
                 expired = false,
@@ -268,16 +268,17 @@ app.MapGet(ApiRoutes.Session, async (HttpContext c) => {
                 latestAppVersion = latestVersion
             });
         }
-        if (u != null && u.Role == "disabled") {
+        if (u != null && !u.IsActive) {
             if (hadCookie) await c.SignOutAsync("campus");
+            var effStatus = u.EffectiveStatus;
             return Results.Ok(new {
                 authenticated = false,
                 expired = false,
                 user = (string?)null,
                 role = "",
                 realName = "",
-                accountStatus = "disabled",
-                disableReasonCategory = "账号已被停用，如有疑问请联系管理员",
+                accountStatus = effStatus,
+                disableReasonCategory = effStatus == "disabled" ? State.FormatPublicDisableCategory(u.DisableReason) : "",
                 mustChangePassword = false,
                 sessionDays = AuthHelper.SessionDays,
                 latestAppVersion = latestVersion
@@ -342,11 +343,18 @@ app.MapPost(ApiRoutes.Login, async (Credentials f, HttpContext c) => {
     if (!passwordOk || u == null) {
         return Results.Json(new { error = "账号或密码有误" }, statusCode: 401);
     }
-    if (u.Role == "disabled") {
+    if (!u.IsActive) {
+        var effStatus = u.EffectiveStatus;
+        var errText = effStatus switch {
+            "pending" => "账号注册申请正在等待审核，审核通过后方可登录",
+            "rejected" => "账号注册申请未通过核验，如有疑问请联系管理员",
+            "archived" => "该账号已归档注销，无法登录",
+            _ => "该账号已被停用，如有疑问请联系管理员"
+        };
         return Results.Json(new {
-            error = "该账号已被停用，如有疑问请联系管理员",
-            accountStatus = "disabled",
-            disableReasonCategory = "账号已被停用"
+            error = errText,
+            accountStatus = effStatus,
+            disableReasonCategory = effStatus == "disabled" ? State.FormatPublicDisableCategory(u.DisableReason) : ""
         }, statusCode: 403);
     }
     RateGuard.Release(accRate);
@@ -386,9 +394,10 @@ app.MapPost(ApiRoutes.Register, async (RegisterInput f, HttpContext c) => {
         Store.Check(s.FindUser(userName) == null, "该登录账号或学号已被注册");
         Store.Check(!s.Users.Any(u => string.Equals(u.Code, code, StringComparison.OrdinalIgnoreCase)), "该登录账号或学号已被注册");
         var cls = s.ResolveClassStrict(created.ClassId, revealCandidates: false);
-        Store.Check(cls != null, "请选择有效的所属班级");
+        Store.Check(cls != null && cls.Active == 1, "请选择有效的所属班级");
         created = created with { ClassId = cls!.Id };
         s.Users.Add(created);
+        s.ClearStaffDepartments(created.Name);
         var classCourseCount = s.Courses.Count(x => string.Equals(x.ClassId, cls.Id, StringComparison.OrdinalIgnoreCase));
         s.TryNotifyUser(created.Name, "system", "欢迎加入校园数字孪生管理系统", $"您的学生账号已开通并绑定 {cls.Name}，系统已自动为您分发本班 {classCourseCount} 门课程至个人周课表。", "timetable", cls.Id);
         registered = created;
@@ -411,7 +420,7 @@ app.MapPost(ApiRoutes.Password, async (PasswordChange f, HttpContext c) => {
     Store.Check(newPwd != oldPwd, "新密码不能与原密码相同");
 
     var current = db.Read(s => s.FindUser(userName));
-    Store.Check(current != null && current.Role != "disabled", "账号不存在或已停用");
+    Store.Check(current != null && current.IsActive, "账号不存在或已停用");
     Store.Check(current!.Verify(oldPwd), "原密码不正确");
 
     var (newSalt, newHash) = Account.ComputePasswordHash(newPwd);
@@ -421,7 +430,7 @@ app.MapPost(ApiRoutes.Password, async (PasswordChange f, HttpContext c) => {
         var i = s.Users.FindIndex(u => string.Equals(u.Name, current.Name, StringComparison.OrdinalIgnoreCase));
         Store.Check(i >= 0, "账号不存在");
         var latest = s.Users[i];
-        Store.Check(latest.Role != "disabled", "账号已被管理员停用，无法修改密码");
+        Store.Check(latest.IsActive, "账号已被管理员停用，无法修改密码");
         Store.Check(latest.Verify(oldPwd), "原密码校验已失效，请重新确认");
         updated = latest with {
             Salt = newSalt,
@@ -473,39 +482,50 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
     var now = CampusClock.Now;
     var today = DateOnly.FromDateTime(now.DateTime);
     var u = s.FindUser(c.User.Identity?.Name);
-    var isSigned = u != null && u.Role != "disabled";
+    var isSigned = u != null && u.IsActive;
     var isAdmin = isSigned && u!.Role == "admin";
     var isTeacher = isSigned && u!.Role == "teacher";
+    var usersByKey = s.Users
+        .DistinctBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+        .ToDictionary(x => x.Name, x => x, StringComparer.OrdinalIgnoreCase);
     var teacherNames = s.Users
         .Where(x => x.Role == "teacher")
         .DistinctBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
         .ToDictionary(x => x.Name, x => string.IsNullOrWhiteSpace(x.RealName) ? x.Name : x.RealName, StringComparer.OrdinalIgnoreCase);
 
-    var courses = s.Courses.Select(x => new {
-        x.Id,
-        x.Room,
-        x.Day,
-        x.Start,
-        x.End,
-        x.Name,
-        x.ClassId,
-        TeacherId = isSigned ? x.TeacherId : "",
-        Teacher = (!string.IsNullOrEmpty(x.TeacherId) && teacherNames.TryGetValue(x.TeacherId, out var tName))
+    var courses = s.Courses.Select(x => {
+        bool tDisabled = !string.IsNullOrEmpty(x.TeacherId)
+            && usersByKey.TryGetValue(x.TeacherId, out var tu)
+            && !tu.IsActive;
+        var baseName = (!string.IsNullOrEmpty(x.TeacherId) && teacherNames.TryGetValue(x.TeacherId, out var tName))
             ? tName
-            : x.Teacher,
-        x.StartWeek,
-        x.EndWeek,
-        x.WeekType
+            : x.Teacher;
+        return new {
+            x.Id,
+            x.Room,
+            x.Day,
+            x.Start,
+            x.End,
+            x.Name,
+            x.ClassId,
+            TeacherId = isSigned ? x.TeacherId : "",
+            Teacher = baseName,
+            teacherDisabled = tDisabled,
+            x.StartWeek,
+            x.EndWeek,
+            x.WeekType
+        };
     }).ToArray();
 
     // Privacy isolation (F-18): anonymous callers receive NO teacher account IDs/employee codes, NO classSizes, NO active booking busy slots; non-admin signed users do not receive staff employee codes
     object[] teachers = isSigned
         ? s.Users
-            .Where(x => x.Role == "teacher")
+            .Where(x => x.Role == "teacher" && x.IsActive)
             .Select(x => (object)new {
                 id = x.Name,
                 name = string.IsNullOrWhiteSpace(x.RealName) ? x.Name : x.RealName,
-                code = isAdmin ? x.Code : ""
+                code = isAdmin ? x.Code : "",
+                departmentIds = s.GetAccountDepartmentIds(x)
             }).ToArray()
         : [];
 
@@ -601,7 +621,7 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
             if (isAdmin) return true;
             if (a.mine) return true;
             if (a.scheduleStatus != "已发布") return false;
-            return State.AnnouncementMatchesUser(a.TargetScope, a.TargetValue, isSigned ? u : null, userGrade);
+            return s.AnnouncementMatchesUserScoped(a.TargetScope, a.TargetValue, isSigned ? u : null, userGrade);
         })
         .OrderByDescending(a => a.Pinned)
         .ThenByDescending(a => a.Created)
@@ -653,8 +673,33 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
             },
         calendarEvents = s.CalendarEvents.OrderBy(e => e.StartDate).ToArray(),
         todayEvents,
+        departments = s.Departments
+            .OrderBy(d => d.SortOrder)
+            .ThenBy(d => d.Code, StringComparer.OrdinalIgnoreCase)
+            .Select(d => new {
+                d.Id,
+                d.Code,
+                d.Name,
+                active = d.Active == 1,
+                d.SortOrder,
+                isSystem = d.IsUnassigned
+            })
+            .ToArray(),
+        stage1MigrationReport = isAdmin ? s.BuildStage1GovernanceSummary() : null,
         accounts = isAdmin
-            ? s.Users.Select(x => new { x.Name, x.Role, x.RealName, x.Code, x.ClassId, x.Phone, x.Permissions }).ToArray()
+            ? s.Users.Select(x => new {
+                x.Name,
+                x.Role,
+                x.RealName,
+                x.Code,
+                x.ClassId,
+                x.Phone,
+                x.Permissions,
+                status = x.EffectiveStatus,
+                x.DisableReason,
+                x.DisabledAt,
+                departmentIds = s.GetAccountDepartmentIds(x)
+            }).ToArray()
             : [],
         classSizes,
         teachers,
@@ -664,6 +709,8 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
         permissions = effectivePerms,
         mustChangePassword = isSigned && u!.MustChangePassword == 1,
         role = isSigned ? u!.Role : "",
+        accountStatus = isSigned ? u!.EffectiveStatus : "guest",
+        departmentIds = isSigned ? s.GetAccountDepartmentIds(u!) : Array.Empty<string>(),
         realName = isSigned ? u!.RealName : "",
         code = isSigned ? u!.Code : "",
         classId = isSigned ? u!.ClassId : "",
@@ -673,7 +720,25 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
         s.Buildings,
         s.Rooms,
         courses,
-        classes = s.Classes,
+        classes = s.Classes.Select(cl => {
+            Account? ht = !string.IsNullOrEmpty(cl.HeadTeacherId) && usersByKey.TryGetValue(cl.HeadTeacherId, out var htu) ? htu : null;
+            bool canSeeHtPhone = isSigned && (isAdmin
+                || (ht != null && string.Equals(ht.Name, u!.Name, StringComparison.OrdinalIgnoreCase))
+                || (u!.Role == "student" && string.Equals(u.ClassId, cl.Id, StringComparison.OrdinalIgnoreCase)));
+            return new {
+                cl.Id,
+                cl.Name,
+                cl.Grade,
+                // 兼容别名：只读派生自唯一事实来源 Departments(cl.DepartmentId)
+                Department = s.ClassDepartmentName(cl),
+                cl.DepartmentId,
+                HeadTeacherId = isSigned ? cl.HeadTeacherId : "",
+                headTeacherName = isSigned && ht != null ? (string.IsNullOrWhiteSpace(ht.RealName) ? ht.Name : ht.RealName) : "",
+                headTeacherPhone = canSeeHtPhone && ht != null ? ht.Phone : "",
+                headTeacherDisabled = ht != null && !ht.IsActive,
+                cl.Active
+            };
+        }).ToArray(),
         announcements = announcementsView,
         bookings = bookingsView,
         busy = activeBusy,
@@ -702,7 +767,7 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
 app.MapGet(ApiRoutes.RepairPhoto, (Guid id, HttpContext c) => {
     var photo = db.Read(s => {
         var u = s.FindUser(c.User.Identity?.Name);
-        if (u == null || u.Role == "disabled") return null;
+        if (u == null || !u.IsActive) return null;
         var r = s.Repairs.FirstOrDefault(x => x.Id == id);
         if (r == null) return null;
         bool allowed = State.HasPermission(u, "repair:manage") || State.HasPermission(u, "analytics:read")
@@ -721,10 +786,88 @@ app.MapGet(ApiRoutes.Weather, async (CancellationToken ct) => {
     return Results.Ok(snapshot);
 });
 
+// D2 / §8.5: Head Teacher ("我的班级") student roster & contact view (strictly scoped to HeadTeacherId classes; audited on access)
+app.MapGet(ApiRoutes.TeacherMyClasses, (HttpContext c) => {
+    var callerName = c.User.Identity?.Name ?? "";
+    var reqClassId = (c.Request.Query["classId"].ToString() ?? "").Trim();
+    object? resultPayload = null;
+    bool forbidden = false;
+    bool unauthorized = false;
+    db.Change(s => {
+        var now = CampusClock.Now;
+        var u = s.FindUser(callerName);
+        if (u == null || !u.IsActive) {
+            unauthorized = true;
+            s.NoOp = true;
+            return;
+        }
+        if (u.Role is not ("teacher" or "admin")) {
+            forbidden = true;
+            s.NoOp = true;
+            return;
+        }
+        var targetClasses = s.Classes
+            .Where(cl => cl.Active == 1 && (u.Role == "admin"
+                ? (string.IsNullOrEmpty(reqClassId) ? !string.IsNullOrEmpty(cl.HeadTeacherId) : string.Equals(cl.Id, reqClassId, StringComparison.OrdinalIgnoreCase))
+                : s.IsHeadTeacherOf(u, cl.Id)))
+            .ToList();
+        if (!string.IsNullOrEmpty(reqClassId) && u.Role != "admin" && !targetClasses.Any(cl => string.Equals(cl.Id, reqClassId, StringComparison.OrdinalIgnoreCase))) {
+            forbidden = true;
+            s.NoOp = true;
+            return;
+        }
+        if (!string.IsNullOrEmpty(reqClassId)) {
+            targetClasses = targetClasses.Where(cl => string.Equals(cl.Id, reqClassId, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+        var classItems = targetClasses.Select(cl => {
+            var dept = s.FindDepartment(cl.DepartmentId);
+            var students = s.Users
+                .Where(stu => stu.Role == "student" && string.Equals(stu.ClassId, cl.Id, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(stu => stu.Code, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(stu => stu.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(stu => new {
+                    name = stu.Name,
+                    realName = stu.RealName,
+                    code = stu.Code,
+                    phone = stu.Phone,
+                    status = stu.EffectiveStatus
+                })
+                .ToArray();
+            var stuNames = students.Select(x => x.name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            int pendingBookings = s.Bookings.Count(b => stuNames.Contains(b.Owner) && s.EffectiveBookingStatus(b, now) == "待审核");
+            int courseCount = s.Courses.Count(cr => string.Equals(cr.ClassId, cl.Id, StringComparison.OrdinalIgnoreCase));
+            return new {
+                id = cl.Id,
+                name = cl.Name,
+                grade = cl.Grade,
+                departmentId = cl.DepartmentId,
+                departmentName = s.ClassDepartmentName(cl),
+                studentCount = students.Length,
+                pendingBookings,
+                courseCount,
+                students
+            };
+        }).ToArray();
+
+        if (classItems.Length > 0 && RateGuard.Allow($"roster-audit:{u.Name.ToLowerInvariant()}", 12, 60)) {
+            s.RecordAudit(u.Name, u.Role, "class.roster_view", "class",
+                string.Join(",", classItems.Select(x => x.id)),
+                $"班主任/管理员查阅所负责班级学生名册与联系方式（共 {classItems.Length} 个班）");
+        } else {
+            s.NoOp = true;
+        }
+        resultPayload = new { count = classItems.Length, classes = classItems };
+    }, bumpVersion: false);
+
+    if (unauthorized) return Results.Unauthorized();
+    if (forbidden) return Results.Forbid();
+    return Results.Ok(resultPayload);
+}).RequireAuthorization();
+
 // A3: Standard RFC 5545 .ics calendar export (expanded by semester week, odd/even parity, skipping statutory holidays)
 app.MapGet(ApiRoutes.TimetableIcs, (HttpContext c) => db.Read(s => {
     var u = s.FindUser(c.User.Identity?.Name);
-    if (u == null || u.Role == "disabled") return Results.Unauthorized();
+    if (u == null || !u.IsActive) return Results.Unauthorized();
     var reqClass = (c.Request.Query["classId"].ToString() ?? "").Trim();
     var reqTeacher = (c.Request.Query["teacherId"].ToString() ?? "").Trim();
     var reqRoom = (c.Request.Query["roomId"].ToString() ?? "").Trim();
@@ -744,6 +887,10 @@ app.MapGet(ApiRoutes.TimetableIcs, (HttpContext c) => db.Read(s => {
         }
     } else if (u.Role == "teacher") {
         if (!string.IsNullOrEmpty(reqClass)) {
+            Store.Check(
+                s.IsHeadTeacherOf(u, reqClass)
+                || s.Courses.Any(x => string.Equals(x.TeacherId, u.Name, StringComparison.OrdinalIgnoreCase) && string.Equals(x.ClassId, reqClass, StringComparison.OrdinalIgnoreCase)),
+                "仅班主任或本班任课教师可导出该班课表");
             query = query.Where(x => string.Equals(x.ClassId, reqClass, StringComparison.OrdinalIgnoreCase));
             calLabel = $"{s.ClassLabel(reqClass)} 课表";
         } else {
@@ -1143,14 +1290,16 @@ static (string Scope, string Value, string PubAt, string ExpAt) ValidateAnnounce
     return (scope, val, pubStr, expStr);
 }
 
-// 教师公告只能投放给本人有授课安排的班级；管理员与其他获授权角色不受此限制
+// 教师公告只能投放给本人有授课安排或担任班主任的班级；管理员与其他获授权角色不受此限制
 static void CheckTeacherAnnouncementScope(State s, Account? u, string scope, string classId) {
     if (u == null || u.Role != "teacher") return;
-    Store.Check(scope == "class", "教师公告只能发布给本人授课的班级");
-    Store.Check(s.Courses.Any(x =>
-        string.Equals(x.TeacherId, u.Name, StringComparison.OrdinalIgnoreCase)
-        && string.Equals(x.ClassId, classId, StringComparison.OrdinalIgnoreCase)),
-        "只能向本人授课的班级发布公告");
+    Store.Check(scope == "class", "教师公告只能发布给本人授课或担任班主任的班级");
+    Store.Check(
+        s.IsHeadTeacherOf(u, classId)
+        || s.Courses.Any(x =>
+            string.Equals(x.TeacherId, u.Name, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(x.ClassId, classId, StringComparison.OrdinalIgnoreCase)),
+        "只能向本人授课或担任班主任的班级发布公告");
 }
 
 app.MapPost(ApiRoutes.Announce, (AnnounceInput f, HttpContext c) => db.Change(s => {
@@ -1441,17 +1590,28 @@ management.MapPost(ApiRoutes.AdminUser, (AdminCreateUserInput f, HttpContext c) 
     var phone = (f.Phone ?? "").Trim();
     Store.Check(phone.Length == 0 || Store.IsMainlandMobile(phone), "请填写有效的大陆手机号");
     var rawCid = role == "student" ? (f.ClassId ?? "").Trim() : "";
+    if (role == "student" && f.DepartmentIds is { Length: > 0 }) {
+        throw new InvalidDataException("学生所属院系由所在班级自动派生，请通过选择班级确定院系");
+    }
     var account = Account.Create(userName, pwd, role, f.RealName.Trim(), code, rawCid, phone, mustChangePassword: 1);
 
     return db.Change(s => {
         Store.Check(s.FindUser(userName) == null, "账号名称已存在");
         Store.Check(!s.Users.Any(u => string.Equals(u.Code, code, StringComparison.OrdinalIgnoreCase)), "学号或工号已存在");
+        string[] assignedDepts = [];
         if (role == "student") {
             var cls = s.ResolveClassStrict(rawCid);
-            Store.Check(cls != null, "学生所属班级不存在");
+            Store.Check(cls != null && cls.Active == 1, "学生所属班级不存在或已停用");
             account = account with { ClassId = cls!.Id };
+        } else if (f.DepartmentIds != null) {
+            assignedDepts = s.ResolveAssignableDepartmentIdsStrict(f.DepartmentIds);
         }
         s.Users.Add(account);
+        if (role == "student") {
+            s.ClearStaffDepartments(account.Name);
+        } else if (assignedDepts.Length > 0) {
+            s.SetStaffDepartments(account.Name, assignedDepts);
+        }
         var extra = role == "student"
             ? $"，已自动分发所属班级 {s.ClassLabel(account.ClassId)} 的课程表"
             : "";
@@ -1481,7 +1641,7 @@ management.MapPost(ApiRoutes.AdminUserResetPassword, (AdminResetPasswordInput f,
         var idx = s.Users.FindIndex(u => string.Equals(u.Name, target, StringComparison.OrdinalIgnoreCase));
         Store.Check(idx >= 0, $"账号不存在：{target}");
         var cur = s.Users[idx];
-        Store.Check(cur.Role != "disabled", "该账号已停用，请先恢复账号角色再重置密码");
+        Store.Check(cur.IsActive, "该账号已停用，请先启用恢复账号后再重置密码");
         canonicalName = cur.Name;
         realName = cur.RealName;
         s.Users[idx] = cur with {
@@ -1626,6 +1786,9 @@ management.MapPost(ApiRoutes.AdminImportUsers, (BatchUsersInput f, HttpContext c
             }
 
             s.Users.Add(acc);
+            if (acc.Role == "student") {
+                s.ClearStaffDepartments(acc.Name);
+            }
             var courseCnt = acc.Role == "student"
                 ? s.Courses.Count(cr => string.Equals(cr.ClassId, acc.ClassId, StringComparison.OrdinalIgnoreCase))
                 : s.Courses.Count(cr => string.Equals(cr.TeacherId, acc.Name, StringComparison.OrdinalIgnoreCase));
@@ -1717,6 +1880,12 @@ management.MapPost(ApiRoutes.AdminUserDelete, (KeyInput f, HttpContext c) => db.
     }
 
     // Clean up historical owned rows so foreign keys stay strictly consistent
+    for (int k = 0; k < s.Classes.Count; k++) {
+        if (string.Equals(s.Classes[k].HeadTeacherId, user.Name, StringComparison.OrdinalIgnoreCase)) {
+            s.Classes[k] = s.Classes[k] with { HeadTeacherId = "" };
+        }
+    }
+    s.ClearStaffDepartments(user.Name);
     s.Notifications.RemoveAll(n => string.Equals(n.Recipient, user.Name, StringComparison.OrdinalIgnoreCase));
     s.Waitlists.RemoveAll(w => string.Equals(w.Owner, user.Name, StringComparison.OrdinalIgnoreCase));
     s.Bookings.RemoveAll(b => string.Equals(b.Owner, user.Name, StringComparison.OrdinalIgnoreCase));
@@ -1726,61 +1895,318 @@ management.MapPost(ApiRoutes.AdminUserDelete, (KeyInput f, HttpContext c) => db.
         $"删除账号「{user.RealName}({user.Name})」（角色 {user.Role}），清理历史预约、候补与报修 {historyCount} 条");
 }));
 
+// C5: Independent Account Status Toggle & Impact Preview (Role/ClassId/DepartmentIds/Permissions preserved intact)
+management.MapPost(ApiRoutes.AdminUserStatus, (UserStatusInput f, HttpContext c) => {
+    var target = (f.Name ?? "").Trim();
+    var nextStatus = (f.Status ?? "").Trim().ToLowerInvariant();
+    Store.Check(target.Length is >= 2 and <= 32, "目标账号名称无效");
+    Store.Check(nextStatus is "active" or "disabled", "目标状态仅支持 active（正常启用）或 disabled（停用账号）");
+    var reason = (f.Reason ?? "").Trim();
+    Store.Check(reason.Length <= 200, "停用原因不能超过 200 字");
+    var actor = c.User.Identity?.Name ?? "admin";
+
+    if (f.PreviewOnly == true) {
+        return Results.Ok(db.Read(s => {
+            var now = CampusClock.Now;
+            var today = DateOnly.FromDateTime(now.ToOffset(CampusClock.ZoneOffset).DateTime);
+            var cur = s.FindUser(target);
+            Store.Check(cur != null, $"账号不存在：{target}");
+            var futureBookings = s.Bookings.Count(b => string.Equals(b.Owner, cur!.Name, StringComparison.OrdinalIgnoreCase) && b.Date >= today && s.IsBookingOccupying(b, now));
+            var activeWaitlists = s.Waitlists.Count(w => string.Equals(w.Owner, cur!.Name, StringComparison.OrdinalIgnoreCase) && w.Status == "候补中");
+            var taughtCourses = s.Courses.Count(cr => string.Equals(cr.TeacherId, cur!.Name, StringComparison.OrdinalIgnoreCase));
+            var headClasses = s.Classes.Where(cl => string.Equals(cl.HeadTeacherId, cur!.Name, StringComparison.OrdinalIgnoreCase)).Select(cl => cl.Name).ToArray();
+            var openRepairs = s.Repairs.Count(r => string.Equals(r.Owner, cur!.Name, StringComparison.OrdinalIgnoreCase) && r.Status != "已完成");
+            return new {
+                preview = true,
+                name = cur!.Name,
+                realName = cur.RealName,
+                role = cur.Role,
+                currentStatus = cur.EffectiveStatus,
+                targetStatus = nextStatus,
+                futureBookings,
+                activeWaitlists,
+                taughtCourses,
+                headTeacherClasses = headClasses,
+                openRepairs
+            };
+        }));
+    }
+
+    return db.Change(s => {
+        var now = CampusClock.Now;
+        var idx = s.Users.FindIndex(u => string.Equals(u.Name, target, StringComparison.OrdinalIgnoreCase));
+        Store.Check(idx >= 0, $"账号不存在：{target}");
+        var cur = s.Users[idx];
+        Store.Check(!string.Equals(cur.Name, actor, StringComparison.OrdinalIgnoreCase), "不能停用或变更当前登录管理员自身账号状态");
+        var prevStatus = cur.EffectiveStatus;
+        var normalizedRole = cur.Role == "disabled"
+            ? (s.Courses.Any(cr => string.Equals(cr.TeacherId, cur.Name, StringComparison.OrdinalIgnoreCase)) ? "teacher" : "student")
+            : cur.Role;
+
+        if (nextStatus == "disabled") {
+            if (normalizedRole == "admin") {
+                Store.Check(
+                    s.Users.Any(u => u.Role == "admin" && u.IsActive && !string.Equals(u.Name, cur.Name, StringComparison.OrdinalIgnoreCase)),
+                    "系统至少需保留一名启用中的系统管理员，无法停用最后一名管理员");
+            }
+            if (prevStatus == "disabled" && cur.DisableReason == reason && cur.Role == normalizedRole) {
+                s.NoOp = true;
+                return;
+            }
+            if (cur.IsActive) {
+                s.TryNotifyUser(cur.Name, "system", "校园账号已被停用",
+                    $"您的账号已由管理员设为停用状态（{State.FormatPublicDisableCategory(reason)}），如有疑问请联系管理员。", "profile", cur.Name);
+            }
+            s.Users[idx] = cur with {
+                Role = normalizedRole,
+                Status = "disabled",
+                DisableReason = reason,
+                DisabledAt = now.ToString("O", CultureInfo.InvariantCulture),
+                SessionVersion = cur.SessionVersion + 1
+            };
+            s.ReleaseDisabledUser(cur.Name, now);
+            var headClasses = s.Classes.Where(cl => string.Equals(cl.HeadTeacherId, cur.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (headClasses.Count > 0) {
+                var classNames = string.Join("、", headClasses.Select(cl => cl.Name));
+                s.TryNotifyRole("admin", "system", "停用教师存在待交接班主任班级",
+                    $"已停用教师「{cur.RealName}({cur.Name})」，其仍关联班主任班级：{classNames}，请及时前往班级管理完成班主任交接。", "timetable", cur.Name, excludeUser: actor);
+            }
+            s.RecordAudit(actor, "admin", "user.status_disable", "user", cur.Name,
+                $"停用账号「{cur.RealName}({cur.Name})」（保留角色 {normalizedRole}、班级 {cur.ClassId} 与院系归属不变；原因：{reason}）",
+                $"{{\"status\":\"{prevStatus}\"}}", "{\"status\":\"disabled\"}");
+        } else {
+            if (prevStatus == "active" && cur.Role == normalizedRole) {
+                s.NoOp = true;
+                return;
+            }
+            if (normalizedRole == "student") {
+                Store.Check(
+                    !string.IsNullOrEmpty(cur.ClassId) && s.Classes.Any(cl => string.Equals(cl.Id, cur.ClassId, StringComparison.OrdinalIgnoreCase)),
+                    "该学生账号尚未绑定有效班级，请先在角色与班级设置中指定班级后再启用");
+            }
+            s.Users[idx] = cur with {
+                Role = normalizedRole,
+                Status = "active",
+                DisableReason = "",
+                DisabledAt = "",
+                SessionVersion = cur.SessionVersion + 1
+            };
+            s.TryNotifyUser(cur.Name, "system", "校园账号已恢复启用", "管理员已恢复启用您的校园账号，原有角色、班级与权限保持不变。", "timetable", cur.Name);
+            s.RecordAudit(actor, "admin", "user.status_enable", "user", cur.Name,
+                $"恢复启用账号「{cur.RealName}({cur.Name})」（原角色 {normalizedRole}、班级 {cur.ClassId} 原样恢复）",
+                $"{{\"status\":\"{prevStatus}\"}}", "{\"status\":\"active\"}");
+        }
+    });
+});
+
 management.MapPost(ApiRoutes.AdminRole, (RoleChange f, HttpContext c) => db.Change(s => {
     var i = s.Users.FindIndex(u => string.Equals(u.Name, f.Name, StringComparison.OrdinalIgnoreCase));
-    Store.Check(i >= 0 && State.ValidRoles.Contains(f.Role), "账号或目标角色无效");
+    var reqRole = (f.Role ?? "").Trim();
+    Store.Check(reqRole != "disabled", "停用账号已独立为账号状态，请使用「停用/启用账号」操作，无需覆盖原角色");
+    Store.Check(i >= 0 && State.ValidRoles.Contains(reqRole), "账号或目标角色无效");
     Store.Check(
-        f.Role == "admin" || s.Users.Any(u => u.Role == "admin" && !string.Equals(u.Name, f.Name, StringComparison.OrdinalIgnoreCase)),
-        "系统至少需保留一名管理员");
+        reqRole == "admin" || s.Users.Any(u => u.Role == "admin" && u.IsActive && !string.Equals(u.Name, f.Name, StringComparison.OrdinalIgnoreCase)),
+        "系统至少需保留一名启用中的管理员");
 
     var cur = s.Users[i];
-    Store.Check(!string.Equals(cur.Name, c.User.Identity?.Name, StringComparison.OrdinalIgnoreCase) || cur.Role == f.Role,
+    Store.Check(!string.Equals(cur.Name, c.User.Identity?.Name, StringComparison.OrdinalIgnoreCase) || cur.Role == reqRole,
         "不能修改当前登录管理员自身的角色，请由其他管理员操作");
     var taughtCourses = s.Courses
-        .Where(c => string.Equals(c.TeacherId, cur.Name, StringComparison.OrdinalIgnoreCase))
+        .Where(cr => string.Equals(cr.TeacherId, cur.Name, StringComparison.OrdinalIgnoreCase))
         .ToList();
 
-    if (cur.Role == "teacher" && f.Role != "teacher") {
+    if (cur.Role == "teacher" && reqRole != "teacher") {
         Store.Check(
             taughtCourses.Count == 0,
             $"无法变更角色：教师「{cur.RealName}({cur.Name})」名下仍有 {taughtCourses.Count} 门课程，请先改派任课教师或调整课表");
+        var htClasses = s.Classes.Where(cl => string.Equals(cl.HeadTeacherId, cur.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+        Store.Check(
+            htClasses.Count == 0,
+            $"无法变更角色：教师「{cur.RealName}({cur.Name})」仍担任班级（{string.Join("、", htClasses.Select(cl => cl.Name))}）的班主任，请先解除或交接班主任任命");
+    }
+
+    if (reqRole == "student" && f.DepartmentIds is { Length: > 0 }) {
+        throw new InvalidDataException("学生所属院系由所在班级自动派生，请通过调整班级修改院系");
     }
 
     string nextClassId;
-    if (f.Role == "student") {
+    if (reqRole == "student") {
         // 非学生转学生时不沿用旧 ClassId，必须显式指定班级
         var requestedCid = !string.IsNullOrWhiteSpace(f.ClassId) ? f.ClassId.Trim()
             : cur.Role == "student" ? cur.ClassId : "";
         var resolvedClass = s.ResolveClassStrict(requestedCid);
-        Store.Check(resolvedClass != null, "变更为学生角色时必须绑定有效的所属班级");
+        Store.Check(resolvedClass != null && resolvedClass.Active == 1, "变更为学生角色时必须绑定有效的所属班级");
         nextClassId = resolvedClass!.Id;
     } else {
         nextClassId = "";
     }
-    if (cur.Role == f.Role && string.Equals(cur.ClassId, nextClassId, StringComparison.OrdinalIgnoreCase)) {
+
+    bool deptsChanged = false;
+    if (reqRole == "student") {
+        deptsChanged = s.ClearStaffDepartments(cur.Name);
+    } else if (f.DepartmentIds != null) {
+        var resolvedDepts = s.ResolveAssignableDepartmentIdsStrict(f.DepartmentIds);
+        deptsChanged = s.SetStaffDepartments(cur.Name, resolvedDepts);
+    }
+
+    if (cur.Role == reqRole && string.Equals(cur.ClassId, nextClassId, StringComparison.OrdinalIgnoreCase) && !deptsChanged) {
         s.NoOp = true;
         return;
     }
 
+    var oldClassId = cur.ClassId;
     s.Users[i] = cur with {
-        Role = f.Role,
+        Role = reqRole,
         ClassId = nextClassId,
-        // 只调班级不影响权限，不必踢下线
-        SessionVersion = cur.Role != f.Role ? cur.SessionVersion + 1 : cur.SessionVersion
+        // 只调班级不影响会话吊销，角色或院系范围变化则递增会话版本
+        SessionVersion = (cur.Role != reqRole || deptsChanged) ? cur.SessionVersion + 1 : cur.SessionVersion
     };
-    if (f.Role == "disabled" && cur.Role != "disabled") s.ReleaseDisabledUser(cur.Name, CampusClock.Now);
+    if (reqRole == "student" && !string.Equals(oldClassId, nextClassId, StringComparison.OrdinalIgnoreCase)) {
+        s.NotifyStudentClassTransfer(cur, oldClassId, nextClassId);
+    }
     s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "user.role_change", "user", cur.Name,
-        $"将账户「{cur.Name}」角色由 {cur.Role} 变更为 {f.Role}", $"{{\"role\":\"{cur.Role}\"}}", $"{{\"role\":\"{f.Role}\"}}");
+        $"更新账户「{cur.Name}」角色/归属：{cur.Role} -> {reqRole}，classId={nextClassId}",
+        $"{{\"role\":\"{cur.Role}\",\"classId\":\"{oldClassId}\"}}",
+        $"{{\"role\":\"{reqRole}\",\"classId\":\"{nextClassId}\"}}");
 }));
 
-management.MapPost(ApiRoutes.AdminClass, (ClassInput ci, HttpContext c) => db.Change(s => {
-    if (!s.UpsertClass(new SchoolClass(ci.Id, ci.Name, ci.Grade, ci.Department), isEditOnly: ci.IsEdit == true, allowOverwrite: false)) {
-        s.NoOp = true;
-        return;
+// §2.4 / §8.3: Department Entity CRUD (Code immutable after creation; UNASSIGNED protected)
+management.MapPost(ApiRoutes.AdminDepartment, (DepartmentInput f, HttpContext c) => {
+    var actor = c.User.Identity?.Name ?? "admin";
+    if (f.PreviewOnly == true) {
+        return Results.Ok(db.Read(s => {
+            var dept = s.FindDepartment(f.Id) ?? s.FindDepartmentByCode(f.Code);
+            Store.Check(dept != null, "院系不存在");
+            var deptClasses = s.Classes.Where(cl => string.Equals(cl.DepartmentId, dept!.Id, StringComparison.OrdinalIgnoreCase)).ToList();
+            var classIds = deptClasses.Select(cl => cl.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            int studentCnt = s.Users.Count(u => u.Role == "student" && classIds.Contains(u.ClassId));
+            int staffCnt = s.AccountDepartments.Count(ad => string.Equals(ad.DepartmentId, dept!.Id, StringComparison.OrdinalIgnoreCase));
+            return new {
+                preview = true,
+                id = dept!.Id,
+                code = dept.Code,
+                name = dept.Name,
+                classCount = deptClasses.Count,
+                studentCount = studentCnt,
+                staffCount = staffCnt
+            };
+        }));
     }
-    s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", ci.IsEdit == true ? "class.update" : "class.create", "class", (ci.Id ?? "").Trim(),
-        $"{(ci.IsEdit == true ? "修改" : "新增")}班级「{ci.Name}」（{ci.Grade} · {ci.Department}）");
-}));
+
+    return db.Change(s => {
+        s.EnsureBuiltinUnassignedDepartment();
+        var rawId = (f.Id ?? "").Trim();
+        var rawCode = (f.Code ?? "").Trim().ToUpperInvariant();
+        Store.Text(f.Name, max: 128, label: "院系名称");
+        var cleanName = State.NormalizeDepartmentText(f.Name!);
+        Store.Check(cleanName.Length is >= 2 and <= 128, "院系名称需为 2 至 128 字");
+        int sortOrder = Math.Clamp(f.SortOrder ?? 100, 1, 9000);
+
+        if (f.IsEdit == true) {
+            var idx = s.Departments.FindIndex(d =>
+                (!string.IsNullOrEmpty(rawId) && string.Equals(d.Id, rawId, StringComparison.OrdinalIgnoreCase))
+                || (string.IsNullOrEmpty(rawId) && !string.IsNullOrEmpty(rawCode) && string.Equals(d.Code, rawCode, StringComparison.OrdinalIgnoreCase)));
+            Store.Check(idx >= 0, "要编辑的院系不存在");
+            var cur = s.Departments[idx];
+            Store.Check(!cur.IsUnassigned, "系统内置「未分配院系（UNASSIGNED）」不可编辑或停用");
+            if (!string.IsNullOrEmpty(rawCode) && !string.Equals(cur.Code, rawCode, StringComparison.OrdinalIgnoreCase)) {
+                throw new InvalidDataException("院系编码创建后不可修改");
+            }
+            Store.Check(
+                !s.Departments.Any(d => !string.Equals(d.Id, cur.Id, StringComparison.OrdinalIgnoreCase) && string.Equals(d.Name, cleanName, StringComparison.OrdinalIgnoreCase)),
+                $"院系名称「{cleanName}」已存在");
+            int nextActive = f.Active.HasValue ? (f.Active.Value ? 1 : 0) : cur.Active;
+            var updated = cur with { Name = cleanName, Active = nextActive, SortOrder = sortOrder };
+            if (cur == updated) {
+                s.NoOp = true;
+                return;
+            }
+            s.Departments[idx] = updated;
+            s.RecordAudit(actor, "admin", "department.update", "department", cur.Id,
+                $"更新院系「{updated.Name}（{updated.Code}）」（启用={(updated.Active == 1)}，排序={updated.SortOrder}）",
+                $"{{\"name\":\"{cur.Name}\",\"active\":{cur.Active}}}",
+                $"{{\"name\":\"{updated.Name}\",\"active\":{updated.Active}}}");
+            return;
+        }
+
+        Store.Check(
+            rawCode.Length is >= 2 and <= 32
+            && rawCode.All(ch => ch is (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '-')
+            && rawCode[0] != '-' && rawCode[^1] != '-',
+            "院系编码须为 2 至 32 位大写字母、数字或连字符（如 CS、SE、AI-ENG）");
+        Store.Check(!string.Equals(rawCode, State.UnassignedDepartmentCode, StringComparison.OrdinalIgnoreCase), "编码 UNASSIGNED 为系统保留编码");
+        if (s.Departments.Any(d => string.Equals(d.Code, rawCode, StringComparison.OrdinalIgnoreCase))) {
+            throw new ConflictDataException($"院系编码「{rawCode}」已存在");
+        }
+        if (s.Departments.Any(d => string.Equals(d.Name, cleanName, StringComparison.OrdinalIgnoreCase))) {
+            throw new ConflictDataException($"院系名称「{cleanName}」已存在");
+        }
+        var newId = !string.IsNullOrEmpty(rawId) ? rawId.ToLowerInvariant() : $"dept-{rawCode.ToLowerInvariant()}";
+        Store.Check(
+            newId.Length is >= 2 and <= 48 && newId.All(ch => ch is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-' or '_'),
+            "院系内部 ID 格式无效");
+        if (s.Departments.Any(d => string.Equals(d.Id, newId, StringComparison.OrdinalIgnoreCase))) {
+            newId = $"dept-{rawCode.ToLowerInvariant()}-{Guid.NewGuid().ToString("N")[..6]}";
+        }
+        var created = new Department(newId, rawCode, cleanName, f.Active == false ? 0 : 1, sortOrder);
+        s.Departments.Add(created);
+        s.RecordAudit(actor, "admin", "department.create", "department", created.Id,
+            $"新增院系建制「{created.Name}」（编码：{created.Code}）");
+    });
+});
+
+management.MapPost(ApiRoutes.AdminClass, (ClassInput ci, HttpContext c) => {
+    var actor = c.User.Identity?.Name ?? "admin";
+    if (ci.PreviewOnly == true) {
+        return Results.Ok(db.Read(s => {
+            var now = CampusClock.Now;
+            var cur = s.Classes.FirstOrDefault(x => string.Equals(x.Id, (ci.Id ?? "").Trim(), StringComparison.OrdinalIgnoreCase));
+            Store.Check(cur != null, "班级不存在");
+            var targetDept = s.ResolveAssignableDepartmentStrict(ci.DepartmentId, ci.Department);
+            var stuNames = s.Users
+                .Where(u => u.Role == "student" && string.Equals(u.ClassId, cur!.Id, StringComparison.OrdinalIgnoreCase))
+                .Select(u => u.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            int pendingBookings = s.Bookings.Count(b => stuNames.Contains(b.Owner) && s.EffectiveBookingStatus(b, now) == "待审核");
+            int courseCnt = s.Courses.Count(cr => string.Equals(cr.ClassId, cur!.Id, StringComparison.OrdinalIgnoreCase));
+            int targetedAnns = s.Announcements.Count(a => a.TargetScope == "class" && string.Equals(a.TargetValue, cur!.Id, StringComparison.OrdinalIgnoreCase));
+            return new {
+                preview = true,
+                classId = cur!.Id,
+                className = cur.Name,
+                oldDepartmentId = cur.DepartmentId,
+                oldDepartmentName = s.ClassDepartmentName(cur),
+                newDepartmentId = targetDept.Id,
+                newDepartmentName = targetDept.Name,
+                oldHeadTeacherId = cur.HeadTeacherId,
+                newHeadTeacherId = (ci.HeadTeacherId ?? cur.HeadTeacherId).Trim(),
+                studentCount = stuNames.Count,
+                courseCount = courseCnt,
+                pendingBookingCount = pendingBookings,
+                targetedAnnouncementCount = targetedAnns
+            };
+        }));
+    }
+
+    return db.Change(s => {
+        var existing = ci.IsEdit == true
+            ? s.Classes.FirstOrDefault(x => string.Equals(x.Id, (ci.Id ?? "").Trim(), StringComparison.OrdinalIgnoreCase))
+            : null;
+        var nextHeadTeacherId = ci.HeadTeacherId != null ? ci.HeadTeacherId.Trim() : (existing?.HeadTeacherId ?? "");
+        int nextActive = ci.Active.HasValue ? (ci.Active.Value ? 1 : 0) : (existing?.Active ?? 1);
+        var deptKey = !string.IsNullOrWhiteSpace(ci.DepartmentId) ? ci.DepartmentId : (ci.DepartmentCode ?? "");
+        var candidate = new SchoolClass(ci.Id, ci.Name, ci.Grade, ci.Department ?? "", deptKey, nextHeadTeacherId, nextActive);
+        if (!s.UpsertClass(candidate, isEditOnly: ci.IsEdit == true, allowOverwrite: false, actor: actor)) {
+            s.NoOp = true;
+            return;
+        }
+        var saved = s.Classes.First(x => string.Equals(x.Id, (ci.Id ?? "").Trim(), StringComparison.OrdinalIgnoreCase));
+        s.RecordAudit(actor, "admin", ci.IsEdit == true ? "class.update" : "class.create", "class", saved.Id,
+            $"{(ci.IsEdit == true ? "修改" : "新增")}班级「{saved.Name}」（{saved.Grade} · 院系：{s.ClassDepartmentName(saved)} · 班主任：{(string.IsNullOrEmpty(saved.HeadTeacherId) ? "未指派" : saved.HeadTeacherId)}）",
+            existing == null ? "" : $"{{\"departmentId\":\"{existing.DepartmentId}\",\"headTeacherId\":\"{existing.HeadTeacherId}\"}}",
+            $"{{\"departmentId\":\"{saved.DepartmentId}\",\"headTeacherId\":\"{saved.HeadTeacherId}\"}}");
+    });
+});
 
 management.MapPost(ApiRoutes.AdminClassDelete, (KeyInput f, HttpContext http) => db.Change(s => {
     var cid = (f.Id ?? "").Trim();
@@ -2031,7 +2457,9 @@ management.MapPost(ApiRoutes.AdminImport, (ImportInput f, HttpContext c) => {
         bool any = f.SemesterStartDate.HasValue
             && s.GetMeta("semester.startDate") != State.AlignMonday(f.SemesterStartDate.Value).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         foreach (var cl in classes) {
-            try { any |= s.UpsertClass(cl, isEditOnly: false, allowOverwrite: true); } catch (Exception ex) when (ex is InvalidDataException or ConflictDataException) { }
+            var deptKey = !string.IsNullOrWhiteSpace(cl.DepartmentId) ? cl.DepartmentId : (cl.DepartmentCode ?? "");
+            var candidate = new SchoolClass(cl.Id, cl.Name, cl.Grade, cl.Department ?? "", deptKey, cl.HeadTeacherId ?? "", cl.Active == false ? 0 : 1);
+            try { any |= s.UpsertClass(candidate, isEditOnly: false, allowOverwrite: true); } catch (Exception ex) when (ex is InvalidDataException or ConflictDataException) { }
         }
         foreach (var r in rooms) {
             try { any |= s.ImportRoom(r, now); } catch (Exception ex) when (ex is InvalidDataException or ConflictDataException) { }
@@ -2053,7 +2481,9 @@ management.MapPost(ApiRoutes.AdminImport, (ImportInput f, HttpContext c) => {
         for (int idx = 0; idx < classes.Length; idx++) {
             var cl = classes[idx];
             try {
-                bool mutated = s.UpsertClass(cl, isEditOnly: false, allowOverwrite: true);
+                var deptKey = !string.IsNullOrWhiteSpace(cl.DepartmentId) ? cl.DepartmentId : (cl.DepartmentCode ?? "");
+                var candidate = new SchoolClass(cl.Id, cl.Name, cl.Grade, cl.Department ?? "", deptKey, cl.HeadTeacherId ?? "", cl.Active == false ? 0 : 1);
+                bool mutated = s.UpsertClass(candidate, isEditOnly: false, allowOverwrite: true, actor: c.User.Identity?.Name ?? "admin");
                 succeeded++;
                 if (mutated) actualMutations++;
                 else skippedDuplicate++;
@@ -2230,7 +2660,7 @@ app.MapPost(ApiRoutes.AiRecommendRooms, (RoomRecommendRequest req, HttpContext c
 
 app.MapPost(ApiRoutes.AiCourseConflicts, (CourseConflictRequest req, HttpContext c) => {
     var caller = db.Read(s => s.FindUser(c.User.Identity?.Name));
-    if (caller == null || caller.Role == "disabled" || !(caller.Role is "admin" or "teacher" or "dept_admin" || State.HasPermission(caller, "course:write"))) {
+    if (caller == null || !caller.IsActive || !(caller.Role is "admin" or "teacher" or "dept_admin" || State.HasPermission(caller, "course:write"))) {
         return Results.Forbid();
     }
     Store.Check(!string.IsNullOrWhiteSpace(req.Room) && !string.IsNullOrWhiteSpace(req.Name) && !string.IsNullOrWhiteSpace(req.ClassId),
@@ -2244,7 +2674,7 @@ app.MapPost(ApiRoutes.AiCourseConflicts, (CourseConflictRequest req, HttpContext
 
 app.MapGet(ApiRoutes.AiInsights, (HttpContext c) => {
     var caller = db.Read(s => s.FindUser(c.User.Identity?.Name));
-    if (caller == null || caller.Role == "disabled" || !(caller.Role is "admin" or "teacher" or "dept_admin" or "observer" or "maintainer" || State.HasPermission(caller, "analytics:read"))) {
+    if (caller == null || !caller.IsActive || !(caller.Role is "admin" or "teacher" or "dept_admin" or "observer" or "maintainer" || State.HasPermission(caller, "analytics:read"))) {
         return Results.Forbid();
     }
     var snap = db.Read(s => s.ToReadOnlySnapshot(caller, CampusClock.Now));
@@ -2326,7 +2756,7 @@ static object BuildAnalyticsPayload(State s, DateTimeOffset now) {
             classes = s.Classes.Count,
             courses = s.Courses.Count,
             users = s.Users.Count,
-            activeUsers = s.Users.Count(u => u.Role != "disabled"),
+            activeUsers = s.Users.Count(u => u.IsActive),
             totalBookings,
             approvedBookings,
             pendingBookings,
@@ -2422,25 +2852,41 @@ management.MapPost(ApiRoutes.AdminUserPermissions, (UserPermissionsInput f, Http
     var cur = s.Users[idx];
 
     string nextRole = string.IsNullOrWhiteSpace(f.Role) ? cur.Role : f.Role.Trim();
+    Store.Check(nextRole != "disabled", "停用账号已独立为账号状态，请使用「停用/启用账号」操作，无需覆盖原角色");
     Store.Check(State.ValidRoles.Contains(nextRole), $"无效角色：{nextRole}");
     Store.Check(
-        nextRole == "admin" || s.Users.Any(u => u.Role == "admin" && !string.Equals(u.Name, cur.Name, StringComparison.OrdinalIgnoreCase)),
-        "系统至少需保留一名管理员");
+        nextRole == "admin" || s.Users.Any(u => u.Role == "admin" && u.IsActive && !string.Equals(u.Name, cur.Name, StringComparison.OrdinalIgnoreCase)),
+        "系统至少需保留一名启用中的管理员");
     Store.Check(!string.Equals(cur.Name, c.User.Identity?.Name, StringComparison.OrdinalIgnoreCase),
         "不能修改当前登录管理员自身的角色或权限，请由其他管理员操作");
 
     if (cur.Role == "teacher" && nextRole != "teacher") {
         var taught = s.Courses.Count(x => string.Equals(x.TeacherId, cur.Name, StringComparison.OrdinalIgnoreCase));
         Store.Check(taught == 0, $"无法变更角色：该教师名下仍有 {taught} 门授课任务");
+        var htClasses = s.Classes.Where(cl => string.Equals(cl.HeadTeacherId, cur.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+        Store.Check(htClasses.Count == 0, $"无法变更角色：该教师仍担任班级（{string.Join("、", htClasses.Select(cl => cl.Name))}）的班主任，请先解除或交接任命");
+    }
+
+    if (nextRole == "student" && f.DepartmentIds is { Length: > 0 }) {
+        throw new InvalidDataException("学生所属院系由所在班级自动派生，请通过调整班级修改院系");
     }
 
     string nextClassId = cur.ClassId;
     if (nextRole == "student") {
         var reqCid = string.IsNullOrWhiteSpace(f.ClassId) ? cur.ClassId : f.ClassId.Trim();
         var cls = s.ResolveClassStrict(reqCid);
+        Store.Check(cls.Active == 1, "目标班级已停用，请选择在用班级");
         nextClassId = cls.Id;
     } else {
         nextClassId = "";
+    }
+
+    bool deptsChanged = false;
+    if (nextRole == "student") {
+        deptsChanged = s.ClearStaffDepartments(cur.Name);
+    } else if (f.DepartmentIds != null) {
+        var resolvedDepts = s.ResolveAssignableDepartmentIdsStrict(f.DepartmentIds);
+        deptsChanged = s.SetStaffDepartments(cur.Name, resolvedDepts);
     }
 
     string nextPerms = cur.Permissions;
@@ -2456,18 +2902,21 @@ management.MapPost(ApiRoutes.AdminUserPermissions, (UserPermissionsInput f, Http
         nextPerms = string.Join(",", tokens);
     }
 
-    bool roleOrPermChanged = cur.Role != nextRole || cur.Permissions != nextPerms;
+    bool roleOrPermChanged = cur.Role != nextRole || cur.Permissions != nextPerms || deptsChanged;
     if (!roleOrPermChanged && string.Equals(cur.ClassId, nextClassId, StringComparison.OrdinalIgnoreCase)) {
         s.NoOp = true;
         return;
     }
+    var oldCid = cur.ClassId;
     s.Users[idx] = cur with {
         Role = nextRole,
         ClassId = nextClassId,
         Permissions = nextPerms,
         SessionVersion = roleOrPermChanged ? cur.SessionVersion + 1 : cur.SessionVersion
     };
-    if (nextRole == "disabled" && cur.Role != "disabled") s.ReleaseDisabledUser(cur.Name, CampusClock.Now);
+    if (nextRole == "student" && !string.Equals(oldCid, nextClassId, StringComparison.OrdinalIgnoreCase)) {
+        s.NotifyStudentClassTransfer(cur, oldCid, nextClassId);
+    }
     s.RecordAudit(
         c.User.Identity?.Name ?? "admin", "admin", "user.permissions", "user", cur.Name,
         $"更新账户「{cur.Name}」角色/权限：role={nextRole}, permissions=[{nextPerms}]",
@@ -2680,7 +3129,12 @@ app.MapGet(ApiRoutes.OpenSyncSnapshot, (HttpContext c) => {
             scope = key.Scope,
             buildings = includeFacilities ? s.Buildings : [],
             rooms = includeFacilities ? s.Rooms : [],
-            classes = includeSchedule ? s.Classes : [],
+            departments = includeSchedule
+                ? s.Departments.OrderBy(d => d.SortOrder).Select(d => new { d.Id, d.Code, d.Name, active = d.Active == 1 }).ToArray()
+                : [],
+            classes = includeSchedule
+                ? s.Classes.Select(cl => new { cl.Id, cl.Name, cl.Grade, Department = s.ClassDepartmentName(cl), cl.DepartmentId, cl.Active }).ToArray()
+                : [],
             courses = includeSchedule ? s.Courses : [],
             calendarEvents = includeSchedule ? s.CalendarEvents : []
         };
@@ -2861,25 +3315,32 @@ app.Run();
 record IdInput(Guid Id);
 record CancelBookingInput(Guid Id, bool? CancelSeries = false);
 record KeyInput(string Id);
-record RoleChange(string Name, string Role, string? ClassId = null);
+record RoleChange(string Name, string Role, string? ClassId = null, string[]? DepartmentIds = null);
+record UserStatusInput(string Name, string Status, string? Reason = null, bool? PreviewOnly = false);
 record AdminResetPasswordInput(string Name, string? NewPassword = null);
-record AdminCreateUserInput(string Name, string Password, string Role, string RealName, string Code, string? ClassId, string? Phone);
+record AdminCreateUserInput(string Name, string Password, string Role, string RealName, string Code, string? ClassId, string? Phone, string[]? DepartmentIds = null);
 record BatchUserRow(string? Name, string? RealName, string? Role, string? Code, string? ClassId, string? Phone, string? Password = null, int? Row = null);
 record BatchUsersInput(BatchUserRow[]? Users);
 record BatchUserResult(int Row, string Name, string RealName, string Role, string InitialPassword, bool Ok, string Error);
 record Credentials(string Name, string Password, string? CaptchaId = null, string? CaptchaCode = null);
+record Department(string Id, string Code, string Name, int Active = 1, int SortOrder = 100) {
+    public bool IsUnassigned => string.Equals(Code, State.UnassignedDepartmentCode, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Id, State.UnassignedDepartmentId, StringComparison.OrdinalIgnoreCase);
+}
+record DepartmentInput(string? Id = null, string? Code = null, string? Name = null, bool? Active = null, int? SortOrder = null, bool? IsEdit = false, bool? PreviewOnly = false);
+record AccountDepartment(string Id, string AccountId, string DepartmentId);
 record Building(string Id, string Name, string Kind, int Floors, double X, double Z);
 record BuildingInput(string Id, string Name, string Kind, int Floors, double? X = null, double? Z = null, bool? IsNew = false);
 record Room(string Id, string Building, int Floor, string Name, int Capacity, string Kind, string Equipment);
-record SchoolClass(string Id, string Name, string Grade, string Department);
-record ClassInput(string Id, string Name, string Grade, string Department, bool? IsEdit = null);
+record SchoolClass(string Id, string Name, string Grade, string Department, string DepartmentId = "", string HeadTeacherId = "", int Active = 1);
+record ClassInput(string Id, string Name, string Grade, string? Department = null, bool? IsEdit = null, string? DepartmentId = null, string? HeadTeacherId = null, bool? Active = null, bool? PreviewOnly = false, string? DepartmentCode = null);
 record Course(string Id, string Room, int Day, int Start, int End, string Name, string ClassId, string TeacherId, string Teacher, int StartWeek, int EndWeek, int WeekType);
 record CourseInput(string? Id, string Room, int Day, int Start, int End, string Name, string ClassId, string? TeacherId = null, string? Teacher = null, int? StartWeek = null, int? EndWeek = null, int? WeekType = null, string? WeekParity = null, int? Row = null);
 record Announcement(Guid Id, string Title, string Body, string Author, DateTimeOffset Created, int Pinned, string AuthorId, string TargetScope = "all", string TargetValue = "", string PublishAt = "", string ExpiresAt = "");
 record CalendarEvent(Guid Id, string Title, DateOnly StartDate, DateOnly EndDate, string Kind);
 record CalendarEventInput(Guid? Id, string Title, DateOnly StartDate, DateOnly EndDate, string? Kind = "holiday");
 record SemesterInput(string Name, DateOnly StartDate, int TotalWeeks, int? ExamStartWeek = null);
-record ImportInput(Room[]? Rooms, CourseInput[]? Courses, SchoolClass[]? Classes, DateOnly? SemesterStartDate = null);
+record ImportInput(Room[]? Rooms, CourseInput[]? Courses, ClassInput[]? Classes, DateOnly? SemesterStartDate = null);
 record ImportItemResult(string Type, int Row, string Key, bool Ok, string Message);
 record BookingInput(string Room, DateOnly Date, int Start, int End, string Purpose, int? RepeatWeeks = null);
 record Booking(Guid Id, string Room, DateOnly Date, int Start, int End, string Purpose, string Owner, string Status, DateTimeOffset Created, string SeriesId);
@@ -2906,7 +3367,7 @@ record ApiKeyEntry(Guid Id, string Name, string KeyPrefix, string KeyHash, strin
 
 // Stage 4 AI & Enterprise Input DTOs
 record AiQueryInput(string Question);
-record UserPermissionsInput(string Name, string? Role = null, string? Permissions = null, string? ClassId = null);
+record UserPermissionsInput(string Name, string? Role = null, string? Permissions = null, string? ClassId = null, string[]? DepartmentIds = null);
 record BackupCreateInput(string? Label = null);
 record BackupRestoreInput(string Name);
 record SemesterArchiveInput(string? NextSemesterName = null, DateOnly? NextStartDate = null, int? NextTotalWeeks = null, int? NextExamStartWeek = null, bool? ClearCurrentSemesterData = false, bool? PromoteStudentGrades = false, bool Confirm = false);
@@ -2930,8 +3391,16 @@ record OpsConfigInput(
     string? LatestAppVersion = null);
 record SsoCallbackInput(string? Provider = null, string? Ticket = null, string? State = null);
 
-record Account(string Name, string Role, string RealName, string Code, string ClassId, string Phone, string Salt, string Hash, int SessionVersion, int MustChangePassword, string Permissions = "") {
+record Account(string Name, string Role, string RealName, string Code, string ClassId, string Phone, string Salt, string Hash, int SessionVersion, int MustChangePassword, string Permissions = "", string Status = "active", string DisableReason = "", string DisabledAt = "") {
     public static readonly Account Dummy = Create("__dummy__", "DummyPass_AntiEnum_99!", "student", "占位", "D000", "");
+
+    /// 账号状态唯一事实来源为 Status；同时兼容内存中未迁移的旧 Role="disabled" 测试样本。
+    public string EffectiveStatus =>
+        Role == "disabled" ? "disabled"
+        : string.IsNullOrWhiteSpace(Status) ? "active"
+        : Status.Trim().ToLowerInvariant();
+
+    public bool IsActive => EffectiveStatus == "active" && Role != "disabled";
 
     public static (string Salt, string Hash) ComputePasswordHash(string password) {
         var salt = RandomNumberGenerator.GetBytes(16);
@@ -2940,9 +3409,10 @@ record Account(string Name, string Role, string RealName, string Code, string Cl
 
     public static Account Create(
         string n, string p, string r, string rn, string code, string cid,
-        string phone = "", int sessionVersion = 1, int mustChangePassword = 0, string permissions = "") {
+        string phone = "", int sessionVersion = 1, int mustChangePassword = 0, string permissions = "",
+        string status = "active", string disableReason = "", string disabledAt = "") {
         var (salt, hash) = ComputePasswordHash(p);
-        return new(n, r, rn, code, cid, phone, salt, hash, sessionVersion, mustChangePassword, permissions);
+        return new(n, r, rn, code, cid, phone, salt, hash, sessionVersion, mustChangePassword, permissions, status, disableReason, disabledAt);
     }
 
     static byte[] Derive(string p, byte[] salt) =>
@@ -3503,11 +3973,21 @@ class State {
         "audit:read", "analytics:read", "evac:run"
     ];
 
+    public const string UnassignedDepartmentId = "unassigned";
+    public const string UnassignedDepartmentCode = "UNASSIGNED";
+    public const string UnassignedDepartmentName = "未分配院系";
+
     public static readonly string[] ValidRoles = [
-        "admin", "dept_admin", "maintainer", "observer", "teacher", "student", "disabled"
+        "admin", "dept_admin", "maintainer", "observer", "teacher", "student"
     ];
 
+    public static readonly string[] ValidAccountStatuses = [
+        "pending", "active", "disabled", "rejected", "archived"
+    ];
+
+    public List<Department> Departments { get; set; } = [];
     public List<Account> Users { get; set; } = [];
+    public List<AccountDepartment> AccountDepartments { get; set; } = [];
     public List<Building> Buildings { get; set; } = [];
     public List<Room> Rooms { get; set; } = [];
     public List<Course> Courses { get; set; } = [];
@@ -3635,7 +4115,7 @@ class State {
 
     // E3: Fine-grained RBAC helper (presets + custom per-user permissions)
     public static string[] EffectivePermissions(Account? u) {
-        if (u == null || u.Role == "disabled") return [];
+        if (u == null || !u.IsActive) return [];
         if (u.Role == "admin") return ["*", .. ValidPermissions];
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         switch (u.Role) {
@@ -3663,25 +4143,211 @@ class State {
     }
 
     public static bool HasPermission(Account? u, string permission) {
-        if (u == null || u.Role == "disabled") return false;
+        if (u == null || !u.IsActive) return false;
         if (u.Role == "admin") return true;
         return EffectivePermissions(u).Contains(permission, StringComparer.OrdinalIgnoreCase);
     }
 
-    // 管理员与 analytics:read 可看全校班级人数；只有 evac:run 的账号只拿本人授课班级的人数，其余教室由前端按容量估算
+    /// 停用原因对外提示类别映射（§1.1：不暴露内部管理备注原文）。
+    public static string FormatPublicDisableCategory(string? rawReason) {
+        var r = (rawReason ?? "").Trim();
+        if (r.Length == 0) return "账号已被停用，如有疑问请联系管理员";
+        if (r.Contains("毕业") || r.Contains("退学") || r.Contains("离职") || r.Contains("调离")) return "学籍或教职工在岗状态已结束";
+        if (r.Contains("违纪") || r.Contains("违规") || r.Contains("爽约")) return "账号因违反平台管理规定被停用";
+        if (r.Contains("安全") || r.Contains("盗用") || r.Contains("异常")) return "账号因安全风险保护被临时停用";
+        return "账号已被管理员停用，如有疑问请联系管理员";
+    }
+
+    public static string NormalizeDepartmentText(string? raw) {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var sb = new StringBuilder(raw.Length);
+        foreach (var ch in raw.Trim()) {
+            if (ch == '\u3000' || char.IsWhiteSpace(ch)) continue;
+            if (ch == '（') sb.Append('(');
+            else if (ch == '）') sb.Append(')');
+            else sb.Append(ch);
+        }
+        return sb.ToString();
+    }
+
+    public void EnsureBuiltinUnassignedDepartment() {
+        var idx = Departments.FindIndex(d => d.IsUnassigned);
+        if (idx < 0) {
+            Departments.Add(new Department(UnassignedDepartmentId, UnassignedDepartmentCode, UnassignedDepartmentName, 1, 9999));
+        } else if (Departments[idx].Active != 1 || Departments[idx].Code != UnassignedDepartmentCode) {
+            Departments[idx] = Departments[idx] with { Code = UnassignedDepartmentCode, Active = 1 };
+        }
+    }
+
+    public Department? FindDepartment(string? id) =>
+        string.IsNullOrWhiteSpace(id)
+            ? null
+            : Departments.FirstOrDefault(d => string.Equals(d.Id, id.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    public Department? FindDepartmentByCode(string? code) =>
+        string.IsNullOrWhiteSpace(code)
+            ? null
+            : Departments.FirstOrDefault(d => string.Equals(d.Code, code.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    /// 班级院系显示名唯一派生自 Departments(cl.DepartmentId)；仅在纯内存未初始化院系表的测试场景回退旧字段。
+    public string ClassDepartmentName(SchoolClass cl) {
+        var dept = FindDepartment(cl.DepartmentId);
+        if (dept != null) return dept.Name;
+        if (Departments.Count == 0 && !string.IsNullOrWhiteSpace(cl.Department)) return cl.Department;
+        return UnassignedDepartmentName;
+    }
+
+    /// 严格解析可指派的在用院系（拒绝空值、不存在、已停用或 UNASSIGNED）。
+    public Department ResolveAssignableDepartmentStrict(string? departmentIdOrCode, string? legacyDepartmentName = null) {
+        var key = (departmentIdOrCode ?? "").Trim();
+        Department? hit = null;
+        if (!string.IsNullOrEmpty(key)) {
+            hit = FindDepartment(key) ?? FindDepartmentByCode(key);
+        }
+        if (hit == null && !string.IsNullOrWhiteSpace(legacyDepartmentName)) {
+            var norm = NormalizeDepartmentText(legacyDepartmentName);
+            hit = FindDepartmentByCode(norm)
+                ?? Departments.FirstOrDefault(d => string.Equals(NormalizeDepartmentText(d.Name), norm, StringComparison.OrdinalIgnoreCase));
+        }
+        Store.Check(hit != null, $"所属院系不存在或未在院系建制中登记：{(string.IsNullOrEmpty(key) ? legacyDepartmentName : key)}");
+        Store.Check(!hit!.IsUnassigned, "不能将系统兜底「未分配院系（UNASSIGNED）」作为新建或指派目标，请选择具体院系");
+        Store.Check(hit.Active == 1, $"院系「{hit.Name}」已停用，不能继续归属或指派");
+        return hit;
+    }
+
+    public string[] ResolveAssignableDepartmentIdsStrict(IEnumerable<string>? rawIds) {
+        if (rawIds == null) return [];
+        var resolved = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in rawIds) {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            var dept = ResolveAssignableDepartmentStrict(raw);
+            if (seen.Add(dept.Id)) resolved.Add(dept.Id);
+        }
+        return resolved.ToArray();
+    }
+
+    /// 单一事实来源获取账号院系集合：学生严格由 ClassId -> SchoolClass.DepartmentId 动态派生（不在关联表冗余落库）；教职工从 AccountDepartments 读取。
+    public string[] GetAccountDepartmentIds(Account? u) {
+        if (u == null) return [];
+        if (u.Role == "student") {
+            if (string.IsNullOrWhiteSpace(u.ClassId)) return [];
+            var cls = Classes.FirstOrDefault(c => string.Equals(c.Id, u.ClassId, StringComparison.OrdinalIgnoreCase));
+            if (cls == null || cls.Active != 1 || string.IsNullOrWhiteSpace(cls.DepartmentId)) return [];
+            var dept = FindDepartment(cls.DepartmentId);
+            return dept != null && dept.Active == 1 && !dept.IsUnassigned ? [dept.Id] : [];
+        }
+        return AccountDepartments
+            .Where(ad => string.Equals(ad.AccountId, u.Name, StringComparison.OrdinalIgnoreCase))
+            .Select(ad => FindDepartment(ad.DepartmentId))
+            .Where(d => d != null && d.Active == 1 && !d.IsUnassigned)
+            .Select(d => d!.Id)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    public bool ClearStaffDepartments(string accountName) =>
+        AccountDepartments.RemoveAll(ad => string.Equals(ad.AccountId, accountName, StringComparison.OrdinalIgnoreCase)) > 0;
+
+    public bool SetStaffDepartments(string accountName, IReadOnlyCollection<string> departmentIds) {
+        var existing = AccountDepartments
+            .Where(ad => string.Equals(ad.AccountId, accountName, StringComparison.OrdinalIgnoreCase))
+            .Select(ad => ad.DepartmentId)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var next = departmentIds
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (existing.SequenceEqual(next, StringComparer.OrdinalIgnoreCase)) return false;
+        ClearStaffDepartments(accountName);
+        foreach (var did in next) {
+            var pk = $"{accountName.Trim().ToLowerInvariant()}:{did.Trim().ToLowerInvariant()}";
+            AccountDepartments.Add(new AccountDepartment(pk, accountName.Trim(), did.Trim()));
+        }
+        return true;
+    }
+
+    /// D2 / §8.5: 班主任关系唯一事实来源为 SchoolClass.HeadTeacherId（不新建角色、不落冗余授权行）。
+    public bool IsHeadTeacherOf(Account? account, string? classId) {
+        if (account == null || !account.IsActive || account.Role != "teacher" || string.IsNullOrWhiteSpace(classId)) return false;
+        return Classes.Any(cl =>
+            cl.Active == 1
+            && string.Equals(cl.Id, classId.Trim(), StringComparison.OrdinalIgnoreCase)
+            && string.Equals(cl.HeadTeacherId, account.Name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public void NotifyStudentClassTransfer(Account student, string oldClassId, string newClassId) {
+        var oldCls = string.IsNullOrEmpty(oldClassId) ? null : Classes.FirstOrDefault(c => string.Equals(c.Id, oldClassId, StringComparison.OrdinalIgnoreCase));
+        var newCls = string.IsNullOrEmpty(newClassId) ? null : Classes.FirstOrDefault(c => string.Equals(c.Id, newClassId, StringComparison.OrdinalIgnoreCase));
+        if (student.IsActive && newCls != null) {
+            TryNotifyUser(student.Name, "system", "所属班级变更通知",
+                $"您的所属班级已由「{oldCls?.Name ?? "未分配"}」调整为「{newCls.Name}（{ClassDepartmentName(newCls)}）」，课表与班级定向公告已同步切换。",
+                "timetable", newCls.Id);
+        }
+        if (oldCls != null && !string.IsNullOrEmpty(oldCls.HeadTeacherId)) {
+            TryNotifyUser(oldCls.HeadTeacherId, "system", "本班学生转出提醒",
+                $"学生「{student.RealName}（{student.Code}）」已由 {oldCls.Name} 调整至 {newCls?.Name ?? "其他班级"}。",
+                "timetable", oldCls.Id);
+        }
+        if (newCls != null && !string.IsNullOrEmpty(newCls.HeadTeacherId) && !string.Equals(newCls.HeadTeacherId, oldCls?.HeadTeacherId, StringComparison.OrdinalIgnoreCase)) {
+            TryNotifyUser(newCls.HeadTeacherId, "system", "新学生转入本班提醒",
+                $"学生「{student.RealName}（{student.Code}）」已转入您负责的班级 {newCls.Name}。",
+                "timetable", newCls.Id);
+        }
+    }
+
+    public object BuildStage1GovernanceSummary() {
+        var unassignedClasses = Classes
+            .Where(cl => string.IsNullOrEmpty(cl.DepartmentId) || (FindDepartment(cl.DepartmentId)?.IsUnassigned ?? true))
+            .Select(cl => new { id = cl.Id, name = cl.Name, grade = cl.Grade })
+            .ToArray();
+        var classesWithoutHeadTeacher = Classes
+            .Where(cl => cl.Active == 1 && string.IsNullOrEmpty(cl.HeadTeacherId))
+            .Select(cl => new { id = cl.Id, name = cl.Name, departmentName = ClassDepartmentName(cl) })
+            .ToArray();
+        var classesWithDisabledHeadTeacher = Classes
+            .Where(cl => cl.Active == 1 && !string.IsNullOrEmpty(cl.HeadTeacherId) && (FindUser(cl.HeadTeacherId) is { IsActive: false }))
+            .Select(cl => new { id = cl.Id, name = cl.Name, headTeacherId = cl.HeadTeacherId })
+            .ToArray();
+        var deptAdminsWithoutDept = Users
+            .Where(u => u.Role == "dept_admin" && GetAccountDepartmentIds(u).Length == 0)
+            .Select(u => new { name = u.Name, realName = u.RealName, status = u.EffectiveStatus })
+            .ToArray();
+        var rawMigratedDisabled = GetMeta("migration.stage1DisabledReview") ?? "";
+        var disabledReviewAccounts = rawMigratedDisabled
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(FindUser)
+            .Where(u => u != null)
+            .Select(u => new { name = u!.Name, realName = u.RealName, role = u.Role, status = u.EffectiveStatus })
+            .ToArray();
+        return new {
+            departmentCount = Departments.Count(d => !d.IsUnassigned && d.Active == 1),
+            unassignedClassCount = unassignedClasses.Length,
+            unassignedClasses,
+            classesWithoutHeadTeacherCount = classesWithoutHeadTeacher.Length,
+            classesWithoutHeadTeacher,
+            classesWithDisabledHeadTeacher,
+            deptAdminsWithoutDept,
+            disabledReviewAccounts
+        };
+    }
+
+    // 管理员与 analytics:read 可看全校班级人数；只有 evac:run 的账号只拿本人授课或班主任班级的人数，其余教室由前端按容量估算
     public static Dictionary<string, int> ClassSizesFor(State s, Account? u) {
         var sizes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        if (u == null || u.Role == "disabled") return sizes;
+        if (u == null || !u.IsActive) return sizes;
         bool full = u.Role == "admin" || HasPermission(u, "analytics:read");
-        if (!full && !HasPermission(u, "evac:run")) return sizes;
+        if (!full && !HasPermission(u, "evac:run") && !s.Classes.Any(cl => s.IsHeadTeacherOf(u, cl.Id))) return sizes;
         var taught = full
             ? null
             : s.Courses
                 .Where(x => string.Equals(x.TeacherId, u.Name, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(x.ClassId))
                 .Select(x => x.ClassId)
+                .Concat(s.Classes.Where(cl => s.IsHeadTeacherOf(u, cl.Id)).Select(cl => cl.Id))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var g in s.Users
-            .Where(x => x.Role == "student" && !string.IsNullOrEmpty(x.ClassId))
+            .Where(x => x.Role == "student" && x.IsActive && !string.IsNullOrEmpty(x.ClassId))
             .GroupBy(x => x.ClassId, StringComparer.OrdinalIgnoreCase)) {
             if (taught == null || taught.Contains(g.Key)) sizes[g.Key] = g.Count();
         }
@@ -3724,7 +4390,7 @@ class State {
     // T-AI1 / T-AI2: Strictly sanitized, immutable read-only projection for ReadOnlyKnowledgeService.
     // NEVER projects Salt, Hash, Phone, SessionVersion, ApiKeys, or PhotoData.
     public CampusReadOnlySnapshot ToReadOnlySnapshot(Account? caller, DateTimeOffset now) {
-        bool signed = caller != null && caller.Role != "disabled";
+        bool signed = caller != null && caller.IsActive;
         bool canReadAnalytics = signed && HasPermission(caller, "analytics:read");
         bool canReadBookings = canReadAnalytics || (signed && HasPermission(caller, "booking:approve"));
         bool canReadRepairs = canReadAnalytics || (signed && HasPermission(caller, "repair:manage"));
@@ -3734,7 +4400,7 @@ class State {
 
         var roBuildings = Buildings.Select(b => new RoBuilding(b.Id, b.Name, b.Kind, b.Floors, b.X, b.Z)).ToList();
         var roRooms = Rooms.Select(r => new RoRoom(r.Id, r.Building, r.Floor, r.Name, r.Capacity, r.Kind, r.Equipment)).ToList();
-        var roClasses = Classes.Select(c => new RoClass(c.Id, c.Name, c.Grade, c.Department)).ToList();
+        var roClasses = Classes.Select(c => new RoClass(c.Id, c.Name, c.Grade, ClassDepartmentName(c))).ToList();
         var teacherAccounts = Users.Where(x => x.Role == "teacher").ToList();
         // 游客看不到教师登录账号：用仅在本次快照内有效的代号关联课程与教师
         var guestAlias = signed
@@ -3774,7 +4440,7 @@ class State {
             .ToList();
         var roAnnouncements = Announcements
             .Where(a => AnnouncementScheduleStatus(a, now) == "已发布"
-                && AnnouncementMatchesUser(a.TargetScope, a.TargetValue, signed ? caller : null, userGrade))
+                && AnnouncementMatchesUserScoped(a.TargetScope, a.TargetValue, signed ? caller : null, userGrade))
             .Select(a => new RoAnnouncement(a.Id, a.Title, a.Body, a.Author, a.Created, a.Pinned, a.TargetScope, a.TargetValue))
             .ToList();
         var roCalendar = CalendarEvents.Select(e => new RoCalendarEvent(e.Id, e.Title, e.StartDate, e.EndDate, e.Kind)).ToList();
@@ -3948,14 +4614,14 @@ class State {
         var rawTid = (teacherId ?? "").Trim();
         var rawTName = (teacherName ?? "").Trim();
         if (!string.IsNullOrEmpty(rawTid)) {
-            var exact = Users.FirstOrDefault(u => u.Role == "teacher" && string.Equals(u.Name, rawTid, StringComparison.OrdinalIgnoreCase));
-            Store.Check(exact != null, $"teacherId 须为教师账号：{rawTid} 不存在或非教师身份（按姓名关联请填 teacher 字段）");
+            var exact = Users.FirstOrDefault(u => u.Role == "teacher" && u.IsActive && string.Equals(u.Name, rawTid, StringComparison.OrdinalIgnoreCase));
+            Store.Check(exact != null, $"teacherId 须为启用中的教师账号：{rawTid} 不存在、已停用或非教师身份（按姓名关联请填 teacher 字段）");
             return exact!;
         }
         Store.Check(!string.IsNullOrEmpty(rawTName), "缺少必填字段：任课教师 (teacherId)");
-        var matches = Users.Where(u => u.Role == "teacher"
+        var matches = Users.Where(u => u.Role == "teacher" && u.IsActive
             && (string.Equals(u.Name, rawTName, StringComparison.OrdinalIgnoreCase) || string.Equals(u.RealName, rawTName, StringComparison.OrdinalIgnoreCase))).ToList();
-        Store.Check(matches.Count > 0, $"任课教师不存在：{rawTName}（请关联有效的教师账号）");
+        Store.Check(matches.Count > 0, $"任课教师不存在或已停用：{rawTName}（请关联有效的启用中教师账号）");
         Store.Check(matches.Count == 1, $"存在同名教师「{rawTName}」，请通过教师账号 ID (teacherId) 明确指定，候选：{string.Join("、", matches.Select(t => t.Name))}");
         return matches[0];
     }
@@ -3965,7 +4631,7 @@ class State {
         var summary = ann.Body.Length > 120 ? ann.Body[..120] + "…" : ann.Body;
         var id = ann.Id.ToString();
         if (ann.TargetScope == "class") {
-            TryNotifyClass(ann.TargetValue, "announce", $"{prefix}{ann.Title}", summary, "announcements", id);
+            TryNotifyClass(ann.TargetValue, "announce", $"{prefix}{ann.Title}", summary, "announcements", id, excludeUser: ann.AuthorId);
         } else if (ann.TargetScope == "grade") {
             TryNotifyGrade(ann.TargetValue, "announce", $"{prefix}{ann.Title}", summary, "announcements", id, excludeUser: ann.AuthorId);
         } else {
@@ -3973,19 +4639,27 @@ class State {
         }
     }
 
-    // 与 NotifyAnnouncement 的投放口径一致
+    // 与 NotifyAnnouncement 的投放口径一致（包含目标班级学生及该班班主任）
     List<Account> AnnouncementRecipients(Announcement ann) {
+        bool notAuthor(Account u) => !string.Equals(u.Name, ann.AuthorId, StringComparison.OrdinalIgnoreCase);
         if (ann.TargetScope == "class") {
             if (string.IsNullOrWhiteSpace(ann.TargetValue)) return [];
-            return Users.Where(u => u.Role == "student" && string.Equals(u.ClassId, ann.TargetValue, StringComparison.OrdinalIgnoreCase)).ToList();
+            var cls = Classes.FirstOrDefault(c => string.Equals(c.Id, ann.TargetValue, StringComparison.OrdinalIgnoreCase));
+            var htId = cls?.HeadTeacherId ?? "";
+            return Users.Where(u => u.IsActive && notAuthor(u) && (
+                (u.Role == "student" && string.Equals(u.ClassId, ann.TargetValue, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrEmpty(htId) && string.Equals(u.Name, htId, StringComparison.OrdinalIgnoreCase)))).ToList();
         }
-        bool notAuthor(Account u) => !string.Equals(u.Name, ann.AuthorId, StringComparison.OrdinalIgnoreCase);
         if (ann.TargetScope == "grade") {
             if (string.IsNullOrWhiteSpace(ann.TargetValue)) return [];
-            var gradeClasses = Classes.Where(c => string.Equals(c.Grade, ann.TargetValue, StringComparison.OrdinalIgnoreCase)).Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return Users.Where(u => u.Role == "student" && gradeClasses.Contains(u.ClassId) && notAuthor(u)).ToList();
+            var gradeClasses = Classes.Where(c => string.Equals(c.Grade, ann.TargetValue, StringComparison.OrdinalIgnoreCase)).ToList();
+            var classIds = gradeClasses.Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var htIds = gradeClasses.Where(c => !string.IsNullOrEmpty(c.HeadTeacherId)).Select(c => c.HeadTeacherId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return Users.Where(u => u.IsActive && notAuthor(u) && (
+                (u.Role == "student" && classIds.Contains(u.ClassId))
+                || htIds.Contains(u.Name))).ToList();
         }
-        return Users.Where(u => u.Role != "disabled" && notAuthor(u)).ToList();
+        return Users.Where(u => u.IsActive && notAuthor(u)).ToList();
     }
 
     /// 编辑公告后只给新增受众补发：变为已发布或范围扩大时才发，原本已收到或原本就在受众里的不重发。
@@ -4032,13 +4706,16 @@ class State {
         return "已发布";
     }
 
+    public bool AnnouncementMatchesUserScoped(string scope, string targetValue, Account? user, string userGrade) =>
+        AnnouncementMatchesUser(scope, targetValue, user, userGrade);
+
     public static bool AnnouncementMatchesUser(string scope, string targetValue, Account? user, string userGrade) {
         if (string.IsNullOrEmpty(scope) || string.Equals(scope, "all", StringComparison.OrdinalIgnoreCase)) return true;
         bool isClass = string.Equals(scope, "class", StringComparison.OrdinalIgnoreCase);
         bool isGrade = string.Equals(scope, "grade", StringComparison.OrdinalIgnoreCase);
         if (!isClass && !isGrade) return false;
-        if (user == null || user.Role == "disabled") return false;
-        // 定向公告只筛学生；教职工和各类管理角色都要能看到，便于核对和跟进
+        if (user == null || !user.IsActive) return false;
+        // 阶段 5 重构为 CanViewAnnouncement 之前，非学生管理/教职角色仍兼容查看，学生按班级/年级命中
         if (user.Role != "student") return true;
         if (isClass) {
             return !string.IsNullOrEmpty(targetValue) && string.Equals(user.ClassId, targetValue, StringComparison.OrdinalIgnoreCase);
@@ -4126,7 +4803,7 @@ class State {
         try {
             if (string.IsNullOrWhiteSpace(recipient)) return;
             var user = FindUser(recipient);
-            if (user == null || user.Role == "disabled") return;
+            if (user == null || !user.IsActive) return;
             Notifications.Add(new(
                 Guid.NewGuid(),
                 user.Name,
@@ -4163,26 +4840,38 @@ class State {
         }
     }
 
-    public void TryNotifyClass(string classId, string kind, string title, string body, string targetPage, string targetId = "") {
+    public void TryNotifyClass(string classId, string kind, string title, string body, string targetPage, string targetId = "", string? excludeUser = null) {
         if (string.IsNullOrWhiteSpace(classId)) return;
-        foreach (var u in Users.Where(u => u.Role == "student" && string.Equals(u.ClassId, classId, StringComparison.OrdinalIgnoreCase)).ToList()) {
-            TryNotifyUser(u.Name, kind, title, body, targetPage, targetId);
+        var notified = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var u in Users.Where(u => u.Role == "student" && u.IsActive && string.Equals(u.ClassId, classId, StringComparison.OrdinalIgnoreCase)).ToList()) {
+            if (string.Equals(u.Name, excludeUser, StringComparison.OrdinalIgnoreCase)) continue;
+            if (notified.Add(u.Name)) TryNotifyUser(u.Name, kind, title, body, targetPage, targetId);
+        }
+        var cls = Classes.FirstOrDefault(c => string.Equals(c.Id, classId, StringComparison.OrdinalIgnoreCase));
+        if (cls != null && !string.IsNullOrEmpty(cls.HeadTeacherId) && !string.Equals(cls.HeadTeacherId, excludeUser, StringComparison.OrdinalIgnoreCase)) {
+            if (notified.Add(cls.HeadTeacherId)) TryNotifyUser(cls.HeadTeacherId, kind, title, body, targetPage, targetId);
         }
     }
 
     public void TryNotifyGrade(string grade, string kind, string title, string body, string targetPage, string targetId = "", string? excludeUser = null) {
         if (string.IsNullOrWhiteSpace(grade)) return;
-        var gradeClasses = Classes
+        var matchedClasses = Classes
             .Where(c => string.Equals(c.Grade, grade, StringComparison.OrdinalIgnoreCase))
-            .Select(c => c.Id)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var u in Users.Where(u => u.Role == "student" && gradeClasses.Contains(u.ClassId) && !string.Equals(u.Name, excludeUser, StringComparison.OrdinalIgnoreCase)).ToList()) {
-            TryNotifyUser(u.Name, kind, title, body, targetPage, targetId);
+            .ToList();
+        var gradeClasses = matchedClasses.Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var notified = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var u in Users.Where(u => u.Role == "student" && u.IsActive && gradeClasses.Contains(u.ClassId) && !string.Equals(u.Name, excludeUser, StringComparison.OrdinalIgnoreCase)).ToList()) {
+            if (notified.Add(u.Name)) TryNotifyUser(u.Name, kind, title, body, targetPage, targetId);
+        }
+        foreach (var htId in matchedClasses.Select(c => c.HeadTeacherId).Where(x => !string.IsNullOrEmpty(x))) {
+            if (!string.Equals(htId, excludeUser, StringComparison.OrdinalIgnoreCase) && notified.Add(htId)) {
+                TryNotifyUser(htId, kind, title, body, targetPage, targetId);
+            }
         }
     }
 
     public void TryNotifyAllUsers(string kind, string title, string body, string targetPage, string targetId = "", string? excludeUser = null) {
-        foreach (var u in Users.Where(u => u.Role != "disabled" && !string.Equals(u.Name, excludeUser, StringComparison.OrdinalIgnoreCase)).ToList()) {
+        foreach (var u in Users.Where(u => u.IsActive && !string.Equals(u.Name, excludeUser, StringComparison.OrdinalIgnoreCase)).ToList()) {
             TryNotifyUser(u.Name, kind, title, body, targetPage, targetId);
         }
     }
@@ -4262,7 +4951,7 @@ class State {
         if (status == "已通过") {
             Store.Check(!Conflict(b.Room, b.Date, b.Start, b.End, now, b.Id), "时段存在冲突，无法通过");
             var ownerAcc = FindUser(b.Owner);
-            Store.Check(ownerAcc != null && ownerAcc.Role != "disabled", "申请人账号已停用或不存在，无法通过");
+            Store.Check(ownerAcc != null && ownerAcc.IsActive, "申请人账号已停用或不存在，无法通过");
             var roomObj = Rooms.FirstOrDefault(r => r.Id == b.Room);
             Store.Check(roomObj != null && IsBookableRoom(roomObj), "该房间已不开放预约，无法通过");
             var examEv = ExamOn(b.Date);
@@ -4396,7 +5085,7 @@ class State {
 
             // 2. Validate room and owner account still exist & active
             var ownerAcc = FindUser(w.Owner);
-            if (roomObj == null || !IsBookableRoom(roomObj) || ownerAcc == null || ownerAcc.Role == "disabled") {
+            if (roomObj == null || !IsBookableRoom(roomObj) || ownerAcc == null || !ownerAcc.IsActive) {
                 Waitlists[idx] = w with { Status = "已失效" };
                 UnversionedMutations++;
                 continue;
@@ -4487,31 +5176,110 @@ class State {
         || Bookings.Any(b => b.Id != skip && b.Room == room && b.Date == date && b.Start < end && b.End > start && IsBookingOccupying(b, now))
         || IsRoomInMaintenanceAt(room, date, start, now);
 
-    public bool UpsertClass(SchoolClass c, bool isEditOnly, bool allowOverwrite = false) {
+    public bool UpsertClass(SchoolClass c, bool isEditOnly, bool allowOverwrite = false, string actor = "admin") {
         var id = (c.Id ?? "").Trim();
         Store.Check(id.Length is >= 2 and <= 32, "班级编号需 2 至 32 字");
         Store.Text(c.Name, max: 128, label: "班级名称");
         Store.Text(c.Grade, max: 64, label: "年级");
-        Store.Text(c.Department, max: 128, label: "院系");
-        var normalized = new SchoolClass(id, c.Name.Trim(), c.Grade.Trim(), c.Department.Trim());
+
         var i = Classes.FindIndex(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase));
         if (isEditOnly) {
             Store.Check(i >= 0, $"要编辑的班级不存在（班级编号不可修改）：{id}");
-            var updated = normalized with { Id = Classes[i].Id };
-            if (Classes[i] == updated) return false;
-            Classes[i] = updated;
-            return true;
-        }
-        if (i < 0) {
-            Classes.Add(normalized);
-            return true;
-        }
-        if (!allowOverwrite) {
+        } else if (i >= 0 && !allowOverwrite) {
             throw new ConflictDataException($"班级编号「{id}」已存在，请更换编号或直接编辑原班级");
         }
-        var next = normalized with { Id = Classes[i].Id };
-        if (Classes[i] == next) return false;
-        Classes[i] = next;
+
+        string resolvedDeptId = "";
+        string legacyDeptText = "";
+        if (Departments.Count > 0) {
+            var existing = i >= 0 ? Classes[i] : null;
+            bool keepingExistingUnassigned = isEditOnly
+                && existing != null
+                && (string.IsNullOrEmpty(existing.DepartmentId) || (FindDepartment(existing.DepartmentId)?.IsUnassigned ?? true))
+                && (string.IsNullOrWhiteSpace(c.DepartmentId) || string.Equals(c.DepartmentId.Trim(), UnassignedDepartmentId, StringComparison.OrdinalIgnoreCase))
+                && (string.IsNullOrWhiteSpace(c.Department) || string.Equals(NormalizeDepartmentText(c.Department), UnassignedDepartmentName, StringComparison.OrdinalIgnoreCase));
+            if (keepingExistingUnassigned) {
+                EnsureBuiltinUnassignedDepartment();
+                resolvedDeptId = UnassignedDepartmentId;
+            } else {
+                var dept = ResolveAssignableDepartmentStrict(c.DepartmentId, c.Department);
+                resolvedDeptId = dept.Id;
+            }
+            // 单一事实来源（H1）：院系名称只存 Departments 表，Classes.DepartmentId 为唯一归属事实来源，不再双写自由文本
+            legacyDeptText = "";
+        } else {
+            Store.Text(c.Department, max: 128, label: "院系");
+            legacyDeptText = c.Department.Trim();
+        }
+
+        var nextHeadTeacherId = (c.HeadTeacherId ?? "").Trim();
+        Account? nextHeadTeacher = null;
+        if (!string.IsNullOrEmpty(nextHeadTeacherId)) {
+            nextHeadTeacher = Users.FirstOrDefault(u => u.Role == "teacher" && u.IsActive && string.Equals(u.Name, nextHeadTeacherId, StringComparison.OrdinalIgnoreCase));
+            Store.Check(nextHeadTeacher != null, $"班主任账号「{nextHeadTeacherId}」不存在、非教师身份或已停用");
+            nextHeadTeacherId = nextHeadTeacher!.Name;
+        }
+
+        int nextActive = c.Active == 0 ? 0 : 1;
+        var canonicalId = i >= 0 ? Classes[i].Id : id;
+        var normalized = new SchoolClass(canonicalId, c.Name.Trim(), c.Grade.Trim(), legacyDeptText, resolvedDeptId, nextHeadTeacherId, nextActive);
+
+        if (i < 0) {
+            Classes.Add(normalized);
+            if (nextHeadTeacher != null) {
+                TryNotifyUser(nextHeadTeacher.Name, "system", "班主任任命通知",
+                    $"您已被任命为班级「{normalized.Name}（{ClassDepartmentName(normalized)}）」的班主任，可在「我的班级」查看本班名册与发布班级公告。",
+                    "timetable", normalized.Id);
+            }
+            return true;
+        }
+
+        var prev = Classes[i];
+        if (prev == normalized) return false;
+        Classes[i] = normalized;
+
+        // 院系重新划分联动通知：学生院系由 ClassId -> DepartmentId 单一派生，无需改写冗余表，仅通知新旧院系管理员与班主任
+        if (!string.Equals(prev.DepartmentId, normalized.DepartmentId, StringComparison.OrdinalIgnoreCase) && Departments.Count > 0) {
+            var oldDeptName = ClassDepartmentName(prev);
+            var newDeptName = ClassDepartmentName(normalized);
+            var affectedDeptAdmins = Users
+                .Where(u => u.IsActive && u.Role == "dept_admin" && GetAccountDepartmentIds(u).Any(d =>
+                    string.Equals(d, prev.DepartmentId, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(d, normalized.DepartmentId, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            foreach (var da in affectedDeptAdmins) {
+                if (string.Equals(da.Name, actor, StringComparison.OrdinalIgnoreCase)) continue;
+                TryNotifyUser(da.Name, "system", "班级院系划分变更通知",
+                    $"班级「{normalized.Name}」所属院系已由「{oldDeptName}」调整为「{newDeptName}」。", "timetable", normalized.Id);
+            }
+            if (!string.IsNullOrEmpty(normalized.HeadTeacherId)) {
+                TryNotifyUser(normalized.HeadTeacherId, "system", "负责班级院系变更通知",
+                    $"您担任班主任的班级「{normalized.Name}」所属院系已由「{oldDeptName}」调整为「{newDeptName}」。", "timetable", normalized.Id);
+            }
+        }
+
+        // 班主任任命/解除/交接通知新旧班主任与全班学生
+        if (!string.Equals(prev.HeadTeacherId, normalized.HeadTeacherId, StringComparison.OrdinalIgnoreCase)) {
+            if (!string.IsNullOrEmpty(prev.HeadTeacherId) && !string.Equals(prev.HeadTeacherId, actor, StringComparison.OrdinalIgnoreCase)) {
+                TryNotifyUser(prev.HeadTeacherId, "system", "班主任卸任交接通知",
+                    $"您不再担任班级「{normalized.Name}」的班主任，该班班主任职责已即时移交。", "timetable", normalized.Id);
+            }
+            if (nextHeadTeacher != null && !string.Equals(nextHeadTeacher.Name, actor, StringComparison.OrdinalIgnoreCase)) {
+                TryNotifyUser(nextHeadTeacher.Name, "system", "班主任任命通知",
+                    $"您已被任命为班级「{normalized.Name}（{ClassDepartmentName(normalized)}）」的班主任，可在「我的班级」查看本班名册与发布班级公告。",
+                    "timetable", normalized.Id);
+            }
+            var htLabel = nextHeadTeacher != null
+                ? (string.IsNullOrWhiteSpace(nextHeadTeacher.RealName) ? nextHeadTeacher.Name : nextHeadTeacher.RealName)
+                : "暂未指派";
+            foreach (var stu in Users.Where(u => u.Role == "student" && u.IsActive && string.Equals(u.ClassId, normalized.Id, StringComparison.OrdinalIgnoreCase)).ToList()) {
+                TryNotifyUser(stu.Name, "system", "本班班主任变更通知",
+                    nextHeadTeacher != null
+                        ? $"班级「{normalized.Name}」班主任已更新为 {htLabel}。"
+                        : $"班级「{normalized.Name}」原班主任已卸任，新班主任待指派。",
+                    "timetable", normalized.Id);
+            }
+        }
         return true;
     }
 
@@ -4747,33 +5515,41 @@ class Store : IDisposable {
         "中央主楼", "东翼教学楼", "西翼教学楼", "学生公寓", "第三公寓", "第五公寓"
     };
 
-    static readonly (string Id, string Name, string Grade, string Dept)[] StandardClasses = [
-        ("cs2301", "计算机2301班", "2023", "计算机学院"),
-        ("cs2302", "计算机2302班", "2023", "计算机学院"),
-        ("se2301", "软件2301班", "2023", "软件学院"),
-        ("cs2303", "计算机2303班", "2023", "计算机学院"),
-        ("cs2304", "计算机2304班", "2023", "计算机学院"),
-        ("cs2401", "计算机2401班", "2024", "计算机学院"),
-        ("cs2402", "计算机2402班", "2024", "计算机学院"),
-        ("se2302", "软件2302班", "2023", "软件学院"),
-        ("se2303", "软件2303班", "2023", "软件学院"),
-        ("se2401", "软件2401班", "2024", "软件学院"),
-        ("se2402", "软件2402班", "2024", "软件学院"),
-        ("ai2301", "人工智能2301班", "2023", "人工智能学院"),
-        ("ai2302", "人工智能2302班", "2023", "人工智能学院"),
-        ("ai2401", "人工智能2401班", "2024", "人工智能学院"),
-        ("ai2402", "人工智能2402班", "2024", "人工智能学院"),
-        ("ds2301", "数据科学2301班", "2023", "人工智能学院"),
-        ("ds2401", "数据科学2401班", "2024", "人工智能学院"),
-        ("ee2301", "电子信息2301班", "2023", "电子信息学院"),
-        ("ee2302", "电子信息2302班", "2023", "电子信息学院"),
-        ("ee2401", "电子信息2401班", "2024", "电子信息学院"),
-        ("ee2402", "电子信息2402班", "2024", "电子信息学院"),
-        ("iot2301", "物联网2301班", "2023", "电子信息学院"),
-        ("art2301", "数字媒体2301班", "2023", "艺术设计学院"),
-        ("art2302", "视觉传达2302班", "2023", "艺术设计学院"),
-        ("art2401", "数字媒体2401班", "2024", "艺术设计学院"),
-        ("art2402", "工业设计2402班", "2024", "艺术设计学院")
+    static readonly (string Id, string Code, string Name, int SortOrder)[] StandardDepartments = [
+        ("dept-cs", "CS", "计算机学院", 10),
+        ("dept-se", "SE", "软件学院", 20),
+        ("dept-ai", "AI", "人工智能学院", 30),
+        ("dept-ee", "EE", "电子信息学院", 40),
+        ("dept-art", "ART", "艺术设计学院", 50)
+    ];
+
+    static readonly (string Id, string Name, string Grade, string DeptId, string Dept)[] StandardClasses = [
+        ("cs2301", "计算机2301班", "2023", "dept-cs", "计算机学院"),
+        ("cs2302", "计算机2302班", "2023", "dept-cs", "计算机学院"),
+        ("se2301", "软件2301班", "2023", "dept-se", "软件学院"),
+        ("cs2303", "计算机2303班", "2023", "dept-cs", "计算机学院"),
+        ("cs2304", "计算机2304班", "2023", "dept-cs", "计算机学院"),
+        ("cs2401", "计算机2401班", "2024", "dept-cs", "计算机学院"),
+        ("cs2402", "计算机2402班", "2024", "dept-cs", "计算机学院"),
+        ("se2302", "软件2302班", "2023", "dept-se", "软件学院"),
+        ("se2303", "软件2303班", "2023", "dept-se", "软件学院"),
+        ("se2401", "软件2401班", "2024", "dept-se", "软件学院"),
+        ("se2402", "软件2402班", "2024", "dept-se", "软件学院"),
+        ("ai2301", "人工智能2301班", "2023", "dept-ai", "人工智能学院"),
+        ("ai2302", "人工智能2302班", "2023", "dept-ai", "人工智能学院"),
+        ("ai2401", "人工智能2401班", "2024", "dept-ai", "人工智能学院"),
+        ("ai2402", "人工智能2402班", "2024", "dept-ai", "人工智能学院"),
+        ("ds2301", "数据科学2301班", "2023", "dept-ai", "人工智能学院"),
+        ("ds2401", "数据科学2401班", "2024", "dept-ai", "人工智能学院"),
+        ("ee2301", "电子信息2301班", "2023", "dept-ee", "电子信息学院"),
+        ("ee2302", "电子信息2302班", "2023", "dept-ee", "电子信息学院"),
+        ("ee2401", "电子信息2401班", "2024", "dept-ee", "电子信息学院"),
+        ("ee2402", "电子信息2402班", "2024", "dept-ee", "电子信息学院"),
+        ("iot2301", "物联网2301班", "2023", "dept-ee", "电子信息学院"),
+        ("art2301", "数字媒体2301班", "2023", "dept-art", "艺术设计学院"),
+        ("art2302", "视觉传达2302班", "2023", "dept-art", "艺术设计学院"),
+        ("art2401", "数字媒体2401班", "2024", "dept-art", "艺术设计学院"),
+        ("art2402", "工业设计2402班", "2024", "dept-art", "艺术设计学院")
     ];
 
     static readonly (string Account, string RealName, string Code, string Phone)[] StandardTeachers = [
@@ -4822,6 +5598,7 @@ class Store : IDisposable {
 #endif
         db.EnsureSchema();
         BackupBeforeRoomsMigration();
+        BackupBeforeStage1Migration();
         db.Transaction(true, () => {
             var existing = Load();
             if (existing.Users.Count == 0) {
@@ -4837,6 +5614,30 @@ class Store : IDisposable {
             }
             return true;
         });
+    }
+
+    /// Stage 1 院系建制与账号状态解耦迁移前自动落快照及 JSON 备份（同时覆盖 SQLite 与 MySQL，§5.1）。
+    void BackupBeforeStage1Migration() {
+        var pending = db.Transaction(false, () => {
+            var st = Load();
+            return st.Users.Count > 0 && st.GetMeta("migration.stage1OrgStatusApplied") != "1" ? st : null;
+        });
+        if (pending == null) return;
+        var snap = TryCreateAutoSnapshot("pre-stage1-org");
+        Console.WriteLine(snap != null
+            ? $"[迁移] Stage 1 院系建制与账号状态迁移前已自动快照：{snap}"
+            : "[迁移] 当前为 MySQL 模式，正在导出 Stage 1 迁移前账号与班级逻辑备份 JSON");
+        try {
+            var backupPayload = new {
+                createdAt = CampusClock.Now.ToString("O", CultureInfo.InvariantCulture),
+                classes = pending.Classes,
+                users = pending.Users.Select(u => new { u.Name, u.Role, u.RealName, u.Code, u.ClassId, u.Phone, u.Permissions, u.Status })
+            };
+            var path = Path.Combine(snapshotsDir, $"stage1-pre-org-{CampusClock.Now:yyyyMMdd-HHmmss}.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(backupPayload, new JsonSerializerOptions { WriteIndented = true }));
+        } catch (Exception ex) {
+            Console.Error.WriteLine($"[迁移警告] 写出 Stage 1 逻辑备份失败：{ex.Message}");
+        }
     }
 
     /// 重建教学楼房间会删除旧房间上的课程和预约：执行前先做数据库快照，并把将被删除的记录另存一份 JSON（MySQL 没有文件快照时也能找回）。
@@ -4963,7 +5764,22 @@ class Store : IDisposable {
         }
         state.Users.Add(Account.Create("student01", student01Pwd, "student", "张三", "2023001", "cs2301", "13900139001", mustChangePassword: 1));
 
-        state.Classes = StandardClasses.Select(c => new SchoolClass(c.Id, c.Name, c.Grade, c.Dept)).ToList();
+        state.EnsureBuiltinUnassignedDepartment();
+        foreach (var sd in StandardDepartments) {
+            state.Departments.Add(new Department(sd.Id, sd.Code, sd.Name, 1, sd.SortOrder));
+        }
+        state.Classes = StandardClasses
+            .Select(c => new SchoolClass(
+                c.Id,
+                c.Name,
+                c.Grade,
+                "",
+                c.DeptId,
+                HeadTeacherId: c.Id == "cs2301" ? "teacher01" : "",
+                Active: 1))
+            .ToList();
+        state.SetStaffDepartments("teacher01", ["dept-cs"]);
+        state.SetMeta("migration.stage1OrgStatusApplied", "1");
         SeedSemesterAndCalendar(state);
 
         state.Announcements.Add(new(Guid.NewGuid(), "欢迎使用校园数字孪生管理系统", "系统已接入 NTP 标准授时与教学周校历引擎：支持按起止周与单双周查看周课表网格、智能找空教室及候补自动递补。", "admin", CampusClock.Now, 1, "admin"));
@@ -5031,7 +5847,7 @@ class Store : IDisposable {
             bool fillTeachers = !state.Users.Any(u => u.Role == "teacher");
             foreach (var sc in fillClasses ? StandardClasses : []) {
                 if (!state.Classes.Any(c => string.Equals(c.Id, sc.Id, StringComparison.OrdinalIgnoreCase))) {
-                    state.Classes.Add(new(sc.Id, sc.Name, sc.Grade, sc.Dept));
+                    state.Classes.Add(new(sc.Id, sc.Name, sc.Grade, sc.Dept, sc.DeptId));
                     changed = true;
                 }
             }
@@ -5153,8 +5969,12 @@ class Store : IDisposable {
             }
         }
 
+        if (MigrateStage1OrganizationAndStatus(state)) {
+            changed = true;
+        }
+
         // Non-destructive course integrity & week-aware (WeeksOverlap) audit: NEVER silently reassign teacher or class!
-        var activeTeachers = state.Users.Where(u => u.Role == "teacher").ToList();
+        var activeTeachers = state.Users.Where(u => u.Role == "teacher" && u.IsActive).ToList();
         var allUsersByName = state.Users.DistinctBy(u => u.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(u => u.Name, StringComparer.OrdinalIgnoreCase);
         var classById = state.Classes.DistinctBy(cl => cl.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(cl => cl.Id, StringComparer.OrdinalIgnoreCase);
         var roomIds = state.Rooms.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -5191,7 +6011,7 @@ class Store : IDisposable {
             } else if (!allUsersByName.TryGetValue(c.TeacherId, out var teaUser)) {
                 diagnostics.Add($"课程 {c.Id}({c.Name}) 引用的任课教师账号「{c.TeacherId}」不存在");
             } else if (teaUser.Role != "teacher") {
-                diagnostics.Add($"课程 {c.Id}({c.Name}) 的任课教师「{teaUser.RealName}({teaUser.Name})」当前角色为 {teaUser.Role}（已停用或非教师），需人工改派");
+                diagnostics.Add($"课程 {c.Id}({c.Name}) 的任课教师「{teaUser.RealName}({teaUser.Name})」当前角色为 {teaUser.Role}（非教师），需人工改派");
             } else {
                 var display = string.IsNullOrWhiteSpace(teaUser.RealName) ? teaUser.Name : teaUser.RealName;
                 if (c.TeacherId != teaUser.Name || c.Teacher != display) {
@@ -5252,8 +6072,113 @@ class Store : IDisposable {
         return changed;
     }
 
+    /// Stage 1 (§2.4 / C5): 院系建制归一化（Classes.DepartmentId 成为唯一院系事实来源，清空旧自由文本）、Role=disabled 迁为 Status=disabled 独立字段并清理冗余学生院系行。
+    public static bool MigrateStage1OrganizationAndStatus(State state) {
+        bool changed = false;
+        int deptCountBefore = state.Departments.Count;
+        state.EnsureBuiltinUnassignedDepartment();
+        if (state.Departments.Count != deptCountBefore) changed = true;
+
+        bool firstRun = state.GetMeta("migration.stage1OrgStatusApplied") != "1";
+        if (firstRun) {
+            foreach (var sd in StandardDepartments) {
+                if (!state.Departments.Any(d => string.Equals(d.Code, sd.Code, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(d.Id, sd.Id, StringComparison.OrdinalIgnoreCase))) {
+                    state.Departments.Add(new Department(sd.Id, sd.Code, sd.Name, 1, sd.SortOrder));
+                    changed = true;
+                }
+            }
+        }
+
+        // 规范化院系名索引：仅完全相同的标准名称/编码自动映射，疑似同院系绝不静默合并，统一落入 UNASSIGNED 待管理员核对
+        var deptByNormName = state.Departments
+            .Where(d => !d.IsUnassigned && d.Active == 1)
+            .GroupBy(d => State.NormalizeDepartmentText(d.Name), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        int matchedClasses = 0;
+        var unmatchedClassNotes = new List<string>();
+        for (int i = 0; i < state.Classes.Count; i++) {
+            var cl = state.Classes[i];
+            Department? resolved = !string.IsNullOrWhiteSpace(cl.DepartmentId)
+                ? (state.FindDepartment(cl.DepartmentId) ?? state.FindDepartmentByCode(cl.DepartmentId))
+                : null;
+            if (resolved == null && !string.IsNullOrWhiteSpace(cl.Department)) {
+                var normText = State.NormalizeDepartmentText(cl.Department);
+                deptByNormName.TryGetValue(normText, out resolved);
+                resolved ??= state.FindDepartmentByCode(normText);
+                if (resolved == null) {
+                    unmatchedClassNotes.Add($"{cl.Id}({cl.Name}:原文本=\"{cl.Department}\")");
+                }
+            }
+            var targetDeptId = resolved?.Id ?? State.UnassignedDepartmentId;
+            if (!resolved?.IsUnassigned == true) matchedClasses++;
+            int nextActive = cl.Active == 0 ? 0 : 1;
+            // 单一事实来源：迁移完成后清空 Classes.Department 旧自由文本，防止两处存储分叉
+            if (!string.Equals(cl.DepartmentId, targetDeptId, StringComparison.Ordinal) || cl.Department.Length > 0 || cl.Active != nextActive) {
+                state.Classes[i] = cl with {
+                    Department = "",
+                    DepartmentId = targetDeptId,
+                    Active = nextActive
+                };
+                changed = true;
+            }
+        }
+
+        // C5: 账号状态与角色解耦——将旧 Role="disabled" 迁移为 Status="disabled"，保留授课教师身份或置 student 并记入待核对名单
+        var migratedDisabledNames = new List<string>();
+        for (int i = 0; i < state.Users.Count; i++) {
+            var u = state.Users[i];
+            var nextRole = u.Role;
+            var nextStatus = string.IsNullOrWhiteSpace(u.Status) ? "active" : u.Status.Trim().ToLowerInvariant();
+            if (!State.ValidAccountStatuses.Contains(nextStatus)) nextStatus = "active";
+
+            if (string.Equals(u.Role, "disabled", StringComparison.OrdinalIgnoreCase)) {
+                bool hasTaughtCourses = state.Courses.Any(cr => string.Equals(cr.TeacherId, u.Name, StringComparison.OrdinalIgnoreCase))
+                    || state.Classes.Any(cl => string.Equals(cl.HeadTeacherId, u.Name, StringComparison.OrdinalIgnoreCase));
+                nextRole = hasTaughtCourses ? "teacher" : "student";
+                nextStatus = "disabled";
+                migratedDisabledNames.Add(u.Name);
+            }
+            var nextClassId = nextRole == "student" ? u.ClassId : "";
+            if (u.Role != nextRole || u.Status != nextStatus || u.ClassId != nextClassId) {
+                state.Users[i] = u with {
+                    Role = nextRole,
+                    Status = nextStatus,
+                    ClassId = nextClassId
+                };
+                changed = true;
+            }
+            // 学生院系由 ClassId -> SchoolClass.DepartmentId 动态派生，清理任何非教职工的冗余关联行
+            if (nextRole == "student" && state.ClearStaffDepartments(u.Name)) {
+                changed = true;
+            }
+        }
+
+        if (migratedDisabledNames.Count > 0) {
+            var existingReview = (state.GetMeta("migration.stage1DisabledReview") ?? "")
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var n in migratedDisabledNames) existingReview.Add(n);
+            state.SetMeta("migration.stage1DisabledReview", string.Join(",", existingReview.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)));
+            changed = true;
+        }
+
+        if (firstRun) {
+            state.SetMeta("migration.stage1OrgStatusApplied", "1");
+            int unassignedCnt = state.Classes.Count(c => string.Equals(c.DepartmentId, State.UnassignedDepartmentId, StringComparison.OrdinalIgnoreCase));
+            state.RecordAudit("system", "admin", "migration.stage1_org_status", "system", "stage1",
+                $"完成 Stage 1 院系建制与账号状态解耦迁移：在用院系 {state.Departments.Count(d => !d.IsUnassigned)} 个，自动匹配班级 {matchedClasses} 个，未匹配归入 UNASSIGNED {unassignedCnt} 个{(unmatchedClassNotes.Count > 0 ? $"（{string.Join("；", unmatchedClassNotes.Take(5))}）" : "")}，迁移旧停用账号 {migratedDisabledNames.Count} 个");
+            changed = true;
+        }
+
+        return changed;
+    }
+
     static State LoadFrom(ICampusDatabase source) => new() {
+        Departments = source.Rows<Department>("Departments"),
         Users = source.Rows<Account>("Users"),
+        AccountDepartments = source.Rows<AccountDepartment>("AccountDepartments"),
         Buildings = source.Rows<Building>("Buildings"),
         Rooms = source.Rows<Room>("Rooms"),
         Courses = source.Rows<Course>("Courses"),
@@ -5274,7 +6199,9 @@ class Store : IDisposable {
     State Load() => LoadFrom(db);
 
     static State Clone(State old) => new() {
+        Departments = [.. old.Departments],
         Users = [.. old.Users],
+        AccountDepartments = [.. old.AccountDepartments],
         Buildings = [.. old.Buildings],
         Rooms = [.. old.Rooms],
         Courses = [.. old.Courses],
@@ -5327,10 +6254,14 @@ class Store : IDisposable {
         var oldAudits = PruneDeleted("AuditLogs", old.AuditLogs, current.AuditLogs, x => x.Id);
         var oldArchives = PruneDeleted("SemesterArchives", old.SemesterArchives, current.SemesterArchives, x => x.Id);
         var oldApiKeys = PruneDeleted("ApiKeys", old.ApiKeys, current.ApiKeys, x => x.Id);
+        var oldAccDepts = PruneDeleted("AccountDepartments", old.AccountDepartments, current.AccountDepartments, x => x.Id);
         var oldUsers = PruneDeleted("Users", old.Users, current.Users, x => x.Name);
+        var oldDepts = PruneDeleted("Departments", old.Departments, current.Departments, x => x.Id);
 
         // Phase 2: Top-down upserts & remaining syncs so parent foreign keys always exist before child inserts
+        db.Sync("Departments", oldDepts, current.Departments);
         db.Sync("Users", oldUsers, current.Users);
+        db.Sync("AccountDepartments", oldAccDepts, current.AccountDepartments);
         db.Sync("Classes", old.Classes, current.Classes);
         db.Sync("Buildings", old.Buildings, current.Buildings);
         db.Sync("Rooms", oldRooms, current.Rooms);
@@ -5437,20 +6368,27 @@ class Store : IDisposable {
                     Hash = cur.Hash,
                     MustChangePassword = cur.MustChangePassword,
                     Permissions = cur.Permissions,
+                    Status = cur.EffectiveStatus,
+                    DisableReason = cur.DisableReason,
+                    DisabledAt = cur.DisabledAt,
                     SessionVersion = Math.Max(u.SessionVersion, cur.SessionVersion) + 1
                 };
-                if (cur.Role == "disabled") {
+                if (!cur.IsActive) {
                     restored.ReleaseDisabledUser(u.Name, now);
                 }
             } else {
-                // 快照后已被删除的账号：仅以停用且不可登录的占位保留，既防止旧密码复活登录，也不破坏快照内历史业务记录引用
+                // 快照后已被删除的账号：仅以停用且不可登录的占位保留，保留快照时的角色身份而非写成非法角色
                 var (deadSalt, deadHash) = Account.ComputePasswordHash(GenerateStrongPassword());
+                var preservedRole = State.ValidRoles.Contains(u.Role) ? u.Role : "student";
                 restored.Users[k] = u with {
-                    Role = "disabled",
+                    Role = preservedRole,
                     Permissions = "",
                     Salt = deadSalt,
                     Hash = deadHash,
                     MustChangePassword = 1,
+                    Status = "disabled",
+                    DisableReason = "快照创建后账号已被删除",
+                    DisabledAt = now.ToString("O", CultureInfo.InvariantCulture),
                     SessionVersion = u.SessionVersion + 1
                 };
                 restored.ReleaseDisabledUser(u.Name, now);
@@ -5463,14 +6401,25 @@ class Store : IDisposable {
             var safeClassId = string.IsNullOrEmpty(cur.ClassId) || restoredClassIds.Contains(cur.ClassId) ? cur.ClassId : "";
             restored.Users.Add(cur with {
                 ClassId = safeClassId,
+                Status = cur.EffectiveStatus,
                 SessionVersion = cur.SessionVersion + 1
             });
         }
 
+        // 教职工院系归属安全范围沿用当前指派（仅保留目标快照中存在的院系 ID；学生院系由 ClassId -> DepartmentId 单一派生，不落此表）
+        var restoredDeptIds = restored.Departments.Select(d => d.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var activeStaffSet = restored.Users
+            .Where(u => u.Role != "student" && currentByKey.ContainsKey(u.Name))
+            .Select(u => u.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        restored.AccountDepartments = current.AccountDepartments
+            .Where(ad => activeStaffSet.Contains(ad.AccountId) && restoredDeptIds.Contains(ad.DepartmentId))
+            .ToList();
+
         // 学号/工号唯一索引保护：优先保留当前活跃账号的 Code，防止已删除旧账号与新账号同号冲突
         var usedCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var priorityOrder = restored.Users
-            .Select((u, idx) => (u, idx, rank: currentByKey.ContainsKey(u.Name) ? (u.Role != "disabled" ? 0 : 1) : 2))
+            .Select((u, idx) => (u, idx, rank: currentByKey.ContainsKey(u.Name) ? (u.IsActive ? 0 : 1) : 2))
             .OrderBy(x => x.rank)
             .ThenBy(x => x.idx)
             .ToList();
@@ -5489,7 +6438,7 @@ class Store : IDisposable {
             restored.Users[idx] = u with { Code = deduped };
         }
 
-        Check(restored.Users.Any(u => u.Role == "admin"), "快照校验失败：合并当前账号安全状态后缺少有效管理员账号，已中止回滚");
+        Check(restored.Users.Any(u => u.Role == "admin" && u.IsActive), "快照校验失败：合并当前账号安全状态后缺少启用中的有效管理员账号，已中止回滚");
 
         // 开放同步密钥与非业务安全配置（LLM 密钥、最新客户端版本号）沿用当前状态
         restored.ApiKeys = [.. current.ApiKeys];
@@ -5526,7 +6475,7 @@ class Store : IDisposable {
                     try { File.Delete(p); } catch { }
                 }
             }
-            Check(restored.Users.Any(u => u.Role == "admin"), "快照校验失败：目标快照缺少有效管理员账号，已中止回滚");
+            Check(restored.Users.Any(u => u.Role == "admin" && u.IsActive), "快照校验失败：目标快照缺少有效管理员账号，已中止回滚");
             // 旧版本快照要补齐与启动时相同的数据迁移，否则要等下次重启才生效
             MigrateExistingData(restored);
             db.Transaction(true, () => {

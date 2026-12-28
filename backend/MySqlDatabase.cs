@@ -80,7 +80,7 @@ sealed class MySqlDatabase : ICampusDatabase {
     }
 
     static readonly string[] OrderedTables = [
-        "Users", "Buildings", "Rooms", "Classes", "Courses", "Bookings", "Repairs", "Announcements",
+        "Departments", "Users", "AccountDepartments", "Buildings", "Rooms", "Classes", "Courses", "Bookings", "Repairs", "Announcements",
         "EvacuationPlans", "CalendarEvents", "Waitlists", "Notifications", "AuditLogs", "SemesterArchives", "ApiKeys", "Meta"
     ];
 
@@ -89,6 +89,24 @@ sealed class MySqlDatabase : ICampusDatabase {
 
     public void EnsureSchema() {
         Transaction(true, () => {
+            Execute("""
+                CREATE TABLE IF NOT EXISTS Departments (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    Code VARCHAR(64) NOT NULL,
+                    Name VARCHAR(300) NOT NULL,
+                    Active INT NOT NULL DEFAULT 1,
+                    SortOrder INT NOT NULL DEFAULT 100,
+                    UNIQUE KEY UQ_Departments_Code (Code)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS AccountDepartments (
+                    Id VARCHAR(140) PRIMARY KEY,
+                    AccountId VARCHAR(64) NOT NULL,
+                    DepartmentId VARCHAR(64) NOT NULL,
+                    KEY IDX_AccountDepartments_Account (AccountId)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
             Execute("""
                 CREATE TABLE IF NOT EXISTS Users (
                     Name VARCHAR(64) PRIMARY KEY,
@@ -102,6 +120,9 @@ sealed class MySqlDatabase : ICampusDatabase {
                     SessionVersion INT NOT NULL DEFAULT 1,
                     MustChangePassword INT NOT NULL DEFAULT 0,
                     Permissions VARCHAR(500) NOT NULL DEFAULT '',
+                    Status VARCHAR(32) NOT NULL DEFAULT 'active',
+                    DisableReason VARCHAR(300) NOT NULL DEFAULT '',
+                    DisabledAt VARCHAR(64) NOT NULL DEFAULT '',
                     CodeKey VARCHAR(64) GENERATED ALWAYS AS (NULLIF(Code, '')) VIRTUAL,
                     UNIQUE KEY UQ_Users_CodeKey (CodeKey)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
@@ -120,6 +141,9 @@ sealed class MySqlDatabase : ICampusDatabase {
             if (!HasColumn("Users", "SessionVersion")) Execute("ALTER TABLE Users ADD COLUMN SessionVersion INT NOT NULL DEFAULT 1");
             if (!HasColumn("Users", "MustChangePassword")) Execute("ALTER TABLE Users ADD COLUMN MustChangePassword INT NOT NULL DEFAULT 0");
             if (!HasColumn("Users", "Permissions")) Execute("ALTER TABLE Users ADD COLUMN Permissions VARCHAR(500) NOT NULL DEFAULT ''");
+            if (!HasColumn("Users", "Status")) Execute("ALTER TABLE Users ADD COLUMN Status VARCHAR(32) NOT NULL DEFAULT 'active'");
+            if (!HasColumn("Users", "DisableReason")) Execute("ALTER TABLE Users ADD COLUMN DisableReason VARCHAR(300) NOT NULL DEFAULT ''");
+            if (!HasColumn("Users", "DisabledAt")) Execute("ALTER TABLE Users ADD COLUMN DisabledAt VARCHAR(64) NOT NULL DEFAULT ''");
 
             Execute("""
                 CREATE TABLE IF NOT EXISTS Buildings (
@@ -149,9 +173,15 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Id VARCHAR(64) PRIMARY KEY,
                     Name VARCHAR(300) NOT NULL,
                     Grade VARCHAR(300) NOT NULL,
-                    Department VARCHAR(300) NOT NULL
+                    Department VARCHAR(300) NOT NULL,
+                    DepartmentId VARCHAR(64) NOT NULL DEFAULT '',
+                    HeadTeacherId VARCHAR(64) NOT NULL DEFAULT '',
+                    Active INT NOT NULL DEFAULT 1
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
+            if (!HasColumn("Classes", "DepartmentId")) Execute("ALTER TABLE Classes ADD COLUMN DepartmentId VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Classes", "HeadTeacherId")) Execute("ALTER TABLE Classes ADD COLUMN HeadTeacherId VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Classes", "Active")) Execute("ALTER TABLE Classes ADD COLUMN Active INT NOT NULL DEFAULT 1");
             Execute("""
                 CREATE TABLE IF NOT EXISTS Courses (
                     Id VARCHAR(64) PRIMARY KEY,

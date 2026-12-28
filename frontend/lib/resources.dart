@@ -373,10 +373,21 @@ extension Resources on _Campus {
           _Field('code', '工号 / 学号', initial: draft['code'] ?? '', minLength: 2, maxLength: 64),
           _Field(
             'classId',
-            '学生所属班级',
+            '学生所属班级（学生院系由班级自动派生）',
             initial: draft['classId'] ??
                 (classes.isNotEmpty ? safeStr(classes.first['id']) : ''),
             options: classOpts,
+            optional: true,
+          ),
+          _Field(
+            'departmentId',
+            '教职工归属院系（非学生可选，多院系可在用户管理追加）',
+            initial: draft['departmentId'] ?? '',
+            options: {
+              '': '暂不指定院系',
+              for (final d in assignableDepartments)
+                safeStr(d['id']): '${safeStr(d['name'])}（${safeStr(d['code'])}）',
+            },
             optional: true,
           ),
           _Field(
@@ -396,7 +407,19 @@ extension Resources on _Campus {
         draft = f;
         continue;
       }
-      if (await submit(ApiPaths.adminUser, f)) {
+      final pickedDeptId = safeStr(f['departmentId']).trim();
+      final payload = <String, dynamic>{
+        'name': f['name'],
+        'password': f['password'],
+        'role': f['role'],
+        'realName': f['realName'],
+        'code': f['code'],
+        'classId': f['role'] == 'student' ? f['classId'] : '',
+        'phone': f['phone'],
+        if (f['role'] != 'student' && pickedDeptId.isNotEmpty)
+          'departmentIds': [pickedDeptId],
+      };
+      if (await submit(ApiPaths.adminUser, payload)) {
         message('账号已创建（首次登录将要求修改初始密码）');
         return;
       }
@@ -409,55 +432,103 @@ extension Resources on _Campus {
   Future<void> manageRoles() async {
     var keyword = '';
     var roleFilter = '';
+    var statusFilter = '';
     final picked = await showGlassModal<RowData>(
       builder: (c) => GlassDialog(
         title: '用户管理',
-        maxWidth: 520,
+        maxWidth: 560,
         content: ValueListenableBuilder<int>(
           valueListenable: dataRevision,
           builder: (_, __, ___) => StatefulBuilder(
           builder: (ctx, setList) {
             final users = rows('accounts');
+            final unmappedDeptAdmins = users.where((u) {
+              if (safeStr(u['role']) != 'dept_admin') return false;
+              final dList = u['departmentIds'];
+              return dList is! List || dList.isEmpty;
+            }).length;
             final kw = keyword.trim().toLowerCase();
             final shown = users.where((user) {
               final role = safeStr(user['role']);
+              final status = safeStr(user['status'], 'active');
               if (roleFilter.isNotEmpty && role != roleFilter) return false;
+              if (statusFilter.isNotEmpty && status != statusFilter) return false;
               if (kw.isEmpty) return true;
+              final rawDepts = user['departmentIds'];
+              final deptStr = rawDepts is List
+                  ? departmentListLabel(rawDepts.map((e) => e.toString()), emptyText: '')
+                  : '';
               return [
                 safeStr(user['name']),
                 safeStr(user['realName']),
                 safeStr(user['code']),
                 safeStr(user['phone']),
                 className(safeStr(user['classId'])),
+                deptStr,
               ].any((v) => v.toLowerCase().contains(kw));
             }).toList();
             return Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (unmappedDeptAdmins > 0)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: pal.warnColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(HigTokens.rControl),
+                      border: Border.all(color: pal.warnColor.withValues(alpha: 0.4)),
+                    ),
+                    child: label(
+                      '待办提示：当前有 $unmappedDeptAdmins 名院系管理员尚未指派负责院系，点击对应账号即可绑定院系。',
+                      size: 13,
+                      color: pal.warnColor,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
                 TextField(
                   decoration: const InputDecoration(
-                    hintText: '搜索姓名、账号、学号工号或班级',
+                    hintText: '搜索姓名、账号、学工号、班级或院系',
                     prefixIcon: Icon(Icons.search_rounded),
                   ),
                   onChanged: (v) => setList(() => keyword = v),
                 ),
                 const SizedBox(height: 10),
-                GlassSelectField(
-                  title: '按角色筛选',
-                  value: roleFilter,
-                  choices: const {
-                    '': '全部角色',
-                    'student': '学生',
-                    'teacher': '教师',
-                    'dept_admin': '院系管理员',
-                    'maintainer': '维修专员',
-                    'observer': '只读观察员',
-                    'admin': '系统管理员',
-                    'disabled': '已停用',
-                  },
-                  expanded: true,
-                  onChanged: (v) => setList(() => roleFilter = v),
+                Row(
+                  children: [
+                    Expanded(
+                      child: GlassSelectField(
+                        title: '按角色筛选',
+                        value: roleFilter,
+                        choices: const {
+                          '': '全部角色（6类）',
+                          'student': '学生',
+                          'teacher': '教师',
+                          'dept_admin': '院系管理员',
+                          'maintainer': '维修专员',
+                          'observer': '只读观察员',
+                          'admin': '系统管理员',
+                        },
+                        expanded: true,
+                        onChanged: (v) => setList(() => roleFilter = v),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: GlassSelectField(
+                        title: '按账号状态',
+                        value: statusFilter,
+                        choices: const {
+                          '': '全部状态',
+                          'active': '正常启用',
+                          'disabled': '已停用',
+                        },
+                        expanded: true,
+                        onChanged: (v) => setList(() => statusFilter = v),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 6),
                 if (shown.isEmpty)
@@ -469,38 +540,76 @@ extension Resources on _Campus {
                       align: TextAlign.center,
                     ),
                   ),
-                for (final user in shown)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(
-                      Icons.person_outline_rounded,
-                      color: pal.accent,
-                    ),
-                    title: label(
-                      '${safeStr(user['realName']).isNotEmpty ? safeStr(user['realName']) : safeStr(user['name'])}'
-                      '（${safeStr(user['name'])}）',
-                      weight: FontWeight.w600,
-                    ),
-                    subtitle: label(
-                      '${roleLabel(safeStr(user['role']))}'
-                      '${safeStr(user['classId']).isNotEmpty ? ' · ${className(safeStr(user['classId']))}' : ''}'
-                      '${safeStr(user['code']).isNotEmpty ? ' · ${safeStr(user['code'])}' : ''}'
-                      '${safeStr(user['permissions']).isNotEmpty ? ' · 权限:${safeStr(user['permissions'])}' : ''}',
-                      size: 13.5,
-                      color: pal.muted,
-                    ),
-                    trailing: Icon(
-                      Icons.chevron_right_rounded,
-                      color: pal.muted,
-                    ),
-                    onTap: () => Navigator.pop(c, user),
+                for (final user in shown) ...[
+                  Builder(
+                    builder: (_) {
+                      final uRole = safeStr(user['role']);
+                      final uStatus = safeStr(user['status'], 'active');
+                      final isDisabled = uStatus == 'disabled';
+                      final uCid = safeStr(user['classId']);
+                      final rawDepts = user['departmentIds'];
+                      final deptIds = rawDepts is List
+                          ? [for (final e in rawDepts) if (e != null) e.toString()]
+                          : const <String>[];
+                      final deptSummary = uRole == 'student'
+                          ? (_classById.containsKey(uCid.toLowerCase())
+                              ? classDepartmentName(_classById[uCid.toLowerCase()]!)
+                              : '')
+                          : (deptIds.isNotEmpty
+                              ? departmentListLabel(deptIds, emptyText: '')
+                              : (uRole == 'dept_admin' ? '待分配院系' : ''));
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          isDisabled
+                              ? Icons.person_off_outlined
+                              : Icons.person_outline_rounded,
+                          color: isDisabled ? pal.warnColor : pal.accent,
+                        ),
+                        title: label(
+                          '${safeStr(user['realName']).isNotEmpty ? safeStr(user['realName']) : safeStr(user['name'])}'
+                          '（${safeStr(user['name'])}）'
+                          '${isDisabled ? '  [已停用]' : ''}',
+                          weight: FontWeight.w600,
+                          color: isDisabled ? pal.muted : pal.ink,
+                        ),
+                        subtitle: label(
+                          [
+                            roleLabel(uRole),
+                            if (uCid.isNotEmpty) className(uCid),
+                            if (deptSummary.isNotEmpty) deptSummary,
+                            if (safeStr(user['code']).isNotEmpty) safeStr(user['code']),
+                            if (safeStr(user['permissions']).isNotEmpty)
+                              '附加权限:${safeStr(user['permissions'])}',
+                          ].join(' · '),
+                          size: 13.5,
+                          color: uRole == 'dept_admin' && deptIds.isEmpty
+                              ? pal.warnColor
+                              : pal.muted,
+                        ),
+                        trailing: Icon(
+                          Icons.chevron_right_rounded,
+                          color: pal.muted,
+                        ),
+                        onTap: () => Navigator.pop(c, user),
+                      );
+                    },
                   ),
+                ],
               ],
             );
           },
           ),
         ),
         actions: [
+          GlassButton(
+            icon: Icons.account_tree_outlined,
+            text: '院系建制',
+            onPressed: () {
+              Navigator.pop(c);
+              manageDepartments();
+            },
+          ),
           GlassButton(
             icon: Icons.group_add_rounded,
             text: '批量注册师生',
@@ -531,155 +640,468 @@ extension Resources on _Campus {
       message('该账号已不存在');
       return manageRoles();
     }
+    await _openSingleUserManageModal(chosen);
+  }
+
+  Future<void> _openSingleUserManageModal(RowData chosen) async {
     final targetName = safeStr(chosen['name']);
+    final targetReal = safeStr(chosen['realName'], targetName);
     final isSelf = targetName.toLowerCase() == safeStr(data?['user']).toLowerCase();
+    final curStatus = safeStr(chosen['status'], 'active');
+    final isDisabled = curStatus == 'disabled';
+    String pickedRole = const {
+      'student',
+      'teacher',
+      'dept_admin',
+      'maintainer',
+      'observer',
+      'admin',
+    }.contains(safeStr(chosen['role']))
+        ? safeStr(chosen['role'])
+        : 'student';
+    final activeClasses = classes.where((cl) => safeInt(cl['active'], 1) == 1).toList();
     final classOpts = {
-      '': '不分配',
-      for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
+      for (final cl in activeClasses)
+        safeStr(cl['id']): '${safeStr(cl['name'])}（${classDepartmentName(cl)}）',
     };
-    final currentClassId = safeStr(chosen['classId']);
-    final f = await form('管理用户 · $targetName', [
-      _Field(
-        'action',
-        '执行操作',
-        initial: 'role',
-        options: {
-          'role': '调整角色、班级归属或启停状态',
-          'permissions': '配置细粒度模块权限',
-          'reset_password': '重置登录密码',
-          if (!isSelf) 'delete': '永久删除该账号',
-        },
+    final existingCid = safeStr(chosen['classId']);
+    if (existingCid.isNotEmpty && !classOpts.containsKey(existingCid)) {
+      classOpts[existingCid] = className(existingCid);
+    }
+    String pickedClassId = classOpts.containsKey(existingCid)
+        ? existingCid
+        : (classOpts.isNotEmpty ? classOpts.keys.first : '');
+    final rawDepts = chosen['departmentIds'];
+    final pickedDeptIds = <String>{
+      if (rawDepts is List)
+        for (final e in rawDepts)
+          if (e != null && e.toString().trim().isNotEmpty) e.toString().trim(),
+    };
+    bool busy = false;
+    String errMsg = '';
+
+    await showGlassModal<void>(
+      builder: (ctx) => StatefulBuilder(
+        builder: (c, setModalState) => GlassDialog(
+          maxWidth: 540,
+          title: '管理用户 · $targetReal（$targetName）',
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: isDisabled
+                      ? pal.warnColor.withValues(alpha: 0.14)
+                      : pal.cardFill,
+                  borderRadius: BorderRadius.circular(HigTokens.rControl),
+                  border: Border.all(
+                    color: isDisabled
+                        ? pal.warnColor.withValues(alpha: 0.4)
+                        : pal.glassBorder,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          label(
+                            '当前账号状态：${accountStatusLabel(curStatus)}',
+                            weight: FontWeight.w700,
+                            color: isDisabled ? pal.warnColor : pal.ink,
+                          ),
+                          if (isDisabled && safeStr(chosen['disableReason']).isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: label(
+                                '停用说明：${safeStr(chosen['disableReason'])}',
+                                size: HigTokens.footnote,
+                                color: pal.muted,
+                              ),
+                            )
+                          else
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: label(
+                                '停用账号与角色已彻底解耦：停用/恢复保留原角色、班级、院系与权限不变。',
+                                size: HigTokens.footnote,
+                                color: pal.muted,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (!isSelf)
+                      GlassButton(
+                        compact: true,
+                        icon: isDisabled
+                            ? Icons.check_circle_outline_rounded
+                            : Icons.block_rounded,
+                        text: isDisabled ? '恢复启用' : '停用账号',
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                Navigator.pop(c);
+                                await _toggleUserStatusWithPreview(chosen);
+                              },
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              GlassSelectField(
+                title: isSelf ? '账号角色（当前登录管理员不可自改角色）' : '账号角色（仅6类真实身份）',
+                value: pickedRole,
+                expanded: true,
+                showLabelCaption: true,
+                choices: const {
+                  'student': '学生',
+                  'teacher': '教师',
+                  'dept_admin': '院系管理员',
+                  'maintainer': '维修专员',
+                  'observer': '只读观察员',
+                  'admin': '系统管理员',
+                },
+                onChanged: isSelf
+                    ? (_) {}
+                    : (v) => setModalState(() => pickedRole = v),
+              ),
+              if (pickedRole == 'student') ...[
+                const SizedBox(height: 10),
+                if (classOpts.isEmpty)
+                  label('暂无在用班级，请先前往班级管理创建班级', size: 13.5, color: pal.busyColor)
+                else ...[
+                  GlassSelectField(
+                    title: '学生所属班级',
+                    value: pickedClassId,
+                    choices: classOpts,
+                    expanded: true,
+                    showLabelCaption: true,
+                    onChanged: (v) => setModalState(() => pickedClassId = v),
+                  ),
+                  const SizedBox(height: 6),
+                  label(
+                    '派生所属院系（唯一事实来源自班级）：'
+                    '${_classById.containsKey(pickedClassId.toLowerCase()) ? classDepartmentName(_classById[pickedClassId.toLowerCase()]!) : '未分配院系'}',
+                    size: HigTokens.footnote,
+                    color: pal.muted,
+                  ),
+                ],
+              ] else if (pickedRole != 'admin') ...[
+                const SizedBox(height: 10),
+                label(
+                  pickedRole == 'dept_admin'
+                      ? '负责院系范围（必选具体院系，未指派前无任何院系数据范围）'
+                      : '归属院系（可多选）',
+                  size: 13.5,
+                  weight: FontWeight.w600,
+                ),
+                const SizedBox(height: 6),
+                if (assignableDepartments.isEmpty)
+                  label('暂无可指派的在用院系，请先在院系建制中添加', size: 13, color: pal.warnColor)
+                else
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final d in assignableDepartments)
+                        FilterChip(
+                          label: Text('${safeStr(d['name'])}（${safeStr(d['code'])}）'),
+                          selected: pickedDeptIds.any(
+                            (x) => x.toLowerCase() == safeStr(d['id']).toLowerCase(),
+                          ),
+                          onSelected: (sel) => setModalState(() {
+                            final id = safeStr(d['id']);
+                            pickedDeptIds.removeWhere(
+                              (x) => x.toLowerCase() == id.toLowerCase(),
+                            );
+                            if (sel) pickedDeptIds.add(id);
+                          }),
+                        ),
+                    ],
+                  ),
+              ],
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (!isSelf)
+                    GlassButton(
+                      compact: true,
+                      icon: Icons.tune_rounded,
+                      text: '细粒度权限',
+                      onPressed: busy
+                          ? null
+                          : () {
+                              Navigator.pop(c);
+                              _editUserPermissionsModal(chosen);
+                            },
+                    ),
+                  GlassButton(
+                    compact: true,
+                    icon: Icons.key_rounded,
+                    text: '重置密码',
+                    onPressed: busy
+                        ? null
+                        : () {
+                            Navigator.pop(c);
+                            _resetManagedUserPassword(chosen);
+                          },
+                  ),
+                  if (!isSelf)
+                    GlassButton(
+                      compact: true,
+                      icon: Icons.delete_outline_rounded,
+                      text: '永久删除账号',
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              Navigator.pop(c);
+                              final ok = await confirmAction(
+                                title: '确认永久删除用户',
+                                body: '确定删除账号「$targetName（$targetReal）」吗？建议常规离校/离岗优先使用「停用账号」。',
+                                confirmText: '确认删除',
+                              );
+                              if (ok &&
+                                  await submit(ApiPaths.adminUserDelete, {
+                                    'id': targetName,
+                                  })) {
+                                message('已删除用户 $targetName');
+                              }
+                            },
+                    ),
+                ],
+              ),
+              if (errMsg.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                label(errMsg, size: 13.5, color: pal.busyColor),
+              ],
+            ],
+          ),
+          actions: [
+            GlassButton(
+              text: '返回列表',
+              onPressed: busy
+                  ? null
+                  : () {
+                      Navigator.pop(c);
+                      manageRoles();
+                    },
+            ),
+            GlassButton(
+              primary: true,
+              text: busy ? '保存中…' : '保存角色与归属',
+              onPressed: busy || (pickedRole == 'student' && pickedClassId.isEmpty)
+                  ? null
+                  : () async {
+                      setModalState(() {
+                        busy = true;
+                        errMsg = '';
+                      });
+                      final ok = await submit(ApiPaths.adminRole, {
+                        'name': targetName,
+                        'role': pickedRole,
+                        if (pickedRole == 'student') 'classId': pickedClassId,
+                        if (pickedRole != 'student')
+                          'departmentIds': pickedDeptIds.toList(),
+                      });
+                      if (!c.mounted) return;
+                      setModalState(() {
+                        busy = false;
+                        if (!ok) errMsg = lastSubmitError;
+                      });
+                      if (ok) {
+                        Navigator.pop(c);
+                        message('已更新「$targetName」的角色与院系/班级归属');
+                      }
+                    },
+            ),
+          ],
+        ),
       ),
-      _Field(
-        'role',
-        isSelf ? '目标角色与状态（不能修改自己的角色）' : '目标角色与状态',
-        initial: safeStr(chosen['role']),
-        options: const {
-          'student': '学生',
-          'teacher': '教师',
-          'dept_admin': '院系管理员',
-          'maintainer': '维修专员',
-          'observer': '只读观察员',
-          'admin': '系统管理员',
-          'disabled': '停用账号',
-        },
-      ),
-      _Field(
-        'classId',
-        '学生所属班级',
-        initial: classOpts.containsKey(currentClassId) ? currentClassId : '',
-        options: classOpts,
-        optional: true,
-      ),
-    ]);
-    // 取消编辑时回到用户列表，而不是直接关掉整个用户管理
-    if (f == null) return manageRoles();
-    if (f['action'] == 'permissions') {
-      if (isSelf) {
-        message('不能修改自己的角色或权限，请由其他管理员操作');
-        return;
+    );
+  }
+
+  Future<void> _toggleUserStatusWithPreview(RowData chosen) async {
+    final targetName = safeStr(chosen['name']);
+    final targetReal = safeStr(chosen['realName'], targetName);
+    final curStatus = safeStr(chosen['status'], 'active');
+    final nextStatus = curStatus == 'disabled' ? 'active' : 'disabled';
+
+    if (nextStatus == 'active') {
+      final ok = await confirmAction(
+        title: '确认恢复启用账号',
+        body: '确定恢复启用「$targetReal（$targetName）」吗？该账号原有角色（${roleLabel(safeStr(chosen['role']))}）、班级、院系与权限将原样恢复。',
+        confirmText: '恢复启用',
+      );
+      if (ok &&
+          await submit(ApiPaths.adminUserStatus, {
+            'name': targetName,
+            'status': 'active',
+          })) {
+        message('已恢复启用账号 $targetName');
       }
-      await _editUserPermissionsModal(chosen);
       return;
     }
-    if (f['action'] == 'reset_password') {
-      final ok = await confirmAction(
-        title: '确认重置用户密码',
-        body:
-            '确定重置「$targetName（${safeStr(chosen['realName'])}）」的密码吗？',
-        confirmText: '确认重置',
-      );
-      if (!ok) return;
-      {
-        final res = await submitForResult(ApiPaths.adminUserResetPassword, {
-          'name': targetName,
-        });
-        if (res == null) return;
-        final tempPwd = safeStr(res['temporaryPassword'], safeStr(res['tempPassword']));
-        if (!mounted) return;
-        await showGlassModal<void>(
-          barrierDismissible: false,
-          builder: (dc) => GlassDialog(
-            title: '密码已重置 · $targetName',
+
+    RowData preview = const {};
+    try {
+      preview = await api.send(ApiPaths.adminUserStatus, {
+        'name': targetName,
+        'status': 'disabled',
+        'previewOnly': true,
+      });
+    } catch (e) {
+      message(e.toString().replaceFirst('Exception: ', ''));
+      return;
+    }
+    if (!mounted) return;
+
+    final reasonCtrl = TextEditingController();
+    bool busy = false;
+    final headClasses = preview['headTeacherClasses'] is List
+        ? [for (final x in (preview['headTeacherClasses'] as List)) safeStr(x)]
+        : const <String>[];
+    try {
+      await showGlassModal<void>(
+        builder: (ctx) => StatefulBuilder(
+          builder: (c, setModalState) => GlassDialog(
+            maxWidth: 480,
+            title: '停用账号连带影响预览 · $targetReal',
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 label(
-                  '请立即复制并线下安全转交给该用户。该临时密码仅在此展示一次，用户下次登录时将被强制要求修改密码。',
+                  '停用后账号原角色（${roleLabel(safeStr(preview['role']))}）、所属班级、院系与自定义权限均保留不变，随时可一键恢复：',
                   size: 13.5,
                   color: pal.muted,
                 ),
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: pal.inputFill,
-                    borderRadius: BorderRadius.circular(HigTokens.rControl),
-                    border: Border.all(color: pal.glassBorder),
+                const SizedBox(height: 10),
+                label('• 未来待审/已生效预约将自动取消并释放候补：${safeInt(preview['futureBookings'])} 条', size: 13.5),
+                label('• 排队中的候补记录将自动取消：${safeInt(preview['activeWaitlists'])} 条', size: 13.5),
+                if (safeInt(preview['taughtCourses']) > 0)
+                  label(
+                    '• 名下关联授课课程将保留并标注「授课教师已停用」：${safeInt(preview['taughtCourses'])} 门',
+                    size: 13.5,
+                    color: pal.warnColor,
                   ),
-                  child: SelectableText(
-                    tempPwd,
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                      fontFamily: 'monospace',
-                      color: pal.ink,
-                    ),
+                if (headClasses.isNotEmpty)
+                  label(
+                    '• 担任班主任的班级将保留关联并标红提醒交接：${headClasses.join('、')}',
+                    size: 13.5,
+                    color: pal.warnColor,
+                  ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: reasonCtrl,
+                  maxLength: 200,
+                  decoration: const InputDecoration(
+                    labelText: '停用原因（如：毕业离校 / 学术休假 / 违规停用，选填）',
+                    counterText: '',
                   ),
                 ),
               ],
             ),
             actions: [
               GlassButton(
-                icon: Icons.copy_rounded,
-                text: '复制临时密码',
-                onPressed: () async {
-                  try {
-                    await Clipboard.setData(ClipboardData(text: tempPwd));
-                    message('已复制临时密码到剪贴板');
-                  } catch (_) {
-                    message('复制失败，请手动选中密码复制');
-                  }
-                },
+                text: '取消',
+                onPressed: busy ? null : () => Navigator.pop(c),
               ),
               GlassButton(
                 primary: true,
-                text: '我已记录',
-                onPressed: () => Navigator.pop(dc),
+                text: busy ? '停用中…' : '确认停用',
+                onPressed: busy
+                    ? null
+                    : () async {
+                        setModalState(() => busy = true);
+                        final ok = await submit(ApiPaths.adminUserStatus, {
+                          'name': targetName,
+                          'status': 'disabled',
+                          'reason': reasonCtrl.text.trim(),
+                        });
+                        if (!c.mounted) return;
+                        setModalState(() => busy = false);
+                        if (ok) {
+                          Navigator.pop(c);
+                          message('已停用账号 $targetName（原有角色与归属已完整保留）');
+                        }
+                      },
               ),
             ],
           ),
-        );
-      }
-      return;
-    }
-    if (f['action'] == 'delete') {
-      final ok = await confirmAction(
-        title: '确认永久删除用户',
-        body: '确定删除账号「$targetName（${safeStr(chosen['realName'])}）」吗？',
-        confirmText: '确认删除',
+        ),
       );
-      if (ok && await submit(ApiPaths.adminUserDelete, {'id': targetName})) {
-        message('已删除用户 $targetName');
-      }
-      return;
+    } finally {
+      disposeAfterModal([reasonCtrl]);
     }
-    if (isSelf && f['role'] != safeStr(chosen['role'])) {
-      message('不能修改自己的角色，请由其他管理员操作');
-      return;
-    }
-    if (f['role'] == 'student' && safeStr(f['classId']).trim().isEmpty) {
-      message('请选择学生所属班级');
-      return;
-    }
-    if (await submit(ApiPaths.adminRole, {
+  }
+
+  Future<void> _resetManagedUserPassword(RowData chosen) async {
+    final targetName = safeStr(chosen['name']);
+    final ok = await confirmAction(
+      title: '确认重置用户密码',
+      body: '确定重置「$targetName（${safeStr(chosen['realName'])}）」的密码吗？',
+      confirmText: '确认重置',
+    );
+    if (!ok) return;
+    final res = await submitForResult(ApiPaths.adminUserResetPassword, {
       'name': targetName,
-      'role': f['role'],
-      'classId': f['classId'],
-    })) {
-      message('用户角色与状态已更新');
-    }
+    });
+    if (res == null) return;
+    final tempPwd = safeStr(res['temporaryPassword'], safeStr(res['tempPassword']));
+    if (!mounted) return;
+    await showGlassModal<void>(
+      barrierDismissible: false,
+      builder: (dc) => GlassDialog(
+        title: '密码已重置 · $targetName',
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            label(
+              '请立即复制并线下安全转交给该用户。该临时密码仅在此展示一次，用户下次登录时将被强制要求修改密码。',
+              size: 13.5,
+              color: pal.muted,
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: pal.inputFill,
+                borderRadius: BorderRadius.circular(HigTokens.rControl),
+                border: Border.all(color: pal.glassBorder),
+              ),
+              child: SelectableText(
+                tempPwd,
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  fontFamily: 'monospace',
+                  color: pal.ink,
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          GlassButton(
+            icon: Icons.copy_rounded,
+            text: '复制临时密码',
+            onPressed: () => copyText(tempPwd, '已复制临时密码到剪贴板'),
+          ),
+          GlassButton(
+            primary: true,
+            text: '我已记录',
+            onPressed: () => Navigator.pop(dc),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _editUserPermissionsModal(RowData user) async {
@@ -693,7 +1115,16 @@ extension Resources on _Campus {
       'evac:run': '应急疏散沙盘推演',
     };
     final targetName = safeStr(user['name']);
-    String pickedRole = safeStr(user['role'], 'student');
+    String pickedRole = const {
+      'student',
+      'teacher',
+      'dept_admin',
+      'maintainer',
+      'observer',
+      'admin',
+    }.contains(safeStr(user['role']))
+        ? safeStr(user['role'])
+        : 'student';
     final tokens = safeStr(user['permissions'])
         .split(',')
         .map((e) => e.trim().toLowerCase())
@@ -731,7 +1162,6 @@ extension Resources on _Campus {
                   'maintainer': '维修专员',
                   'observer': '只读观察员',
                   'admin': '系统管理员',
-                  'disabled': '停用账号',
                 },
                 onChanged: (v) => setModalState(() => pickedRole = v),
               ),
@@ -817,43 +1247,253 @@ extension Resources on _Campus {
     return g.isEmpty ? '' : '$g级';
   }
 
+  Future<void> manageDepartments() async {
+    final picked = await showGlassModal<({bool add, String id})>(
+      builder: (c) => GlassDialog(
+        title: '院系建制管理',
+        maxWidth: 540,
+        content: ValueListenableBuilder<int>(
+          valueListenable: dataRevision,
+          builder: (_, __, ___) {
+            final depts = departments;
+            final classCntByDept = <String, int>{};
+            for (final cl in classes) {
+              final did = safeStr(cl['departmentId']).toLowerCase();
+              classCntByDept[did] = (classCntByDept[did] ?? 0) + 1;
+            }
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                label(
+                  '院系为全校班级、权限范围与排课/审核的唯一院系事实来源；院系编码创建后不可更改。',
+                  size: HigTokens.footnote,
+                  color: pal.muted,
+                ),
+                const SizedBox(height: 8),
+                for (final d in depts) ...[
+                  Builder(
+                    builder: (_) {
+                      final did = safeStr(d['id']);
+                      final isSystem = d['isSystem'] == true;
+                      final isActive = d['active'] == true;
+                      final cCnt = classCntByDept[did.toLowerCase()] ?? 0;
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          isSystem
+                              ? Icons.help_outline_rounded
+                              : (isActive
+                                    ? Icons.account_tree_rounded
+                                    : Icons.domain_disabled_rounded),
+                          color: isSystem
+                              ? (cCnt > 0 ? pal.warnColor : pal.muted)
+                              : (isActive ? pal.accent : pal.muted),
+                        ),
+                        title: label(
+                          '${safeStr(d['name'])}（${safeStr(d['code'])}）'
+                          '${!isActive ? '  [已停用]' : ''}',
+                          weight: FontWeight.w600,
+                          color: isActive ? pal.ink : pal.muted,
+                        ),
+                        subtitle: label(
+                          isSystem
+                              ? '系统兜底院系（不可删除/停用/作为授权范围） · 待归属班级 $cCnt 个'
+                              : '排序 ${safeInt(d['sortOrder'], 100)} · 下辖班级 $cCnt 个',
+                          size: 13.5,
+                          color: isSystem && cCnt > 0 ? pal.warnColor : pal.muted,
+                        ),
+                        trailing: isSystem
+                            ? null
+                            : Icon(Icons.edit_outlined, size: 18, color: pal.muted),
+                        onTap: isSystem
+                            ? null
+                            : () => Navigator.pop(c, (add: false, id: did)),
+                      );
+                    },
+                  ),
+                ],
+              ],
+            );
+          },
+        ),
+        actions: [
+          GlassButton(
+            icon: Icons.class_outlined,
+            text: '班级管理',
+            onPressed: () {
+              Navigator.pop(c);
+              manageClasses();
+            },
+          ),
+          GlassButton(
+            primary: true,
+            icon: Icons.add_rounded,
+            text: '新建院系',
+            onPressed: () => Navigator.pop(c, (add: true, id: '')),
+          ),
+        ],
+      ),
+    );
+    if (picked == null) return;
+    if (picked.add) {
+      final f = await form('新建院系建制', const [
+        _Field('code', '院系编码（大写字母/数字/连字符，创建后不可改）', minLength: 2, maxLength: 32),
+        _Field('name', '院系名称（如：机械工程学院）', minLength: 2, maxLength: 128),
+        _Field('sortOrder', '排序号（1-9000）', initial: '60', maxLength: 4),
+      ], action: '创建院系');
+      if (f == null) return manageDepartments();
+      final sort = int.tryParse(safeStr(f['sortOrder']).trim()) ?? 100;
+      if (await submit(ApiPaths.adminDepartment, {
+        'code': safeStr(f['code']).trim().toUpperCase(),
+        'name': safeStr(f['name']).trim(),
+        'sortOrder': sort,
+        'active': true,
+        'isEdit': false,
+      })) {
+        message('院系建制已创建');
+      }
+      return;
+    }
+
+    final cur = departmentById(picked.id);
+    if (cur.isEmpty) {
+      message('该院系已不存在');
+      return manageDepartments();
+    }
+    final wasActive = cur['active'] == true;
+    final f = await form('编辑院系 · ${safeStr(cur['code'])}', [
+      _Field('code', '院系编码（不可修改）', initial: safeStr(cur['code']), readOnly: true),
+      _Field('name', '院系名称', initial: safeStr(cur['name']), minLength: 2, maxLength: 128),
+      _Field('sortOrder', '排序号（1-9000）', initial: '${safeInt(cur['sortOrder'], 100)}', maxLength: 4),
+      _Field(
+        'active',
+        '院系状态',
+        initial: wasActive ? '1' : '0',
+        options: const {
+          '1': '正常启用',
+          '0': '停用（保留历史归属，禁止新指派）',
+        },
+      ),
+    ]);
+    if (f == null) return manageDepartments();
+    final nextActive = f['active'] != '0';
+    if (wasActive && !nextActive) {
+      try {
+        final prev = await api.send(ApiPaths.adminDepartment, {
+          'id': safeStr(cur['id']),
+          'previewOnly': true,
+        });
+        if (!mounted) return;
+        final sure = await confirmAction(
+          title: '确认停用院系「${safeStr(cur['name'])}」',
+          body:
+              '该院系当前关联班级 ${safeInt(prev['classCount'])} 个、学生 ${safeInt(prev['studentCount'])} 人、教职工 ${safeInt(prev['staffCount'])} 人。停用后不会级联删除数据，但不可再作为新建班级或新授权的目标院系。确定停用吗？',
+          confirmText: '确认停用',
+        );
+        if (!sure) return;
+      } catch (e) {
+        message(e.toString().replaceFirst('Exception: ', ''));
+        return;
+      }
+    }
+    final sort = int.tryParse(safeStr(f['sortOrder']).trim()) ?? 100;
+    if (await submit(ApiPaths.adminDepartment, {
+      'id': safeStr(cur['id']),
+      'name': safeStr(f['name']).trim(),
+      'sortOrder': sort,
+      'active': nextActive,
+      'isEdit': true,
+    })) {
+      message('院系信息已更新（全校关联班级的派生院系名已自动同步）');
+    }
+  }
+
   Future<void> manageClasses() async {
-    // 用记录区分「添加」与「编辑某班」，不会和任何班级编号撞上
     final action = await showGlassModal<({bool add, String id})>(
       builder: (c) => GlassDialog(
         title: '班级管理',
+        maxWidth: 560,
         content: ValueListenableBuilder<int>(
           valueListenable: dataRevision,
-          builder: (_, __, ___) => Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (classes.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 20),
-                  child: label('还没有班级', color: pal.muted, align: TextAlign.center),
-                ),
-              for (final k in classes)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.class_outlined, color: pal.accent),
-                  title: label(safeStr(k['name']), weight: FontWeight.w600),
-                  subtitle: label(
-                    [
-                      safeStr(k['id']),
-                      gradeText(safeStr(k['grade'])),
-                      safeStr(k['department']),
-                    ].where((e) => e.isNotEmpty).join(' · '),
-                    size: 14,
-                    color: pal.muted,
+          builder: (_, __, ___) {
+            final unassignedCnt = classes.where(isClassDepartmentUnassigned).length;
+            final missingHtCnt = classes
+                .where((cl) => safeStr(cl['headTeacherId']).isEmpty || cl['headTeacherDisabled'] == true)
+                .length;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (unassignedCnt > 0 || missingHtCnt > 0)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: pal.warnColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(HigTokens.rControl),
+                      border: Border.all(color: pal.warnColor.withValues(alpha: 0.4)),
+                    ),
+                    child: label(
+                      [
+                        if (unassignedCnt > 0) '未归属院系班级 $unassignedCnt 个（请点击对应班级划分院系）',
+                        if (missingHtCnt > 0) '待指派或待交接班主任班级 $missingHtCnt 个',
+                      ].join('；'),
+                      size: 13,
+                      color: pal.warnColor,
+                      weight: FontWeight.w600,
+                    ),
                   ),
-                  trailing: Icon(Icons.edit_outlined, size: 18, color: pal.muted),
-                  onTap: () => Navigator.pop(c, (add: false, id: safeStr(k['id']))),
-                ),
-            ],
-          ),
+                if (classes.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 20),
+                    child: label('还没有班级', color: pal.muted, align: TextAlign.center),
+                  ),
+                for (final k in classes) ...[
+                  Builder(
+                    builder: (_) {
+                      final unassigned = isClassDepartmentUnassigned(k);
+                      final htName = safeStr(k['headTeacherName']);
+                      final htDisabled = k['headTeacherDisabled'] == true;
+                      final htText = htName.isEmpty
+                          ? '未指派班主任'
+                          : (htDisabled ? '班主任:$htName[已停用·待交接]' : '班主任:$htName');
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          Icons.class_outlined,
+                          color: (unassigned || htDisabled) ? pal.warnColor : pal.accent,
+                        ),
+                        title: label(safeStr(k['name']), weight: FontWeight.w600),
+                        subtitle: label(
+                          [
+                            safeStr(k['id']),
+                            gradeText(safeStr(k['grade'])),
+                            classDepartmentName(k),
+                            htText,
+                          ].where((e) => e.isNotEmpty).join(' · '),
+                          size: 13.5,
+                          color: (unassigned || htDisabled) ? pal.warnColor : pal.muted,
+                        ),
+                        trailing: Icon(Icons.edit_outlined, size: 18, color: pal.muted),
+                        onTap: () => Navigator.pop(c, (add: false, id: safeStr(k['id']))),
+                      );
+                    },
+                  ),
+                ],
+              ],
+            );
+          },
         ),
         actions: [
+          GlassButton(
+            icon: Icons.account_tree_outlined,
+            text: '院系建制',
+            onPressed: () {
+              Navigator.pop(c);
+              manageDepartments();
+            },
+          ),
           GlassButton(
             icon: Icons.domain_add_rounded,
             text: '批量导入',
@@ -872,12 +1512,41 @@ extension Resources on _Campus {
       ),
     );
     if (action == null) return;
+
+    final deptOpts = {
+      for (final d in assignableDepartments)
+        safeStr(d['id']): '${safeStr(d['name'])}（${safeStr(d['code'])}）',
+    };
+    if (deptOpts.isEmpty) {
+      message('请先在「院系建制管理」中至少创建一个启用中的院系');
+      return;
+    }
+    final teacherOpts = {
+      '': '暂不指派班主任',
+      for (final t in rows('teachers'))
+        safeStr(t['id']): safeStr(t['code']).isEmpty
+            ? '${safeStr(t['name'])}（${safeStr(t['id'])}）'
+            : '${safeStr(t['name'])}（${safeStr(t['code'])}）',
+    };
+
     if (action.add) {
-      final f = await form('添加班级', const [
-        _Field('id', '班级编号', minLength: 2, maxLength: 32),
-        _Field('name', '班级名称', maxLength: 128),
-        _Field('grade', '年级', maxLength: 64),
-        _Field('department', '院系', maxLength: 128),
+      final f = await form('添加班级', [
+        const _Field('id', '班级编号', minLength: 2, maxLength: 32),
+        const _Field('name', '班级名称', maxLength: 128),
+        const _Field('grade', '年级（如 2024）', maxLength: 64),
+        _Field(
+          'departmentId',
+          '所属院系（必选）',
+          initial: deptOpts.keys.first,
+          options: deptOpts,
+        ),
+        _Field(
+          'headTeacherId',
+          '班主任（可选，限在岗教师）',
+          initial: '',
+          options: teacherOpts,
+          optional: true,
+        ),
       ]);
       if (f != null) {
         final newId = safeStr(f['id']).trim();
@@ -889,9 +1558,11 @@ extension Resources on _Campus {
           return;
         }
         if (await submit(ApiPaths.adminClass, {
-          ...f,
           'id': newId,
+          'name': f['name'],
           'grade': normalizeGrade(f['grade'] ?? ''),
+          'departmentId': f['departmentId'],
+          'headTeacherId': safeStr(f['headTeacherId']).trim(),
           'isEdit': false,
         })) {
           message('班级已添加');
@@ -899,20 +1570,45 @@ extension Resources on _Campus {
       }
       return;
     }
+
     final k = _classById[action.id.toLowerCase()] ?? const {};
     if (k.isEmpty) {
       message('该班级已不存在');
       return;
     }
-    final f = await form('编辑或删除班级', [
+    final curDeptId = safeStr(k['departmentId']);
+    final editDeptOpts = <String, String>{
+      if (isClassDepartmentUnassigned(k)) 'unassigned': '未分配院系（待重新划分）',
+      ...deptOpts,
+    };
+    if (curDeptId.isNotEmpty && !editDeptOpts.containsKey(curDeptId)) {
+      editDeptOpts[curDeptId] = departmentName(curDeptId);
+    }
+    final curHtId = safeStr(k['headTeacherId']);
+    final editTeacherOpts = <String, String>{
+      ...teacherOpts,
+      if (curHtId.isNotEmpty && !teacherOpts.containsKey(curHtId))
+        curHtId: '${safeStr(k['headTeacherName'], curHtId)}（已停用·待交接）',
+    };
+
+    final f = await form('编辑班级 · ${safeStr(k['name'])}', [
       _Field('id', '班级编号', initial: safeStr(k['id']), readOnly: true),
       _Field('name', '班级名称', initial: safeStr(k['name']), maxLength: 128),
       _Field('grade', '年级', initial: normalizeGrade(safeStr(k['grade'])), maxLength: 64),
       _Field(
-        'department',
-        '院系',
-        initial: safeStr(k['department']),
-        maxLength: 128,
+        'departmentId',
+        '所属院系',
+        initial: editDeptOpts.containsKey(curDeptId)
+            ? curDeptId
+            : editDeptOpts.keys.first,
+        options: editDeptOpts,
+      ),
+      _Field(
+        'headTeacherId',
+        '班主任',
+        initial: editTeacherOpts.containsKey(curHtId) ? curHtId : '',
+        options: editTeacherOpts,
+        optional: true,
       ),
       const _Field(
         'op',
@@ -940,15 +1636,217 @@ extension Resources on _Campus {
       }
       return;
     }
+
+    final nextDeptId = safeStr(f['departmentId']).trim();
+    final nextHtId = safeStr(f['headTeacherId']).trim();
+    if (nextDeptId.toLowerCase() != curDeptId.toLowerCase() &&
+        nextDeptId.toLowerCase() != 'unassigned') {
+      try {
+        final prev = await api.send(ApiPaths.adminClass, {
+          'id': safeStr(k['id']),
+          'name': f['name'],
+          'grade': normalizeGrade(f['grade'] ?? ''),
+          'departmentId': nextDeptId,
+          'headTeacherId': nextHtId,
+          'isEdit': true,
+          'previewOnly': true,
+        });
+        if (!mounted) return;
+        final sure = await confirmAction(
+          title: '确认重新划分班级院系',
+          body:
+              '即将把「${safeStr(k['name'])}」从「${safeStr(prev['oldDepartmentName'])}」划入「${safeStr(prev['newDepartmentName'])}」：\n'
+              '• 本班学生 ${safeInt(prev['studentCount'])} 人的派生院系将同事务自动切换\n'
+              '• 关联课程 ${safeInt(prev['courseCount'])} 门、待审预约 ${safeInt(prev['pendingBookingCount'])} 条、本班公告 ${safeInt(prev['targetedAnnouncementCount'])} 条\n'
+              '确认执行院系重新划分吗？',
+          confirmText: '确认划分',
+        );
+        if (!sure) return;
+      } catch (e) {
+        message(e.toString().replaceFirst('Exception: ', ''));
+        return;
+      }
+    }
+
     if (await submit(ApiPaths.adminClass, {
       'id': safeStr(k['id']),
       'name': f['name'],
       'grade': normalizeGrade(f['grade'] ?? ''),
-      'department': f['department'],
+      'departmentId': nextDeptId,
+      'headTeacherId': nextHtId,
       'isEdit': true,
     })) {
-      message('班级已更新');
+      message('班级归属与班主任信息已更新');
     }
+  }
+
+  /// D2 / §8.5: 班主任「我的班级」弹窗（查阅学生名册与手机号自动走服务端审计，支持一键向本班发公告）。
+  Future<void> openHeadTeacherClassesModal() async {
+    bool loading = true;
+    String errMsg = '';
+    List<RowData> myClasses = const [];
+    bool booted = false;
+
+    await showGlassModal<void>(
+      builder: (ctx) => StatefulBuilder(
+        builder: (c, setModalState) {
+          if (!booted) {
+            booted = true;
+            api.getJson(ApiPaths.teacherMyClasses).then((res) {
+              if (!c.mounted) return;
+              final raw = res['classes'];
+              setModalState(() {
+                myClasses = raw is List
+                    ? [
+                        for (final item in raw)
+                          if (item is Map) Map<String, dynamic>.from(item),
+                      ]
+                    : const [];
+                loading = false;
+              });
+            }).catchError((Object e) {
+              if (!c.mounted) return;
+              setModalState(() {
+                errMsg = e.toString().replaceFirst('Exception: ', '');
+                loading = false;
+              });
+            });
+          }
+
+          return GlassDialog(
+            maxWidth: 580,
+            title: '我的班级（班主任职责）',
+            content: loading
+                ? const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Center(
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  )
+                : errMsg.isNotEmpty
+                ? label(errMsg, color: pal.busyColor)
+                : myClasses.isEmpty
+                ? const GlassEmptyState(
+                    icon: Icons.groups_outlined,
+                    title: '当前未担任任何班级的班主任',
+                    subtitle: '班主任任命由管理员在班级管理中指派，与课程表任课关系独立',
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      label(
+                        '提示：仅班主任本人可查阅所负责班级的学生联系方式（查阅操作已记入安全审计）；解除任命后权限即时回收。',
+                        size: HigTokens.footnote,
+                        color: pal.muted,
+                      ),
+                      const SizedBox(height: 10),
+                      for (final cls in myClasses) ...[
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 12),
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: pal.cardFill,
+                            borderRadius: BorderRadius.circular(HigTokens.rCard),
+                            border: Border.all(color: pal.glassBorder),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        label(
+                                          '${safeStr(cls['name'])}（${safeStr(cls['id'])}）',
+                                          size: HigTokens.headline,
+                                          weight: FontWeight.w700,
+                                        ),
+                                        label(
+                                          '${safeStr(cls['departmentName'])} · ${gradeText(safeStr(cls['grade']))} · 学生 ${safeInt(cls['studentCount'])} 人 · 排课 ${safeInt(cls['courseCount'])} 门 · 待审预约 ${safeInt(cls['pendingBookings'])} 条',
+                                          size: HigTokens.footnote,
+                                          color: pal.muted,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  GlassButton(
+                                    compact: true,
+                                    primary: true,
+                                    icon: Icons.campaign_rounded,
+                                    text: '发本班公告',
+                                    onPressed: () {
+                                      final cid = safeStr(cls['id']);
+                                      Navigator.pop(c);
+                                      _openAnnouncementEditor(presetClassId: cid);
+                                    },
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              if (cls['students'] is List &&
+                                  (cls['students'] as List).isNotEmpty)
+                                for (final rawStu in (cls['students'] as List))
+                                  if (rawStu is Map)
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(vertical: 4),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: label(
+                                              '${safeStr(rawStu['realName'], safeStr(rawStu['name']))}'
+                                              '（学号：${safeStr(rawStu['code'], '--')}）'
+                                              '${safeStr(rawStu['status']) == 'disabled' ? ' [已停用]' : ''}',
+                                              size: 13.5,
+                                              weight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          if (safeStr(rawStu['phone']).isNotEmpty)
+                                            InkWell(
+                                              borderRadius: BorderRadius.circular(8),
+                                              onTap: () => copyText(
+                                                safeStr(rawStu['phone']),
+                                                '已复制 ${safeStr(rawStu['realName'])} 的手机号',
+                                              ),
+                                              child: Padding(
+                                                padding: const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                  vertical: 2,
+                                                ),
+                                                child: label(
+                                                  safeStr(rawStu['phone']),
+                                                  size: 13,
+                                                  color: pal.accent,
+                                                  tabularFigures: true,
+                                                ),
+                                              ),
+                                            )
+                                          else
+                                            label('未填手机', size: 13, color: pal.muted),
+                                        ],
+                                      ),
+                                    )
+                              else
+                                label('本班暂无在册学生', size: 13, color: pal.muted),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+            actions: [
+              GlassButton(
+                primary: true,
+                text: '关闭',
+                onPressed: () => Navigator.pop(c),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
 
@@ -1153,9 +2051,76 @@ extension Resources on _Campus {
     final title = isTeacher
         ? '授课周课表 · ${realName.isNotEmpty ? realName : userAccount}'
         : '班级周课表 · ${className(classId)}';
+    final myCls = !isTeacher && classId.isNotEmpty
+        ? _classById[classId.toLowerCase()]
+        : null;
+    final htClasses = isTeacher ? myHeadTeacherClasses : const <RowData>[];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (isTeacher && htClasses.isNotEmpty)
+          Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            decoration: BoxDecoration(
+              color: pal.cardFill,
+              borderRadius: BorderRadius.circular(HigTokens.rCard),
+              border: Border.all(color: pal.glassBorder),
+            ),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    label(
+                      '班主任负责班级：${htClasses.map((cl) => safeStr(cl['name'])).join('、')}',
+                      size: HigTokens.subhead,
+                      weight: FontWeight.w700,
+                    ),
+                    label(
+                      '可查阅本班学生名册与联系方式，并直接向本班发布公告（与授课课表独立）',
+                      size: HigTokens.footnote,
+                      color: pal.muted,
+                    ),
+                  ],
+                ),
+                GlassButton(
+                  compact: true,
+                  primary: true,
+                  icon: Icons.groups_rounded,
+                  text: '我的班级（${htClasses.length}）',
+                  onPressed: openHeadTeacherClassesModal,
+                ),
+              ],
+            ),
+          )
+        else if (myCls != null)
+          Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: pal.cardFill,
+              borderRadius: BorderRadius.circular(HigTokens.rCard),
+              border: Border.all(color: pal.glassBorder),
+            ),
+            child: label(
+              [
+                '所属院系：${classDepartmentName(myCls)}',
+                if (safeStr(myCls['grade']).isNotEmpty)
+                  '年级：${gradeText(safeStr(myCls['grade']))}',
+                safeStr(myCls['headTeacherName']).isNotEmpty
+                    ? '班主任：${safeStr(myCls['headTeacherName'])}'
+                          '${safeStr(myCls['headTeacherPhone']).isNotEmpty ? '（${safeStr(myCls['headTeacherPhone'])}）' : ''}'
+                    : '班主任：暂未指派',
+              ].join('  ·  '),
+              size: HigTokens.subhead,
+              color: pal.ink,
+            ),
+          ),
         buildWeeklyTimetableSection(
           title: title,
           allMatchedCourses: mine,
@@ -1163,16 +2128,26 @@ extension Resources on _Campus {
           showTeacher: !isTeacher,
         ),
         const SizedBox(height: 14),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: GlassButton(
-            compact: true,
-            icon: Icons.event_available_rounded,
-            text: '导出日历',
-            onPressed: () => exportTimetableIcs(
-              fileName: 'campus-my-timetable.ics',
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            GlassButton(
+              compact: true,
+              icon: Icons.event_available_rounded,
+              text: '导出日历',
+              onPressed: () => exportTimetableIcs(
+                fileName: 'campus-my-timetable.ics',
+              ),
             ),
-          ),
+            if (isTeacher)
+              GlassButton(
+                compact: true,
+                icon: Icons.groups_outlined,
+                text: '我的班级',
+                onPressed: openHeadTeacherClassesModal,
+              ),
+          ],
         ),
         const SizedBox(height: 14),
         ntpStandardClockBanner(),
@@ -1447,7 +2422,10 @@ extension Resources on _Campus {
     );
   }
 
-  Future<void> _openAnnouncementEditor({RowData? existing}) async {
+  Future<void> _openAnnouncementEditor({
+    RowData? existing,
+    String presetClassId = '',
+  }) async {
     final isEdit = existing != null;
     final titleCtrl = TextEditingController(text: safeStr(existing?['title']));
     final bodyCtrl = TextEditingController(text: safeStr(existing?['body']));
@@ -1470,16 +2448,23 @@ extension Resources on _Campus {
     int pinned = safeInt(existing?['pinned']);
     final teacherOnly = currentRole == 'teacher';
     final me = safeStr(data?['user']).toLowerCase();
+    // 授课关系与班主任关系并集：不排课的班主任同样可向本班发布公告（§8.5）
     final myClassIds = {
       for (final c in rows('courses'))
         if (safeStr(c['teacherId']).toLowerCase() == me)
           safeStr(c['classId']).toLowerCase(),
+      for (final cl in myHeadTeacherClasses)
+        safeStr(cl['id']).toLowerCase(),
     };
     final initial = announcementEditorInitial(
       teacherOnly: teacherOnly,
       isEdit: isEdit,
-      existingScope: safeStr(existing?['targetScope']),
-      existingValue: safeStr(existing?['targetValue']),
+      existingScope: presetClassId.isNotEmpty && !isEdit
+          ? 'class'
+          : safeStr(existing?['targetScope']),
+      existingValue: presetClassId.isNotEmpty && !isEdit
+          ? presetClassId
+          : safeStr(existing?['targetValue']),
       classChoices: {
         for (final cl in classes)
           if (!teacherOnly ||
@@ -1490,9 +2475,13 @@ extension Resources on _Campus {
         for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
       },
     );
-    String scope = initial.scope;
+    String scope = presetClassId.isNotEmpty && !isEdit ? 'class' : initial.scope;
     final classMap = initial.classChoices;
-    String selectedClassId = initial.classId;
+    String selectedClassId = presetClassId.isNotEmpty &&
+            !isEdit &&
+            classMap.containsKey(presetClassId)
+        ? presetClassId
+        : initial.classId;
     String errMsg = '';
     bool busy = false;
 

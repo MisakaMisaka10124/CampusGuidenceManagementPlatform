@@ -58,7 +58,10 @@ sealed class SqliteDatabase : ICampusDatabase {
                     Hash TEXT NOT NULL,
                     SessionVersion INTEGER NOT NULL DEFAULT 1,
                     MustChangePassword INTEGER NOT NULL DEFAULT 0,
-                    Permissions TEXT NOT NULL DEFAULT ''
+                    Permissions TEXT NOT NULL DEFAULT '',
+                    Status TEXT NOT NULL DEFAULT 'active',
+                    DisableReason TEXT NOT NULL DEFAULT '',
+                    DisabledAt TEXT NOT NULL DEFAULT ''
                 )
                 """);
             if (!HasColumn("Users", "Phone")) {
@@ -72,6 +75,15 @@ sealed class SqliteDatabase : ICampusDatabase {
             }
             if (!HasColumn("Users", "Permissions")) {
                 Execute("ALTER TABLE Users ADD COLUMN Permissions TEXT NOT NULL DEFAULT ''");
+            }
+            if (!HasColumn("Users", "Status")) {
+                Execute("ALTER TABLE Users ADD COLUMN Status TEXT NOT NULL DEFAULT 'active'");
+            }
+            if (!HasColumn("Users", "DisableReason")) {
+                Execute("ALTER TABLE Users ADD COLUMN DisableReason TEXT NOT NULL DEFAULT ''");
+            }
+            if (!HasColumn("Users", "DisabledAt")) {
+                Execute("ALTER TABLE Users ADD COLUMN DisabledAt TEXT NOT NULL DEFAULT ''");
             }
 
             // Ensure legacy duplicate Code values (if any) are disambiguated before adding unique index
@@ -87,9 +99,46 @@ sealed class SqliteDatabase : ICampusDatabase {
             }
             Execute("CREATE UNIQUE INDEX IF NOT EXISTS UQ_Users_Code ON Users(Code COLLATE NOCASE) WHERE Code <> ''");
 
+            Execute("""
+                CREATE TABLE IF NOT EXISTS Departments (
+                    Id TEXT PRIMARY KEY,
+                    Code TEXT NOT NULL,
+                    Name TEXT NOT NULL,
+                    Active INTEGER NOT NULL DEFAULT 1,
+                    SortOrder INTEGER NOT NULL DEFAULT 100
+                )
+                """);
+            Execute("CREATE UNIQUE INDEX IF NOT EXISTS UQ_Departments_Code ON Departments(Code COLLATE NOCASE)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS AccountDepartments (
+                    Id TEXT PRIMARY KEY,
+                    AccountId TEXT NOT NULL,
+                    DepartmentId TEXT NOT NULL
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_AccountDepartments_Account ON AccountDepartments(AccountId)");
             Execute("CREATE TABLE IF NOT EXISTS Buildings (Id TEXT PRIMARY KEY, Name TEXT NOT NULL, Kind TEXT NOT NULL, Floors INTEGER NOT NULL, X REAL NOT NULL, Z REAL NOT NULL)");
             Execute("CREATE TABLE IF NOT EXISTS Rooms (Id TEXT PRIMARY KEY, Building TEXT NOT NULL REFERENCES Buildings(Id), Floor INTEGER NOT NULL, Name TEXT NOT NULL, Capacity INTEGER NOT NULL, Kind TEXT NOT NULL, Equipment TEXT NOT NULL, UNIQUE(Building, Name))");
-            Execute("CREATE TABLE IF NOT EXISTS Classes (Id TEXT PRIMARY KEY, Name TEXT NOT NULL, Grade TEXT NOT NULL, Department TEXT NOT NULL)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS Classes (
+                    Id TEXT PRIMARY KEY,
+                    Name TEXT NOT NULL,
+                    Grade TEXT NOT NULL,
+                    Department TEXT NOT NULL,
+                    DepartmentId TEXT NOT NULL DEFAULT '',
+                    HeadTeacherId TEXT NOT NULL DEFAULT '',
+                    Active INTEGER NOT NULL DEFAULT 1
+                )
+                """);
+            if (!HasColumn("Classes", "DepartmentId")) {
+                Execute("ALTER TABLE Classes ADD COLUMN DepartmentId TEXT NOT NULL DEFAULT ''");
+            }
+            if (!HasColumn("Classes", "HeadTeacherId")) {
+                Execute("ALTER TABLE Classes ADD COLUMN HeadTeacherId TEXT NOT NULL DEFAULT ''");
+            }
+            if (!HasColumn("Classes", "Active")) {
+                Execute("ALTER TABLE Classes ADD COLUMN Active INTEGER NOT NULL DEFAULT 1");
+            }
             Execute("""
                 CREATE TABLE IF NOT EXISTS Courses (
                     Id TEXT PRIMARY KEY,

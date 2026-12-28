@@ -128,6 +128,7 @@ static class ApiRoutes {
 
     // 登录用户业务
     public const string TimetableIcs = Prefix + "/timetable/ics";
+    public const string TeacherMyClasses = Prefix + "/teacher/my-classes";
     public const string Book = Prefix + "/book";
     public const string BookCancel = Prefix + "/book/cancel";
     public const string Waitlist = Prefix + "/waitlist";
@@ -158,9 +159,11 @@ static class ApiRoutes {
     public const string AdminUserResetPassword = Admin + "/user/reset-password";
     public const string AdminUserDelete = Admin + "/user/delete";
     public const string AdminUserPermissions = Admin + "/user/permissions";
+    public const string AdminUserStatus = Admin + "/user/status";
     public const string AdminRole = Admin + "/role";
     public const string AdminImportUsers = Admin + "/import-users";
     public const string AdminImportUsersExport = Admin + "/import-users/export/{token}";
+    public const string AdminDepartment = Admin + "/department";
     public const string AdminClass = Admin + "/class";
     public const string AdminClassDelete = Admin + "/class/delete";
     public const string AdminBooking = Admin + "/booking";
