@@ -1046,8 +1046,8 @@ extension WorkbenchAndTimetable on _Campus {
                                                                       ),
                                                                     ),
                                                                   if (showTeacher)
-                                                                    safeStr(
-                                                                      c['teacher'],
+                                                                    courseTeacherLabel(
+                                                                      c,
                                                                     ),
                                                                 ]
                                                                     .where(
@@ -1209,7 +1209,7 @@ extension WorkbenchAndTimetable on _Campus {
                 subtitle: label(
                   '${clock(safeInt(c['start']))} — ${clock(safeInt(c['end']))} · ${roomName(safeStr(c['room']))}'
                   '${showClass ? ' · ${className(safeStr(c['classId']))}' : ''}'
-                  '${showTeacher ? ' · ${safeStr(c['teacher'])}' : ''}',
+                  '${showTeacher ? ' · ${courseTeacherLabel(c)}' : ''}',
                   size: 14,
                   color: pal.muted,
                   tabularFigures: true,
@@ -1272,7 +1272,7 @@ extension WorkbenchAndTimetable on _Campus {
               tabularFigures: true,
             ),
             const SizedBox(height: 6),
-            label('授课教师：${safeStr(c['teacher'])}'),
+            label('授课教师：${courseTeacherLabel(c)}'),
             const SizedBox(height: 6),
             label('上课班级：${className(safeStr(c['classId']))}'),
           ],
@@ -1763,40 +1763,75 @@ extension WorkbenchAndTimetable on _Campus {
       }
       return section(
         '工作台',
-        Wrap(
-          spacing: 10,
-          runSpacing: 10,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            GlassButton(
-              primary: true,
-              icon: Icons.auto_awesome_outlined,
-              text: '问答助手',
-              onPressed: openAiAssistantModal,
+            if (currentRole == 'dept_admin')
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(
+                  color: myDepartmentIds.isEmpty
+                      ? pal.warnColor.withValues(alpha: 0.14)
+                      : pal.cardFill,
+                  borderRadius: BorderRadius.circular(HigTokens.rControl),
+                  border: Border.all(
+                    color: myDepartmentIds.isEmpty
+                        ? pal.warnColor.withValues(alpha: 0.4)
+                        : pal.glassBorder,
+                  ),
+                ),
+                child: label(
+                  myDepartmentIds.isEmpty
+                      ? '当前账号状态：待分配院系（请联系系统管理员绑定所属院系后再进行本院管理操作）'
+                      : '当前管理院系范围：${departmentListLabel(myDepartmentIds)}',
+                  size: 13.5,
+                  weight: FontWeight.w600,
+                  color: myDepartmentIds.isEmpty ? pal.warnColor : pal.ink,
+                ),
+              ),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                GlassButton(
+                  primary: true,
+                  icon: Icons.auto_awesome_outlined,
+                  text: '问答助手',
+                  onPressed: openAiAssistantModal,
+                ),
+                if (teacher)
+                  GlassButton(
+                    icon: Icons.groups_rounded,
+                    text: '我的班级',
+                    onPressed: openHeadTeacherClassesModal,
+                  ),
+                if (hasPermission('analytics:read'))
+                  GlassButton(
+                    icon: Icons.bar_chart_rounded,
+                    text: '统计报表',
+                    onPressed: openAnalyticsModal,
+                  ),
+                if (hasPermission('audit:read'))
+                  GlassButton(
+                    icon: Icons.policy_outlined,
+                    text: '操作日志',
+                    onPressed: openAuditLogsModal,
+                  ),
+                if (canWriteCourses || teacher)
+                  GlassButton(
+                    icon: Icons.fact_check_outlined,
+                    text: '排课冲突',
+                    onPressed: openConflictAssistantModal,
+                  ),
+                if (hasPermission('evac:run'))
+                  GlassButton(
+                    icon: Icons.emergency_share_rounded,
+                    text: '应急疏散推演',
+                    onPressed: openEvacuationDrillModal,
+                  ),
+              ],
             ),
-            if (hasPermission('analytics:read'))
-              GlassButton(
-                icon: Icons.bar_chart_rounded,
-                text: '统计报表',
-                onPressed: openAnalyticsModal,
-              ),
-            if (hasPermission('audit:read'))
-              GlassButton(
-                icon: Icons.policy_outlined,
-                text: '操作日志',
-                onPressed: openAuditLogsModal,
-              ),
-            if (canWriteCourses || teacher)
-              GlassButton(
-                icon: Icons.fact_check_outlined,
-                text: '排课冲突',
-                onPressed: openConflictAssistantModal,
-              ),
-            if (hasPermission('evac:run'))
-              GlassButton(
-                icon: Icons.emergency_share_rounded,
-                text: '应急疏散推演',
-                onPressed: openEvacuationDrillModal,
-              ),
           ],
         ),
       );
@@ -2021,6 +2056,11 @@ extension WorkbenchAndTimetable on _Campus {
                 icon: Icons.event_note_rounded,
                 text: '学期与节假日',
                 onPressed: manageSemesterAndCalendar,
+              ),
+              GlassButton(
+                icon: Icons.account_tree_outlined,
+                text: '院系建制管理',
+                onPressed: manageDepartments,
               ),
               GlassButton(
                 icon: Icons.class_outlined,
@@ -3166,7 +3206,7 @@ extension WorkbenchAndTimetable on _Campus {
   Future<void> openBatchClassRoomImportModal() async {
     const sampleJson = '''{
   "classes": [
-    { "id": "cy2401", "name": "网安2401班", "grade": "2024", "department": "网络空间安全学院" }
+    { "id": "cs2501", "name": "计算机2501班", "grade": "2025", "departmentCode": "CS", "headTeacherId": "teacher01" }
   ],
   "rooms": [
     { "id": "", "building": "main", "floor": 1, "name": "109", "capacity": 60, "kind": "研讨室", "equipment": "投影仪、白板" }
