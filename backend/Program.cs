@@ -248,9 +248,10 @@ app.MapGet(ApiRoutes.Time, () => {
     });
 });
 
-// Lightweight session verification endpoint for Web & Mobile persistent login bootstrap (F-41)
+// Lightweight session verification endpoint for Web & Mobile persistent login bootstrap (F-41) + App startup status & version push (§1)
 app.MapGet(ApiRoutes.Session, async (HttpContext c) => {
     bool hadCookie = c.Request.Cookies.ContainsKey("campus.session");
+    var latestVersion = db.Read(s => s.LatestAppVersion);
     if (c.User.Identity?.IsAuthenticated == true && !string.IsNullOrEmpty(c.User.Identity.Name)) {
         var u = db.RequestUser(c, c.User.Identity.Name);
         if (u != null && u.Role != "disabled") {
@@ -260,8 +261,26 @@ app.MapGet(ApiRoutes.Session, async (HttpContext c) => {
                 user = u.Name,
                 role = u.Role,
                 realName = u.RealName,
+                accountStatus = "active",
+                disableReasonCategory = "",
                 mustChangePassword = u.MustChangePassword == 1,
-                sessionDays = AuthHelper.SessionDays
+                sessionDays = AuthHelper.SessionDays,
+                latestAppVersion = latestVersion
+            });
+        }
+        if (u != null && u.Role == "disabled") {
+            if (hadCookie) await c.SignOutAsync("campus");
+            return Results.Ok(new {
+                authenticated = false,
+                expired = false,
+                user = (string?)null,
+                role = "",
+                realName = "",
+                accountStatus = "disabled",
+                disableReasonCategory = "账号已被停用，如有疑问请联系管理员",
+                mustChangePassword = false,
+                sessionDays = AuthHelper.SessionDays,
+                latestAppVersion = latestVersion
             });
         }
     }
@@ -274,8 +293,11 @@ app.MapGet(ApiRoutes.Session, async (HttpContext c) => {
         user = (string?)null,
         role = "",
         realName = "",
+        accountStatus = "guest",
+        disableReasonCategory = "",
         mustChangePassword = false,
-        sessionDays = AuthHelper.SessionDays
+        sessionDays = AuthHelper.SessionDays,
+        latestAppVersion = latestVersion
     });
 });
 
@@ -314,15 +336,25 @@ app.MapPost(ApiRoutes.Login, async (Credentials f, HttpContext c) => {
         return Results.Json(new { error = "登录尝试过于频繁，请 1 分钟后再试" }, statusCode: 429);
     }
     var u = db.ReadUser(f.Name);
-    bool verified = u != null
-        ? (u.Role != "disabled" && u.Verify(f.Password))
+    bool passwordOk = u != null
+        ? u.Verify(f.Password)
         : Account.Dummy.Verify(f.Password);
-    if (!verified || u == null) {
+    if (!passwordOk || u == null) {
         return Results.Json(new { error = "账号或密码有误" }, statusCode: 401);
+    }
+    if (u.Role == "disabled") {
+        return Results.Json(new {
+            error = "该账号已被停用，如有疑问请联系管理员",
+            accountStatus = "disabled",
+            disableReasonCategory = "账号已被停用"
+        }, statusCode: 403);
     }
     RateGuard.Release(accRate);
     await AuthHelper.SignIn(c, u);
-    return Results.Ok(new { mustChangePassword = u.MustChangePassword == 1 });
+    return Results.Ok(new {
+        mustChangePassword = u.MustChangePassword == 1,
+        accountStatus = "active"
+    });
 });
 
 app.MapPost(ApiRoutes.Register, async (RegisterInput f, HttpContext c) => {
@@ -2708,7 +2740,9 @@ management.MapGet(ApiRoutes.AdminConfig, () => Results.Ok(db.Read(s => {
         llmEndpoint = s.LlmEndpoint,
         llmModel = s.LlmModel,
         llmKeyConfigured = hasStoredKey || hasEnvKey,
-        llmKeySource = hasStoredKey ? "已保存" : (hasEnvKey ? "已从环境变量读取" : "未设置")
+        llmKeySource = hasStoredKey ? "已保存" : (hasEnvKey ? "已从环境变量读取" : "未设置"),
+        latestAppVersion = s.LatestAppVersion,
+        configuredLatestAppVersion = s.GetMeta("ops.latestAppVersion") ?? ""
     };
 })));
 
@@ -2769,8 +2803,17 @@ management.MapPost(ApiRoutes.AdminConfig, (OpsConfigInput f, HttpContext c) => d
         s.SetMeta("ops.llmApiKeyEnc", llmKeyProtector.Protect(raw));
         s.Meta.RemoveAll(m => m.Key == "ops.llmApiKeyCleared");
     }
+    if (f.LatestAppVersion != null) {
+        var ver = State.NormalizeReleaseSemVer(f.LatestAppVersion);
+        if (string.IsNullOrWhiteSpace(f.LatestAppVersion)) {
+            s.Meta.RemoveAll(m => m.Key == "ops.latestAppVersion");
+        } else {
+            Store.Check(ver != null, "客户端最新正式版本号须为 X.Y.Z 三段纯数字格式（如 1.2.1），不含预发布后缀");
+            s.SetMeta("ops.latestAppVersion", ver!);
+        }
+    }
     s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "config.update", "ops_config", "global",
-        $"更新运营规则配置（提前{s.BookingAdvanceDays}天、配额{s.MaxPendingBookingQuota}条、过期{s.PendingBookingExpireHours}h、AI限流{s.AiQueryRatePerMin}/m、LLM启用={s.IsLlmEnabled()}）");
+        $"更新运营规则配置（提前{s.BookingAdvanceDays}天、配额{s.MaxPendingBookingQuota}条、过期{s.PendingBookingExpireHours}h、AI限流{s.AiQueryRatePerMin}/m、LLM启用={s.IsLlmEnabled()}、App版本={s.LatestAppVersion}）");
 }));
 
 var web = RuntimePaths.ResolveWebRoot(Environment.GetEnvironmentVariable("CAMPUS_WEB_ROOT"), builder.Environment.ContentRootPath, AppContext.BaseDirectory);
@@ -2883,7 +2926,8 @@ record OpsConfigInput(
     double? WeatherLat = null,
     double? WeatherLon = null,
     string? WeatherCity = null,
-    bool? ClearWeatherCoord = false);
+    bool? ClearWeatherCoord = false,
+    string? LatestAppVersion = null);
 record SsoCallbackInput(string? Provider = null, string? Ticket = null, string? State = null);
 
 record Account(string Name, string Role, string RealName, string Code, string ClassId, string Phone, string Salt, string Hash, int SessionVersion, int MustChangePassword, string Permissions = "") {
@@ -3533,6 +3577,41 @@ class State {
 
     public bool HasEnvLlmKey =>
         !LlmKeyCleared && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CAMPUS_LLM_API_KEY"));
+
+    /// 正式版三段纯数字语义版本号校验与规范化（允许可选 v 前缀，拒绝 -beta 等预发布后缀，防止向正式包误推测试版）。
+    public static string? NormalizeReleaseSemVer(string? raw) {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var s = raw.Trim();
+        if (s.StartsWith('v') || s.StartsWith('V')) s = s[1..];
+        var parts = s.Split('.');
+        if (parts.Length != 3) return null;
+        var nums = new int[3];
+        for (int i = 0; i < 3; i++) {
+            var seg = parts[i];
+            if (seg.Length is < 1 or > 5 || !seg.All(ch => ch is >= '0' and <= '9')) return null;
+            if (seg.Length > 1 && seg[0] == '0') return null;
+            if (!int.TryParse(seg, NumberStyles.None, CultureInfo.InvariantCulture, out nums[i])) return null;
+        }
+        return $"{nums[0]}.{nums[1]}.{nums[2]}";
+    }
+
+    public static readonly string DefaultServerReleaseVersion = ResolveAssemblyReleaseVersion();
+
+    static string ResolveAssemblyReleaseVersion() {
+        var info = System.Reflection.CustomAttributeExtensions
+            .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(typeof(State).Assembly)
+            ?.InformationalVersion ?? "";
+        var plusIdx = info.IndexOf('+');
+        if (plusIdx >= 0) info = info[..plusIdx];
+        var normalized = NormalizeReleaseSemVer(info);
+        // dotnet 默认未传 -p:Version 时为 1.0.0，此时回退当前代码基线版本 1.2.1
+        return normalized != null && normalized != "1.0.0" ? normalized : "1.2.1";
+    }
+
+    public string LatestAppVersion =>
+        NormalizeReleaseSemVer(GetMeta("ops.latestAppVersion"))
+        ?? NormalizeReleaseSemVer(Environment.GetEnvironmentVariable("CAMPUS_LATEST_APP_VERSION"))
+        ?? DefaultServerReleaseVersion;
 
     public bool IsLlmConfigured() =>
         IsLlmEnabled()
@@ -5248,9 +5327,10 @@ class Store : IDisposable {
         var oldAudits = PruneDeleted("AuditLogs", old.AuditLogs, current.AuditLogs, x => x.Id);
         var oldArchives = PruneDeleted("SemesterArchives", old.SemesterArchives, current.SemesterArchives, x => x.Id);
         var oldApiKeys = PruneDeleted("ApiKeys", old.ApiKeys, current.ApiKeys, x => x.Id);
+        var oldUsers = PruneDeleted("Users", old.Users, current.Users, x => x.Name);
 
         // Phase 2: Top-down upserts & remaining syncs so parent foreign keys always exist before child inserts
-        db.Sync("Users", old.Users, current.Users);
+        db.Sync("Users", oldUsers, current.Users);
         db.Sync("Classes", old.Classes, current.Classes);
         db.Sync("Buildings", old.Buildings, current.Buildings);
         db.Sync("Rooms", oldRooms, current.Rooms);
@@ -5339,6 +5419,93 @@ class Store : IDisposable {
         return fullPath;
     }
 
+    /// C15: 快照恢复安全域与审计日志保护——回滚业务数据时绝不回退当前账号密码哈希、停用状态、权限与会话版本，且绝不抹除中间审计日志。
+    public static void ApplySnapshotSecurityDomain(State current, State restored, DateTimeOffset now) {
+        var currentByKey = current.Users
+            .DistinctBy(u => u.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(u => u.Name, u => u, StringComparer.OrdinalIgnoreCase);
+        var seenInRestored = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var restoredClassIds = restored.Classes.Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        for (int k = 0; k < restored.Users.Count; k++) {
+            var u = restored.Users[k];
+            seenInRestored.Add(u.Name);
+            if (currentByKey.TryGetValue(u.Name, out var cur)) {
+                restored.Users[k] = u with {
+                    Role = cur.Role,
+                    Salt = cur.Salt,
+                    Hash = cur.Hash,
+                    MustChangePassword = cur.MustChangePassword,
+                    Permissions = cur.Permissions,
+                    SessionVersion = Math.Max(u.SessionVersion, cur.SessionVersion) + 1
+                };
+                if (cur.Role == "disabled") {
+                    restored.ReleaseDisabledUser(u.Name, now);
+                }
+            } else {
+                // 快照后已被删除的账号：仅以停用且不可登录的占位保留，既防止旧密码复活登录，也不破坏快照内历史业务记录引用
+                var (deadSalt, deadHash) = Account.ComputePasswordHash(GenerateStrongPassword());
+                restored.Users[k] = u with {
+                    Role = "disabled",
+                    Permissions = "",
+                    Salt = deadSalt,
+                    Hash = deadHash,
+                    MustChangePassword = 1,
+                    SessionVersion = u.SessionVersion + 1
+                };
+                restored.ReleaseDisabledUser(u.Name, now);
+            }
+        }
+
+        // 快照创建之后新开通的账号（包括新管理员）予以保留，并统一递增会话版本
+        foreach (var cur in currentByKey.Values) {
+            if (seenInRestored.Contains(cur.Name)) continue;
+            var safeClassId = string.IsNullOrEmpty(cur.ClassId) || restoredClassIds.Contains(cur.ClassId) ? cur.ClassId : "";
+            restored.Users.Add(cur with {
+                ClassId = safeClassId,
+                SessionVersion = cur.SessionVersion + 1
+            });
+        }
+
+        // 学号/工号唯一索引保护：优先保留当前活跃账号的 Code，防止已删除旧账号与新账号同号冲突
+        var usedCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var priorityOrder = restored.Users
+            .Select((u, idx) => (u, idx, rank: currentByKey.ContainsKey(u.Name) ? (u.Role != "disabled" ? 0 : 1) : 2))
+            .OrderBy(x => x.rank)
+            .ThenBy(x => x.idx)
+            .ToList();
+        foreach (var (u, idx, _) in priorityOrder) {
+            var code = (u.Code ?? "").Trim();
+            if (code.Length == 0 || usedCodes.Add(code)) continue;
+            var suffix = "_snap_" + u.Name;
+            var prefixMax = Math.Max(1, 64 - suffix.Length);
+            var deduped = (code.Length > prefixMax ? code[..prefixMax] : code) + suffix;
+            if (deduped.Length > 64) deduped = deduped[..64];
+            for (int n = 2; !usedCodes.Add(deduped); n++) {
+                var altSuffix = $"_{n}";
+                var head = deduped.Length + altSuffix.Length > 64 ? deduped[..(64 - altSuffix.Length)] : deduped;
+                deduped = head + altSuffix;
+            }
+            restored.Users[idx] = u with { Code = deduped };
+        }
+
+        Check(restored.Users.Any(u => u.Role == "admin"), "快照校验失败：合并当前账号安全状态后缺少有效管理员账号，已中止回滚");
+
+        // 开放同步密钥与非业务安全配置（LLM 密钥、最新客户端版本号）沿用当前状态
+        restored.ApiKeys = [.. current.ApiKeys];
+        static bool IsPreservedOpsMeta(string key) =>
+            key is "ops.llmApiKeyEnc" or "ops.llmApiKeyCleared" or "ops.latestAppVersion";
+        restored.Meta.RemoveAll(m => IsPreservedOpsMeta(m.Key));
+        restored.Meta.AddRange(current.Meta.Where(m => IsPreservedOpsMeta(m.Key)));
+
+        // 审计日志只增不抹：保留快照创建至回滚期间产生的全部审计记录
+        restored.AuditLogs = current.AuditLogs
+            .Concat(restored.AuditLogs)
+            .DistinctBy(a => a.Id)
+            .OrderBy(a => a.Created)
+            .ToList();
+    }
+
     public (string PreRestoreSnapshot, long Version) RestoreSnapshot(string name, string actor) {
         Check(db.SupportsFileSnapshot, "仅 SQLite 模式支持在线事务快照回滚");
         var snapPath = ResolveSnapshotPath(name);
@@ -5364,21 +5531,9 @@ class Store : IDisposable {
             MigrateExistingData(restored);
             db.Transaction(true, () => {
                 var current = Load();
-                // 快照里的会话版本可能低于当前值，直接恢复会让已注销/已吊销的旧 Cookie 重新生效，因此全员吊销
-                var currentSv = current.Users
-                    .DistinctBy(u => u.Name, StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(u => u.Name, u => u.SessionVersion, StringComparer.OrdinalIgnoreCase);
-                for (int k = 0; k < restored.Users.Count; k++) {
-                    var u = restored.Users[k];
-                    restored.Users[k] = u with { SessionVersion = Math.Max(u.SessionVersion, currentSv.GetValueOrDefault(u.Name)) + 1 };
-                }
-                // 开放同步密钥是凭据而非业务数据：回滚不能让已吊销/已停用的旧密钥复活，也不丢回滚后新建的密钥
-                restored.ApiKeys = [.. current.ApiKeys];
-                // LLM 密钥同理：沿用当前的密文和已清除标记，已撤销的 Key 不随快照回来
-                restored.Meta.RemoveAll(m => m.Key is "ops.llmApiKeyEnc" or "ops.llmApiKeyCleared");
-                restored.Meta.AddRange(current.Meta.Where(m => m.Key is "ops.llmApiKeyEnc" or "ops.llmApiKeyCleared"));
+                ApplySnapshotSecurityDomain(current, restored, CampusClock.Now);
                 restored.RecordAudit(actor, "admin", "backup.restore", "snapshot", name,
-                    $"管理员从快照「{name}」执行事务级数据回滚（回滚前自动保护快照：{safetySnap}），并吊销全部用户会话");
+                    $"管理员从快照「{name}」执行事务级数据回滚（回滚前自动保护快照：{safetySnap}），保留当前账号安全域与审计日志并吊销全部用户会话");
                 restored.TouchVersion(Math.Max(current.Version, restored.Version) + 1);
                 Save(current, restored);
                 nextVer = restored.Version;

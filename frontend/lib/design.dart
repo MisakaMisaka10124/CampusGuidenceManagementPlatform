@@ -15,14 +15,17 @@ export 'glass_native.dart' if (dart.library.js_interop) 'glass_web.dart'
         downloadTextFile,
         initSavedBookingTemplates,
         initSavedDarkMode,
+        initSavedIgnoredUpdateVersion,
         loadSavedBookingTemplates,
         loadSavedDarkMode,
+        loadSavedIgnoredUpdateVersion,
         pickLocalImageDataUrl,
         pickLocalTextFile,
         readInitialShareParams,
         readLocalTextFileByPath,
         saveBookingTemplates,
         saveDarkMode,
+        saveIgnoredUpdateVersion,
         supportsBrowserFileUpload,
         useAppleNativeLiquidGlass;
 

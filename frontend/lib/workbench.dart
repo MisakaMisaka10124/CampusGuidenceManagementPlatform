@@ -5725,6 +5725,8 @@ extension WorkbenchAndTimetable on _Campus {
     final weatherCityCtrl = TextEditingController();
     final weatherLatCtrl = TextEditingController();
     final weatherLonCtrl = TextEditingController();
+    final latestVerCtrl = TextEditingController();
+    String effectiveLatestVer = '';
     bool llmEnabled = false;
     String keySource = '';
     bool loading = true;
@@ -5758,7 +5760,9 @@ extension WorkbenchAndTimetable on _Campus {
                 weatherCityCtrl.text = safeStr(res['weatherCity']);
                 weatherLatCtrl.text = numText(res['weatherLat']);
                 weatherLonCtrl.text = numText(res['weatherLon']);
+                latestVerCtrl.text = safeStr(res['configuredLatestAppVersion']);
                 setModalState(() {
+                  effectiveLatestVer = safeStr(res['latestAppVersion']);
                   llmEnabled = res['llmEnabled'] == true;
                   keySource = safeStr(res['llmKeySource']);
                   loading = false;
@@ -5822,10 +5826,28 @@ extension WorkbenchAndTimetable on _Campus {
                           ],
                         ),
                         const SizedBox(height: 8),
-                        TextField(
-                          controller: aiRateCtrl,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(labelText: '智能问答每分钟限流次数'),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: aiRateCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '智能问答每分钟限流次数'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: latestVerCtrl,
+                                decoration: InputDecoration(
+                                  labelText: '客户端最新正式版（如 1.2.1）',
+                                  hintText: effectiveLatestVer.isNotEmpty
+                                      ? '留空默认 $effectiveLatestVer'
+                                      : '留空跟随服务端版本',
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 8),
                         Row(
@@ -5958,6 +5980,11 @@ extension WorkbenchAndTimetable on _Campus {
                           if (weatherCityCtrl.text.trim().length > 20) {
                             problem ??= '城市名称不能超过 20 字';
                           }
+                          final rawLatestVer = latestVerCtrl.text.trim();
+                          if (rawLatestVer.isNotEmpty &&
+                              normalizeFormalReleaseVersion(rawLatestVer) == null) {
+                            problem ??= '最新正式版本号须为 X.Y.Z 三段纯数字（如 1.2.1），不含预发布后缀';
+                          }
                           if (problem != null) {
                             setModalState(() => errMsg = problem!);
                             return;
@@ -5981,6 +6008,7 @@ extension WorkbenchAndTimetable on _Campus {
                             'llmEnabled': llmEnabled,
                             'llmEndpoint': llmEpCtrl.text.trim(),
                             'llmModel': llmModelCtrl.text.trim(),
+                            'latestAppVersion': rawLatestVer,
                             if (llmKeyCtrl.text.trim().isNotEmpty)
                               'llmApiKey': llmKeyCtrl.text.trim(),
                           });
@@ -6014,6 +6042,7 @@ extension WorkbenchAndTimetable on _Campus {
         weatherCityCtrl,
         weatherLatCtrl,
         weatherLonCtrl,
+        latestVerCtrl,
       ]);
     }
   }

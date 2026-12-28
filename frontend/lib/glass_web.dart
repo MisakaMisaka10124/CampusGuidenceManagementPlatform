@@ -43,6 +43,28 @@ void saveBookingTemplates(String jsonStr) {
   } catch (_) {}
 }
 
+Future<String> initSavedIgnoredUpdateVersion() async =>
+    loadSavedIgnoredUpdateVersion();
+
+String loadSavedIgnoredUpdateVersion() {
+  try {
+    return (web.window.localStorage.getItem('campus_ignored_update_version') ??
+            '')
+        .trim();
+  } catch (_) {
+    return '';
+  }
+}
+
+void saveIgnoredUpdateVersion(String version) {
+  try {
+    web.window.localStorage.setItem(
+      'campus_ignored_update_version',
+      version.trim(),
+    );
+  } catch (_) {}
+}
+
 const int _maxTextBytes = 10 * 1024 * 1024;
 const int _maxImageBytes = 25 * 1024 * 1024;
 
