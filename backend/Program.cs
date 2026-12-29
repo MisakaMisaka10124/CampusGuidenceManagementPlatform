@@ -8025,8 +8025,8 @@ class State {
         var plusIdx = info.IndexOf('+');
         if (plusIdx >= 0) info = info[..plusIdx];
         var normalized = NormalizeReleaseSemVer(info);
-        // dotnet 默认未传 -p:Version 时为 1.0.0，此时回退当前代码基线版本 1.2.1
-        return normalized != null && normalized != "1.0.0" ? normalized : "1.2.1";
+        // dotnet 默认未传 -p:Version 时为 1.0.0，此时回退当前代码基线版本 1.2.5
+        return normalized != null && normalized != "1.0.0" ? normalized : "1.2.5";
     }
 
     public string LatestAppVersion =>

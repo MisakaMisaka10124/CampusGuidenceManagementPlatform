@@ -27,7 +27,7 @@ class BuildConfig {
   /// Compile-time fallback app version (aligned with pubspec.yaml; overridden by native package info when available).
   static const String compiledAppVersion = String.fromEnvironment(
     'CAMPUS_APP_VERSION',
-    defaultValue: '1.2.1',
+    defaultValue: '1.2.5',
   );
 
   static String _runtimeAppVersion = compiledAppVersion;
