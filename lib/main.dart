@@ -665,6 +665,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   bool get canManageRepairs => signed && hasPermission('repair:manage');
   bool get canWriteAnnouncements =>
       signed &&
+      !isReadOnlyObserver &&
       (hasPermission('announce:write') ||
           hasPermission('announce:all') ||
           hasPermission('announce:public'));
@@ -1386,7 +1387,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           _weatherAt = DateTime.now();
         });
         if (showNotice) {
-          message('已同步气象：${safeStr(w['label'], '晴朗')} ${w['tempC'] ?? '--'}°C');
+          final isOffline = w['isOffline'] == true || w['tempC'] == null;
+          message(
+            isOffline
+                ? '气象服务离线（暂无法获取实时温度）'
+                : '已同步气象：${safeStr(w['label'], '晴朗')} ${w['tempC']}°C',
+          );
         }
       }
     } catch (_) {
@@ -1427,7 +1433,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   String get effectiveWeather {
     if (weatherOverride != 'auto') return weatherOverride;
     final fromApi = safeStr(weatherInfo?['condition']);
-    return fromApi.isNotEmpty ? fromApi : 'clear';
+    if (fromApi.isEmpty || fromApi == 'unknown') return 'clear';
+    return fromApi;
   }
 
   Map<String, dynamic>? _buildEvacScenePayload() {
@@ -5648,14 +5655,19 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     int totalMatched = 0;
     List<RowData> pagedItems = [];
     bool initialized = false;
+    int fetchSeq = 0;
 
     Future<void> loadPage(
+      BuildContext modalContext,
       void Function(VoidCallback) setModalState, {
       required bool reset,
     }) async {
       if (!signed) return;
+      final seq = ++fetchSeq;
       final targetPage = reset ? 1 : pageNum + 1;
-      setModalState(() => loadingPage = true);
+      if (modalContext.mounted) {
+        setModalState(() => loadingPage = true);
+      }
       try {
         final res = await api.getJson(ApiPaths.notificationList, {
           'tab': tab,
@@ -5663,6 +5675,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           'page': '$targetPage',
           'pageSize': '30',
         });
+        if (!modalContext.mounted || seq != fetchSeq) return;
         final list = (res['items'] is List)
             ? (res['items'] as List)
                   .whereType<Map>()
@@ -5677,7 +5690,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           loadingPage = false;
         });
       } catch (_) {
-        setModalState(() => loadingPage = false);
+        if (modalContext.mounted && seq == fetchSeq) {
+          setModalState(() => loadingPage = false);
+        }
       }
     }
 
@@ -5693,7 +5708,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   .toList();
               // 若暂无待办默认落到「全部」，方便直接看到未读公告/通知
               if (initialTodos.isEmpty) tab = 'all';
-              unawaited(loadPage(setModalState, reset: true));
+              unawaited(loadPage(c, setModalState, reset: true));
             }
             final fallbackItems = rows('notifications');
             final displayed = pagedItems.isNotEmpty || initialized
@@ -5773,6 +5788,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                     marking = false;
                                     if (c.mounted) {
                                       await loadPage(
+                                        c,
                                         setModalState,
                                         reset: true,
                                       );
@@ -5903,7 +5919,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                           ],
                           onChanged: (v) {
                             setModalState(() => tab = v);
-                            unawaited(loadPage(setModalState, reset: true));
+                            unawaited(loadPage(c, setModalState, reset: true));
                           },
                         ),
                         const SizedBox(height: 10),
@@ -5919,7 +5935,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                 onPressed: () {
                                   setModalState(() => kindFilter = k);
                                   unawaited(
-                                    loadPage(setModalState, reset: true),
+                                    loadPage(c, setModalState, reset: true),
                                   );
                                 },
                               ),
@@ -5946,7 +5962,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                 ? () {
                                     setModalState(() => tab = 'all');
                                     unawaited(
-                                      loadPage(setModalState, reset: true),
+                                      loadPage(c, setModalState, reset: true),
                                     );
                                   }
                                 : null,
@@ -5991,9 +6007,19 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                           n['refId'],
                                           safeStr(n['targetId']),
                                         );
+                                        final tPage = safeStr(n['targetPage']);
                                         if (kind == 'announce' &&
                                             annId.isNotEmpty) {
                                           _openAnnouncement(annId);
+                                        } else if (tPage == 'profile') {
+                                          if (!profileOpen) {
+                                            toggleProfile(
+                                              narrow:
+                                                  MediaQuery.sizeOf(context)
+                                                      .width <
+                                                  900,
+                                            );
+                                          }
                                         } else if (targetP != 0) {
                                           go(targetP);
                                         }
@@ -6203,6 +6229,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                                   onPressed: loadingPage
                                       ? null
                                       : () => loadPage(
+                                          c,
                                           setModalState,
                                           reset: false,
                                         ),
