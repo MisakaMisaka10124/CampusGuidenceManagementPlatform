@@ -102,10 +102,13 @@ class ApiPaths {
   static const String adminCalendar = 'admin/calendar';
   static const String adminCalendarDelete = 'admin/calendar/delete';
   static const String adminUser = 'admin/user';
+  static const String adminUserProfile = 'admin/user/profile';
   static const String adminUserDelete = 'admin/user/delete';
   static const String adminUserResetPassword = 'admin/user/reset-password';
   static const String adminUserPermissions = 'admin/user/permissions';
   static const String adminUserStatus = 'admin/user/status';
+  static const String adminStudentRoster = 'admin/student-roster';
+  static const String adminPendingAction = 'admin/pending-action';
   static const String adminRole = 'admin/role';
   static const String adminImportUsers = 'admin/import-users';
   static String adminImportUsersExport(String token) =>
@@ -142,6 +145,19 @@ class ApiPaths {
   /// 强制改密期间仍允许调用的接口（与后端 `ApiRoutes.PasswordGateExempt` 一致）。
   static const Set<String> passwordGateExempt = {
     password,
+    logout,
+    login,
+    register,
+    session,
+    state,
+    time,
+    captcha,
+    weather,
+    ssoStatus,
+  };
+
+  /// 注册待审核（Status=pending）期间允许调用的接口（与后端 `ApiRoutes.PendingAccountExempt` 一致）。
+  static const Set<String> pendingAccountExempt = {
     logout,
     login,
     register,

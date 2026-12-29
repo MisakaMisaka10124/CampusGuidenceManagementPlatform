@@ -1297,7 +1297,7 @@ extension WorkbenchAndTimetable on _Campus {
               },
             ),
           ],
-          if (canWriteCourses && rm.isNotEmpty) ...[
+          if (canWriteCourseRow(c) && rm.isNotEmpty) ...[
             GlassButton(
               icon: Icons.delete_outline_rounded,
               text: '删除课程',
@@ -1750,6 +1750,286 @@ extension WorkbenchAndTimetable on _Campus {
 
   // --- B9: Admin Full-Control Workbench + Batch CSV/JSON Register & Course Distribution ---
 
+  Future<void> _decidePendingAdminAction(RowData item, String decision) async {
+    final id = safeStr(item['id']);
+    final summary = safeStr(item['summary']);
+    final actionKind = safeStr(item['actionKind']);
+    final isConfirm = decision == 'confirm';
+    final sure = await confirmAction(
+      title: isConfirm ? '确认复核通过并立即执行' : '确认撤回/作废该高危申请',
+      body: isConfirm
+          ? '即将作为第二名系统管理员复核通过并立即执行：\n「$summary」${actionKind == 'backup.restore' ? '\n（执行快照回滚后全员需重新登录）' : ''}'
+          : '确定要作废该双人确认单「$summary」吗？',
+      confirmText: isConfirm ? '复核通过执行' : '确认作废',
+    );
+    if (!sure) return;
+
+    if (isConfirm && actionKind == 'backup.restore') {
+      try {
+        final res = await api.send(ApiPaths.adminPendingAction, {
+          'id': id,
+          'decision': 'confirm',
+        });
+        try {
+          await api.clearLocalSession();
+        } catch (_) {}
+        _clearLocalAuthView();
+        final synced = await refresh();
+        message('${safeStr(res['message'], '双人复核通过：已完成快照回滚')}；请重新登录${synced ? '' : '（公开数据刷新失败）'}');
+      } catch (e) {
+        message(e.toString().replaceFirst('Exception: ', ''));
+      }
+      return;
+    }
+
+    final res = await submitForResult(ApiPaths.adminPendingAction, {
+      'id': id,
+      'decision': decision,
+    });
+    if (res == null) return;
+    message(safeStr(res['message'], isConfirm ? '双人复核通过，操作已生效' : '已作废该双人确认单'));
+    final tempPwd = safeStr(res['temporaryPassword']);
+    if (isConfirm && tempPwd.isNotEmpty) {
+      await showOneTimeTemporaryPasswordModal(safeStr(res['name'], safeStr(item['targetId'])), tempPwd);
+    }
+  }
+
+  Widget _buildPendingAdminActionsBanner() {
+    final activePending = pendingAdminActions
+        .where((p) => safeStr(p['status']) == 'pending')
+        .toList();
+    if (activePending.isEmpty) return const SizedBox.shrink();
+    final me = safeStr(data?['user']).toLowerCase();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: section(
+        '高危操作双人复核待办（${activePending.length}）',
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final item in activePending)
+              Builder(
+                builder: (_) {
+                  final reqBy = safeStr(item['requestedBy']);
+                  final isMine = reqBy.toLowerCase() == me;
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: pal.warnColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(HigTokens.rControl),
+                      border: Border.all(
+                        color: pal.warnColor.withValues(alpha: 0.4),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        label(
+                          safeStr(item['summary']),
+                          weight: FontWeight.w700,
+                        ),
+                        const SizedBox(height: 3),
+                        label(
+                          '发起人：$reqBy · 到期作废：${formatTimestamp(item['expiresAt'])}'
+                          '${isMine ? ' · 等待另一名系统管理员复核' : ''}',
+                          size: HigTokens.footnote,
+                          color: pal.muted,
+                          tabularFigures: true,
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            if (!isMine)
+                              GlassButton(
+                                compact: true,
+                                primary: true,
+                                icon: Icons.verified_user_outlined,
+                                text: '复核确认执行',
+                                onPressed: () =>
+                                    _decidePendingAdminAction(item, 'confirm'),
+                              ),
+                            GlassButton(
+                              compact: true,
+                              text: isMine ? '撤回申请' : '驳回作废',
+                              onPressed: () =>
+                                  _decidePendingAdminAction(item, 'cancel'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// C1 + C7: 注册身份核验与真实姓名变更待办面板（按院系或全校权限自动隔离展示）。
+  Widget _buildLifecycleReviewsBanner() {
+    final pendingRegs = registrationReviews
+        .where((r) => safeStr(r['status']) == 'pending')
+        .toList();
+    final pendingNames = profileChangeRequests
+        .where((r) => safeStr(r['status']) == 'pending')
+        .toList();
+    if (pendingRegs.isEmpty && pendingNames.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: section(
+        '注册身份核验与改名审核待办（${pendingRegs.length + pendingNames.length}）',
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final r in pendingRegs)
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: r['isDispute'] == true
+                      ? pal.busyColor.withValues(alpha: 0.12)
+                      : pal.cardFill,
+                  borderRadius: BorderRadius.circular(HigTokens.rControl),
+                  border: Border.all(
+                    color: r['isDispute'] == true
+                        ? pal.busyColor.withValues(alpha: 0.4)
+                        : pal.glassBorder,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          label(
+                            '[新生注册待核验${r['isDispute'] == true ? ' · 学号占用冲突申诉' : ''}] '
+                            '${safeStr(r['realName'])}（账号 ${safeStr(r['accountId'])}）',
+                            weight: FontWeight.w700,
+                            size: 13.5,
+                            color: r['isDispute'] == true ? pal.busyColor : pal.ink,
+                          ),
+                          const SizedBox(height: 2),
+                          label(
+                            '申报学号：${safeStr(r['declaredCode'])} · 申报班级：${safeStr(r['declaredClassName'])}'
+                            '${safeStr(r['disputedAccountId']).isNotEmpty ? ' · 当前占用账号：${safeStr(r['disputedAccountId'])}' : ''}',
+                            size: HigTokens.footnote,
+                            color: pal.muted,
+                          ),
+                        ],
+                      ),
+                    ),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        GlassButton(
+                          compact: true,
+                          primary: true,
+                          text: '核准开通',
+                          onPressed: () async {
+                            if (await submit(ApiPaths.adminUserStatus, {
+                              'name': safeStr(r['accountId']),
+                              'status': 'active',
+                            })) {
+                              message('已核准开通账号 ${safeStr(r['accountId'])}');
+                            }
+                          },
+                        ),
+                        GlassButton(
+                          compact: true,
+                          text: '驳回',
+                          onPressed: () async {
+                            if (await submit(ApiPaths.adminUserStatus, {
+                              'name': safeStr(r['accountId']),
+                              'status': 'rejected',
+                              'reason': '身份核验未通过',
+                            })) {
+                              message('已驳回注册申请 ${safeStr(r['accountId'])}');
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            for (final pr in pendingNames)
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: pal.cardFill,
+                  borderRadius: BorderRadius.circular(HigTokens.rControl),
+                  border: Border.all(color: pal.glassBorder),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          label(
+                            '[姓名更正申请] ${safeStr(pr['currentRealName'])}（${safeStr(pr['accountId'])}） → 「${safeStr(pr['requestedRealName'])}」',
+                            weight: FontWeight.w700,
+                            size: 13.5,
+                          ),
+                          if (safeStr(pr['reason']).isNotEmpty ||
+                              safeStr(pr['className']).isNotEmpty)
+                            label(
+                              '${safeStr(pr['className']).isNotEmpty ? '${safeStr(pr['className'])} · ' : ''}'
+                              '${safeStr(pr['reason'], '申请更正真实姓名')}',
+                              size: HigTokens.footnote,
+                              color: pal.muted,
+                            ),
+                        ],
+                      ),
+                    ),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        GlassButton(
+                          compact: true,
+                          primary: true,
+                          text: '通过',
+                          onPressed: () async {
+                            if (await submit(ApiPaths.adminUserProfile, {
+                              'requestId': pr['id'],
+                              'approve': true,
+                            })) {
+                              message('已审核通过姓名变更申请');
+                            }
+                          },
+                        ),
+                        GlassButton(
+                          compact: true,
+                          text: '驳回',
+                          onPressed: () async {
+                            if (await submit(ApiPaths.adminUserProfile, {
+                              'requestId': pr['id'],
+                              'approve': false,
+                            })) {
+                              message('已驳回姓名变更申请');
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget adminWorkbenchPage() {
     if (!admin) {
       if (!canOpenWorkbench) {
@@ -1761,12 +2041,18 @@ extension WorkbenchAndTimetable on _Campus {
           ),
         );
       }
+      final isDeptAdmin = currentRole == 'dept_admin';
+      final scopeHeader = isDeptAdmin
+          ? (myDepartmentIds.isEmpty
+              ? '院系工作台 · 待分配院系'
+              : '${departmentListLabel(myDepartmentIds)} · 管理工作台')
+          : '工作台';
       return section(
-        '工作台',
+        scopeHeader,
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (currentRole == 'dept_admin')
+            if (isDeptAdmin)
               Container(
                 margin: const EdgeInsets.only(bottom: 12),
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
@@ -1783,8 +2069,8 @@ extension WorkbenchAndTimetable on _Campus {
                 ),
                 child: label(
                   myDepartmentIds.isEmpty
-                      ? '当前账号状态：待分配院系（请联系系统管理员绑定所属院系后再进行本院管理操作）'
-                      : '当前管理院系范围：${departmentListLabel(myDepartmentIds)}',
+                      ? '当前账号状态：待分配院系（只读保护中，请联系系统管理员分配负责院系后再操作）'
+                      : '当前管理院系范围：${departmentListLabel(myDepartmentIds)}（所有排课、预约代审、班级、师生与公告均已按本院范围隔离）',
                   size: 13.5,
                   weight: FontWeight.w600,
                   color: myDepartmentIds.isEmpty ? pal.warnColor : pal.ink,
@@ -1794,8 +2080,59 @@ extension WorkbenchAndTimetable on _Campus {
               spacing: 10,
               runSpacing: 10,
               children: [
+                if (canWriteCourses)
+                  GlassButton(
+                    primary: true,
+                    icon: Icons.calendar_month_rounded,
+                    text: isDeptAdmin ? '本院课表' : '排课管理',
+                    onPressed: () => go(2),
+                  ),
+                if (canApproveBookings)
+                  GlassButton(
+                    icon: Icons.pending_actions_rounded,
+                    text: isDeptAdmin ? '本院预约审核' : '预约审核',
+                    onPressed: () => go(4),
+                  ),
+                if (canWriteAnnouncements)
+                  GlassButton(
+                    icon: Icons.campaign_outlined,
+                    text: isDeptAdmin ? '发布本院公告' : '发布公告',
+                    onPressed: postAnnouncement,
+                  ),
+                if (hasPermission('class:manage'))
+                  GlassButton(
+                    icon: Icons.class_outlined,
+                    text: isDeptAdmin ? '本院班级与班主任' : '班级管理',
+                    onPressed: manageClasses,
+                  ),
+                if (hasPermission('account:manage') ||
+                    hasPermission('permission:grant') ||
+                    hasPermission('account:review'))
+                  GlassButton(
+                    icon: Icons.manage_accounts_rounded,
+                    text: isDeptAdmin ? '本院师生管理' : '用户管理',
+                    onPressed: manageRoles,
+                  ),
+                if (hasPermission('account:import') || hasPermission('account:review'))
+                  GlassButton(
+                    icon: Icons.badge_outlined,
+                    text: isDeptAdmin ? '本院学籍白名单' : '学籍白名单',
+                    onPressed: openStudentRosterModal,
+                  ),
+                if (canWriteCourses && isDeptAdmin)
+                  GlassButton(
+                    icon: Icons.upload_file_rounded,
+                    text: '批量导入本院课表',
+                    onPressed: openBatchCourseImportModal,
+                  ),
+                if (hasPermission('account:import'))
+                  GlassButton(
+                    icon: Icons.group_add_rounded,
+                    text: isDeptAdmin ? '批量注册本院师生' : '批量注册账号',
+                    onPressed: openBatchUserImportModal,
+                  ),
                 GlassButton(
-                  primary: true,
+                  primary: !canWriteCourses,
                   icon: Icons.auto_awesome_outlined,
                   text: '问答助手',
                   onPressed: openAiAssistantModal,
@@ -1809,13 +2146,13 @@ extension WorkbenchAndTimetable on _Campus {
                 if (hasPermission('analytics:read'))
                   GlassButton(
                     icon: Icons.bar_chart_rounded,
-                    text: '统计报表',
+                    text: isDeptAdmin ? '本院统计报表' : '统计报表',
                     onPressed: openAnalyticsModal,
                   ),
                 if (hasPermission('audit:read'))
                   GlassButton(
                     icon: Icons.policy_outlined,
-                    text: '操作日志',
+                    text: isDeptAdmin ? '本院操作日志' : '操作日志',
                     onPressed: openAuditLogsModal,
                   ),
                 if (canWriteCourses || teacher)
@@ -1832,6 +2169,8 @@ extension WorkbenchAndTimetable on _Campus {
                   ),
               ],
             ),
+            const SizedBox(height: 14),
+            _buildLifecycleReviewsBanner(),
           ],
         ),
       );
@@ -1944,6 +2283,8 @@ extension WorkbenchAndTimetable on _Campus {
         ),
         const SizedBox(height: 14),
         ntpStandardClockBanner(showAdminActions: true),
+        _buildPendingAdminActionsBanner(),
+        _buildLifecycleReviewsBanner(),
         section(
           '运行概况',
           LayoutBuilder(
@@ -2170,25 +2511,29 @@ extension WorkbenchAndTimetable on _Campus {
   }
 
   Future<bool> _fetchAndCopyOneTimePasswordCsv() async {
-    if (lastUserImportCsvCache.isNotEmpty) {
-      return copyText(lastUserImportCsvCache, '已复制初始密码');
-    }
     if (lastUserImportExportToken.isEmpty) {
-      message('一次性初始密码导出凭证已使用或已过期，如需发放请通过「用户管理 → 重置密码」单独重置');
+      message('一次性初始激活密码仅可在导入当次窗口领取一次；若已关闭或已领取，请通过「用户管理 → 重发激活码/重置密码」单独发放');
       return false;
     }
+    final sure = await confirmAction(
+      title: '二次确认：导出初始激活密码 CSV',
+      body:
+          '本次导出操作将记入安全审计台账，且明文密码仅在此刻复制一次（前端不留存缓存，关闭导入弹窗后不可再次查看）。确定立即领取并复制吗？',
+      confirmText: '确认导出并复制',
+    );
+    if (!sure) return false;
     final epoch = _authEpoch;
+    final tok = lastUserImportExportToken;
     try {
       final csv = await api.getText(
-        ApiPaths.adminImportUsersExport(lastUserImportExportToken),
+        ApiPaths.adminImportUsersExport(tok),
       );
       // 等待期间账号已切换/登出：这份初始密码不属于现在的使用者，丢弃且不写剪贴板
       if (epoch != _authEpoch) return false;
       updateView(() {
-        lastUserImportCsvCache = csv;
         lastUserImportExportToken = '';
       });
-      return await copyText(csv, '已复制初始密码，只能获取这一次');
+      return await copyText(csv, '已复制初始激活密码 CSV（一次性令牌已销毁，请立即妥善保存）');
     } catch (e) {
       message(e.toString().replaceFirst('Exception: ', ''));
       return false;
@@ -2237,20 +2582,6 @@ extension WorkbenchAndTimetable on _Campus {
                     spacing: 6,
                     runSpacing: 6,
                     children: [
-                      if (lastUserImportExportToken.isNotEmpty ||
-                          lastUserImportCsvCache.isNotEmpty)
-                        GlassButton(
-                          compact: true,
-                          primary: true,
-                          icon: Icons.key_rounded,
-                          text: lastUserImportCsvCache.isNotEmpty
-                              ? '复制初始密码 CSV'
-                              : '获取初始密码',
-                          onPressed: () async {
-                            await _fetchAndCopyOneTimePasswordCsv();
-                            if (c.mounted) setModalState(() {});
-                          },
-                        ),
                       GlassButton(
                         compact: true,
                         icon: Icons.copy_all_rounded,
@@ -2399,13 +2730,15 @@ extension WorkbenchAndTimetable on _Campus {
             }
             if (hasUnexportedPasswords) {
               final ok = await confirmAction(
-                title: '确认关闭导入窗口？',
+                title: '确认放弃一次性初始密码并关闭？',
                 body:
-                    '初始密码还没有复制，10 分钟内可在「查看上次导入报告」中获取。确定关闭吗？',
-                confirmText: '仍要关闭',
+                    '为保护凭证安全，初始激活密码明文在关闭本窗口后将立即销毁且不可再次查看（后续仅可对单账号重发激活码）。确定关闭吗？',
+                confirmText: '销毁并关闭',
               );
               if (!ok || !c.mounted) return;
             }
+            // C2: 关弹窗立即清掉未消费的导出令牌，杜绝关窗后再从别处反复复制明文
+            lastUserImportExportToken = '';
             Navigator.pop(c);
           }
 
@@ -2483,9 +2816,8 @@ extension WorkbenchAndTimetable on _Campus {
                                   setModalState(() {
                                     summary = lastUserImportSummary;
                                     reportRows = lastUserImportRows;
-                                    exportToken = lastUserImportExportToken;
-                                    reportExported =
-                                        lastUserImportCsvCache.isNotEmpty;
+                                    exportToken = '';
+                                    reportExported = true;
                                   });
                                 },
                         ),
@@ -2533,15 +2865,12 @@ extension WorkbenchAndTimetable on _Campus {
                                 spacing: 6,
                                 runSpacing: 6,
                                 children: [
-                                  if (exportToken.isNotEmpty ||
-                                      lastUserImportCsvCache.isNotEmpty)
+                                  if (!reportExported && exportToken.isNotEmpty)
                                     GlassButton(
                                       compact: true,
                                       primary: true,
                                       icon: Icons.key_rounded,
-                                      text: reportExported
-                                          ? '再次复制初始密码 CSV'
-                                          : '获取初始密码',
+                                      text: '导出一次性初始密码 CSV',
                                       onPressed: () async {
                                         final ok =
                                             await _fetchAndCopyOneTimePasswordCsv();
@@ -2621,11 +2950,10 @@ extension WorkbenchAndTimetable on _Campus {
                                     Map<String, dynamic>.from(e),
                                 ]
                               : const [];
-                          if (lastUserImportExportToken.isNotEmpty &&
-                              lastUserImportCsvCache.isEmpty) {
+                          if (lastUserImportExportToken.isNotEmpty) {
                             final go = await confirmAction(
-                              title: '上一批初始密码还没获取',
-                              body: '这一批导入成功后，上一批的初始密码将无法再获取。确定继续吗？',
+                              title: '上一批初始密码尚未导出',
+                              body: '这一批导入成功后，上一批的一次性激活密码将立即销毁。确定继续吗？',
                               confirmText: '继续导入',
                             );
                             if (!go || !c.mounted) return;
@@ -2652,7 +2980,6 @@ extension WorkbenchAndTimetable on _Campus {
                               lastUserImportSummary = sumText;
                               lastUserImportRows = rowsList;
                               lastUserImportExportToken = tok;
-                              lastUserImportCsvCache = '';
                             });
                             if (!c.mounted) return;
                             setModalState(() {
@@ -5238,13 +5565,18 @@ extension WorkbenchAndTimetable on _Campus {
                                           'name': safeStr(snap['name']),
                                         });
                                         if (c.mounted) Navigator.of(c).pop();
-                                        // 回滚后服务端已吊销全部会话，刷新失败也不能保留旧的管理员视图
-                                        try {
-                                          await api.clearLocalSession();
-                                        } catch (_) {}
-                                        _clearLocalAuthView();
-                                        final synced = await refresh();
-                                        message('${safeStr(res['message'], '回滚已完成')}；请重新登录${synced ? '' : '（公开数据刷新失败）'}');
+                                        if (res['pendingConfirmation'] == true) {
+                                          await refresh();
+                                          message(safeStr(res['message'], '已提交快照回滚双管理员复核申请'));
+                                        } else {
+                                          // 回滚后服务端已吊销全部会话，刷新失败也不能保留旧的管理员视图
+                                          try {
+                                            await api.clearLocalSession();
+                                          } catch (_) {}
+                                          _clearLocalAuthView();
+                                          final synced = await refresh();
+                                          message('${safeStr(res['message'], '回滚已完成')}；请重新登录${synced ? '' : '（公开数据刷新失败）'}');
+                                        }
                                       } catch (e) {
                                         message(e.toString().replaceFirst('Exception: ', ''));
                                       } finally {
