@@ -3573,6 +3573,346 @@ extension Resources on _Campus {
     }
   }
 
+  String _announcementScopeLabel(RowData a) {
+    final targetsRaw = a['targets'];
+    if (targetsRaw is List && targetsRaw.isNotEmpty) {
+      final parts = <String>[];
+      for (final raw in targetsRaw) {
+        if (raw is! Map) continue;
+        final kind = safeStr(raw['targetType']);
+        final ids = (raw['targetIds'] is List)
+            ? (raw['targetIds'] as List)
+                .map((e) => safeStr(e))
+                .where((e) => e.isNotEmpty)
+                .toList()
+            : <String>[];
+        switch (kind) {
+          case 'public':
+            parts.add('公开访客可见');
+            break;
+          case 'allLoggedIn':
+          case 'all':
+            parts.add('全校登录师生');
+            break;
+          case 'department':
+            parts.add('院系：${ids.map(departmentName).join('、')}');
+            break;
+          case 'grade':
+            parts.add('年级：${ids.map(gradeText).join('、')}');
+            break;
+          case 'class':
+            parts.add('班级：${ids.map(className).join('、')}');
+            break;
+          case 'role':
+            parts.add('角色：${ids.map(roleLabel).join('、')}');
+            break;
+        }
+      }
+      if (parts.isNotEmpty) return parts.join(' / ');
+    }
+    final targetScope = safeStr(a['targetScope'], 'allLoggedIn');
+    final targetValue = safeStr(a['targetValue']);
+    return switch (targetScope) {
+      'public' => '公开访客可见',
+      'allLoggedIn' || 'all' => '全校登录师生',
+      'department' => '仅 ${departmentName(targetValue)}',
+      'grade' => '仅 ${gradeText(targetValue)}',
+      'class' => '仅 ${className(targetValue)}',
+      'role' => '仅 ${roleLabel(targetValue)}',
+      _ => '',
+    };
+  }
+
+  Future<void> _openAnnouncementDetailModal(RowData a) async {
+    final id = safeStr(a['id']);
+    if (signed && id.isNotEmpty) {
+      unawaited(submit(ApiPaths.announceAction, {'action': 'read', 'id': id}));
+    }
+    final requireConfirm = a['requireConfirm'] == true;
+    bool confirmed = a['confirmedByMe'] == true;
+    bool busy = false;
+    final scopeText = _announcementScopeLabel(a);
+    final pinExpiresAt = safeStr(a['pinExpiresAt']);
+    await showGlassModal<void>(
+      builder: (c) => StatefulBuilder(
+        builder: (c, setModalState) => GlassDialog(
+          maxWidth: 540,
+          title: safeStr(a['title']),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  if (scopeText.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: pal.accentSoft,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        scopeText,
+                        style: TextStyle(
+                          fontSize: HigTokens.footnote,
+                          fontWeight: FontWeight.w600,
+                          color: pal.ink,
+                        ),
+                      ),
+                    ),
+                  if (requireConfirm)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: (confirmed ? pal.freeColor : pal.warnColor)
+                            .withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        confirmed ? '已确认收到' : '需确认收到',
+                        style: TextStyle(
+                          fontSize: HigTokens.footnote,
+                          fontWeight: FontWeight.w700,
+                          color: confirmed ? pal.freeColor : pal.warnColor,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SelectableText(
+                safeStr(a['body']),
+                style: TextStyle(
+                  fontSize: 15,
+                  height: 1.55,
+                  color: pal.ink,
+                ),
+              ),
+              const SizedBox(height: 12),
+              label(
+                '发布人：${safeStr(a['author'])} · ${formatTimestamp(a['created'])}'
+                '${safeInt(a['version'], 1) > 1 ? ' · v${safeInt(a['version'], 1)}' : ''}',
+                size: HigTokens.footnote,
+                color: pal.muted,
+                tabularFigures: true,
+              ),
+              if (pinExpiresAt.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                label(
+                  '置顶有效期至：${formatTimestamp(pinExpiresAt)}',
+                  size: HigTokens.footnote,
+                  color: pal.muted,
+                  tabularFigures: true,
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            if (signed && requireConfirm && !confirmed)
+              GlassButton(
+                primary: true,
+                text: busy ? '确认中…' : '确认收到',
+                onPressed: busy
+                    ? null
+                    : () async {
+                        setModalState(() => busy = true);
+                        final ok = await submit(ApiPaths.announceAction, {
+                          'action': 'confirm',
+                          'id': id,
+                        });
+                        if (c.mounted) {
+                          setModalState(() {
+                            busy = false;
+                            if (ok) confirmed = true;
+                          });
+                        }
+                        if (ok) message('已登记确认收到回执');
+                      },
+              ),
+            GlassButton(
+              text: '关闭',
+              onPressed: () => Navigator.of(c).pop(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openAnnouncementReadStatsModal(RowData a) async {
+    final id = safeStr(a['id']);
+    RowData? stats;
+    String err = '';
+    bool loading = true;
+    bool reminding = false;
+    bool initialized = false;
+
+    await showGlassModal<void>(
+      builder: (c) => StatefulBuilder(
+        builder: (c, setModalState) {
+          if (!initialized) {
+            initialized = true;
+            () async {
+              try {
+                final res = await api.send(ApiPaths.announceAction, {
+                  'action': 'readStats',
+                  'id': id,
+                });
+                if (c.mounted) {
+                  setModalState(() {
+                    stats = res;
+                    loading = false;
+                  });
+                }
+              } catch (e) {
+                if (c.mounted) {
+                  setModalState(() {
+                    err = e.toString().replaceFirst('Exception: ', '');
+                    loading = false;
+                  });
+                }
+              }
+            }();
+          }
+
+          final totalAud = safeInt(stats?['totalAudience']);
+          final readCnt = safeInt(stats?['readCount']);
+          final confirmCnt = safeInt(stats?['confirmedCount']);
+          final unreadCnt = safeInt(stats?['unreadCount']);
+          final reqConfirm = stats?['requireConfirm'] == true;
+          final groups = (stats?['unreadByClass'] is List)
+              ? (stats!['unreadByClass'] as List)
+                    .whereType<Map>()
+                    .map((m) => Map<String, dynamic>.from(m))
+                    .toList()
+              : <RowData>[];
+
+          return GlassDialog(
+            maxWidth: 540,
+            title: '已读与未读回执统计',
+            content: loading
+                ? const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 28),
+                    child: Center(child: CircularProgressIndicator(strokeWidth: 2.2)),
+                  )
+                : err.isNotEmpty
+                ? label(err, size: 14, color: pal.busyColor)
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      label(
+                        '《${safeStr(a['title'])}》',
+                        size: HigTokens.body,
+                        weight: FontWeight.w700,
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: pal.cardFill,
+                          borderRadius: BorderRadius.circular(HigTokens.rCard),
+                          border: Border.all(color: pal.glassBorder),
+                        ),
+                        child: Wrap(
+                          spacing: 16,
+                          runSpacing: 6,
+                          children: [
+                            label('受众快照：$totalAud 人', size: 13.5, weight: FontWeight.w600, tabularFigures: true),
+                            label('已读详情：$readCnt 人', size: 13.5, color: pal.freeColor, weight: FontWeight.w600, tabularFigures: true),
+                            if (reqConfirm)
+                              label('已确认收到：$confirmCnt 人', size: 13.5, color: pal.accent, weight: FontWeight.w600, tabularFigures: true),
+                            label('待读/待确认：$unreadCnt 人', size: 13.5, color: unreadCnt > 0 ? pal.warnColor : pal.muted, weight: FontWeight.w600, tabularFigures: true),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (groups.isEmpty)
+                        const GlassEmptyState(
+                          icon: Icons.verified_rounded,
+                          title: '全部受众均已完成阅读/确认',
+                        )
+                      else ...[
+                        label(
+                          '未读人员（按班级分组）',
+                          size: HigTokens.subhead,
+                          weight: FontWeight.w700,
+                          color: pal.muted,
+                        ),
+                        const SizedBox(height: 6),
+                        for (final g in groups)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.all(11),
+                            decoration: BoxDecoration(
+                              color: pal.inputFill,
+                              borderRadius: BorderRadius.circular(11),
+                              border: Border.all(color: pal.glassBorder),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                label(
+                                  '${safeStr(g['className'])}（${safeInt(g['count'])} 人）',
+                                  size: 13.5,
+                                  weight: FontWeight.w700,
+                                ),
+                                const SizedBox(height: 4),
+                                label(
+                                  (g['members'] is List)
+                                      ? (g['members'] as List)
+                                            .whereType<Map>()
+                                            .map((m) => safeStr(m['realName'], safeStr(m['name'])))
+                                            .join('、')
+                                      : '',
+                                  size: 13,
+                                  color: pal.muted,
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ],
+                  ),
+            actions: [
+              if (!loading && err.isEmpty && unreadCnt > 0)
+                GlassButton(
+                  primary: true,
+                  icon: Icons.notifications_active_outlined,
+                  text: reminding ? '发送中…' : '催读提醒',
+                  onPressed: reminding
+                      ? null
+                      : () async {
+                          setModalState(() => reminding = true);
+                          final res = await submitForResult(
+                            ApiPaths.announceAction,
+                            {'action': 'remind', 'id': id},
+                          );
+                          if (c.mounted) setModalState(() => reminding = false);
+                          if (res != null) {
+                            message(safeStr(res['message'], '已向未读受众发送站内通知提醒'));
+                          }
+                        },
+                ),
+              GlassButton(
+                text: '关闭',
+                onPressed: () => Navigator.of(c).pop(),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Widget announcementsPage() {
     final me = safeStr(data?['user']).toLowerCase();
     return section(
@@ -3593,35 +3933,21 @@ extension Resources on _Campus {
               builder: (_) {
                 final isPinned = safeInt(a['pinned']) == 1;
                 final authorId = safeStr(a['authorId']).toLowerCase();
-                final targetScope = safeStr(a['targetScope'], 'all');
-                final targetValue = safeStr(a['targetValue']);
                 final publishAt = safeStr(a['publishAt']);
                 final expiresAt = safeStr(a['expiresAt']);
+                final pinExpiresAt = safeStr(a['pinExpiresAt']);
                 final schedStatus = safeStr(a['scheduleStatus'], '已发布');
-                final scopeText = switch (targetScope) {
-                  'public' => '公开访客可见',
-                  'department' => '仅 ${departmentName(targetValue)}',
-                  'grade' => '仅 ${gradeText(targetValue)}',
-                  'class' => '仅 ${className(targetValue)}',
-                  _ => '',
-                };
+                final scopeText = _announcementScopeLabel(a);
+                final requireConfirm = a['requireConfirm'] == true;
+                final readByMe = a['readByMe'] == true;
+                final confirmedByMe = a['confirmedByMe'] == true;
+                final audCount = safeInt(a['audienceCount']);
+                final readCount = safeInt(a['readCount']);
+                final confirmedCount = safeInt(a['confirmedCount']);
                 final isMine =
                     a['mine'] == true ||
                     (me.isNotEmpty && authorId.isNotEmpty && authorId == me);
-                final deptScopes = grantedDepartmentIdsFor('announce:write');
-                final canManageScopedAnn =
-                    !admin &&
-                    ((targetScope == 'department' &&
-                            deptScopes.contains(targetValue.toLowerCase())) ||
-                        (targetScope == 'class' &&
-                            _classById.containsKey(targetValue.toLowerCase()) &&
-                            deptScopes.contains(
-                              safeStr(
-                                _classById[targetValue.toLowerCase()]!['departmentId'],
-                              ).toLowerCase(),
-                            )));
-                // C11: 原作者保留对已发公告的内容更正、取消置顶与删除权
-                final canEdit = admin || isMine || canManageScopedAnn;
+                final canEdit = admin || isMine || a['canManage'] == true;
                 final focused =
                     _focusAnnouncementId != null &&
                     safeStr(a['id']) == _focusAnnouncementId;
@@ -3713,6 +4039,30 @@ extension Resources on _Campus {
                                       ),
                                     ),
                                   ),
+                                if (requireConfirm)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: (confirmedByMe
+                                              ? pal.freeColor
+                                              : pal.warnColor)
+                                          .withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(7),
+                                    ),
+                                    child: Text(
+                                      confirmedByMe ? '已确认收到' : '需确认收到',
+                                      style: TextStyle(
+                                        fontSize: HigTokens.footnote,
+                                        fontWeight: FontWeight.w700,
+                                        color: confirmedByMe
+                                            ? pal.freeColor
+                                            : pal.warnColor,
+                                      ),
+                                    ),
+                                  ),
                                 if (schedStatus != '已发布')
                                   Container(
                                     padding: const EdgeInsets.symmetric(
@@ -3741,12 +4091,19 @@ extension Resources on _Campus {
                             ),
                             const SizedBox(height: 6),
                             label(safeStr(a['body']), size: 14.5),
-                            if (publishAt.isNotEmpty || expiresAt.isNotEmpty) ...[
+                            if (publishAt.isNotEmpty ||
+                                expiresAt.isNotEmpty ||
+                                (isPinned && pinExpiresAt.isNotEmpty)) ...[
                               const SizedBox(height: 6),
                               label(
-                                '${publishAt.isNotEmpty ? '定时发布：$publishAt' : ''}'
-                                '${publishAt.isNotEmpty && expiresAt.isNotEmpty ? ' · ' : ''}'
-                                '${expiresAt.isNotEmpty ? '自动下架：$expiresAt' : ''}',
+                                [
+                                  if (publishAt.isNotEmpty)
+                                    '定时发布：${formatTimestamp(publishAt)}',
+                                  if (expiresAt.isNotEmpty)
+                                    '自动下架：${formatTimestamp(expiresAt)}',
+                                  if (isPinned && pinExpiresAt.isNotEmpty)
+                                    '置顶至：${formatTimestamp(pinExpiresAt)}',
+                                ].join(' · '),
                                 size: HigTokens.footnote,
                                 color: pal.muted,
                                 tabularFigures: true,
@@ -3760,16 +4117,55 @@ extension Resources on _Campus {
                               crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 label(
-                                  '${safeStr(a['author'])} · ${formatTimestamp(a['created'])}',
+                                  '${safeStr(a['author'])} · ${formatTimestamp(a['created'])}'
+                                  '${canEdit && audCount > 0 ? ' · 已读 $readCount/$audCount${requireConfirm ? ' (已确认 $confirmedCount)' : ''}' : ''}'
+                                  '${!canEdit && readByMe && !requireConfirm ? ' · 已读' : ''}',
                                   size: 13,
                                   color: pal.muted,
                                   tabularFigures: true,
                                 ),
-                                if (canEdit)
-                                  Wrap(
-                                    spacing: 6,
-                                    children: [
-                                      if (isPinned || hasPermission('announce:pin'))
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    GlassButton(
+                                      compact: true,
+                                      text: '详情',
+                                      onPressed: () =>
+                                          _openAnnouncementDetailModal(a),
+                                    ),
+                                    if (signed &&
+                                        requireConfirm &&
+                                        !confirmedByMe &&
+                                        schedStatus == '已发布')
+                                      GlassButton(
+                                        primary: true,
+                                        compact: true,
+                                        text: '确认收到',
+                                        onPressed: () async {
+                                          final ok = await submit(
+                                            ApiPaths.announceAction,
+                                            {
+                                              'action': 'confirm',
+                                              'id': a['id'],
+                                            },
+                                          );
+                                          if (ok) message('已确认收到该公告');
+                                        },
+                                      ),
+                                    if (canEdit) ...[
+                                      if (audCount > 0 ||
+                                          schedStatus == '已发布')
+                                        GlassButton(
+                                          compact: true,
+                                          text: '已读统计',
+                                          onPressed: () =>
+                                              _openAnnouncementReadStatsModal(
+                                                a,
+                                              ),
+                                        ),
+                                      if (isPinned ||
+                                          hasPermission('announce:pin'))
                                         GlassButton(
                                           compact: true,
                                           text: isPinned ? '取消置顶' : '置顶',
@@ -3784,6 +4180,35 @@ extension Resources on _Campus {
                                         text: '编辑',
                                         onPressed: () => editAnnouncement(a),
                                       ),
+                                      if (schedStatus != '已下架')
+                                        GlassButton(
+                                          compact: true,
+                                          text: '下架',
+                                          onPressed: () async {
+                                            if (await confirmAction(
+                                              title: '确认下架公告',
+                                              body:
+                                                  '下架后公告《${safeStr(a['title'])}》将不再展示，且所有受众的未读通知将同步标记「该公告已撤回」并清除角标。',
+                                              confirmText: '确认下架',
+                                            )) {
+                                              final res = await submitForResult(
+                                                ApiPaths.announceAction,
+                                                {
+                                                  'action': 'offline',
+                                                  'id': a['id'],
+                                                },
+                                              );
+                                              if (res != null) {
+                                                message(
+                                                  safeStr(
+                                                    res['message'],
+                                                    '公告已下架撤回',
+                                                  ),
+                                                );
+                                              }
+                                            }
+                                          },
+                                        ),
                                       GlassButton(
                                         compact: true,
                                         text: '删除',
@@ -3791,17 +4216,19 @@ extension Resources on _Campus {
                                           if (await confirmAction(
                                             title: '确认删除公告',
                                             body:
-                                                '确定要删除公告《${safeStr(a['title'])}》吗？',
+                                                '确定要永久删除公告《${safeStr(a['title'])}》吗？相关未读通知红点也将同步清除。',
                                             confirmText: '删除',
                                           )) {
-                                            await submit(ApiPaths.announceDelete, {
-                                              'id': a['id'],
-                                            });
+                                            await submit(
+                                              ApiPaths.announceDelete,
+                                              {'id': a['id']},
+                                            );
                                           }
                                         },
                                       ),
                                     ],
-                                  ),
+                                  ],
+                                ),
                               ],
                             ),
                           ],
@@ -3833,11 +4260,7 @@ extension Resources on _Campus {
     final isEdit = existing != null;
     final titleCtrl = TextEditingController(text: safeStr(existing?['title']));
     final bodyCtrl = TextEditingController(text: safeStr(existing?['body']));
-    final gradeCtrl = TextEditingController(
-      text: safeStr(existing?['targetScope']) == 'grade'
-          ? safeStr(existing?['targetValue'])
-          : '',
-    );
+    final changeNoteCtrl = TextEditingController();
     // 后端存的是带时区的 ISO 时间，编辑时按校园时间显示成输入框要求的格式
     final pubCtrl = TextEditingController(
       text: formatTimestamp(existing?['publishAt']),
@@ -3845,11 +4268,16 @@ extension Resources on _Campus {
     final expCtrl = TextEditingController(
       text: formatTimestamp(existing?['expiresAt']),
     );
+    final pinExpCtrl = TextEditingController(
+      text: formatTimestamp(existing?['pinExpiresAt']),
+    );
     final ops = data?['opsConfig'];
     final maxBodyChars = ops is Map
         ? safeInt(ops['announcementMaxChars'], 2000).clamp(1, 100000)
         : 2000;
     int pinned = safeInt(existing?['pinned']);
+    bool requireConfirm = existing?['requireConfirm'] == true;
+    bool confirmPublicChecked = false;
     final canPin = hasPermission('announce:pin');
     final canAll = hasPermission('announce:all');
     final canPublic = hasPermission('announce:public');
@@ -3883,26 +4311,53 @@ extension Resources on _Campus {
                 myClassIds.contains(safeStr(cl['id']).toLowerCase())))
           safeStr(cl['id']): safeStr(cl['name']),
     };
+    // B16: 年级只能从现有在册班级 Grade 去重值下拉选择，禁止自由文本
+    final gradeList = classes
+        .where((cl) => safeInt(cl['active'], 1) == 1 && safeStr(cl['grade']).isNotEmpty)
+        .map((cl) => safeStr(cl['grade']))
+        .toSet()
+        .toList()
+      ..sort();
+    final gradeMap = <String, String>{
+      for (final g in gradeList) g: gradeText(g),
+    };
+    final roleMap = <String, String>{
+      'student': '学生',
+      'teacher': '教师',
+      'maintainer': '维修专员',
+      'dept_admin': '院系管理员',
+      'observer': '只读观察员',
+      'admin': '系统管理员',
+    };
     final scopeChoices = <String, String>{
-      if (canAll) 'all': '全校登录师生',
+      if (canAll) 'allLoggedIn': '全校登录师生',
       if (canPublic) 'public': '公开访客与全校可见',
       if (deptMap.isNotEmpty) 'department': '按所属院系定向投放',
-      if (canAll || hasGlobalGrant('announce:write')) 'grade': '按年级定向投放',
+      if ((canAll || hasGlobalGrant('announce:write')) && gradeMap.isNotEmpty)
+        'grade': '按年级定向投放',
       if (allowedClassChoices.isNotEmpty) 'class': '按班级定向投放',
+      if (canAll || hasGlobalGrant('announce:write')) 'role': '按角色定向投放',
     };
-    final existingScope = safeStr(existing?['targetScope']);
+    var existingScope = safeStr(existing?['targetScope']);
+    if (existingScope == 'all') existingScope = 'allLoggedIn';
     final existingVal = safeStr(existing?['targetValue']);
-    if (isEdit && existingScope.isNotEmpty && !scopeChoices.containsKey(existingScope)) {
+    if (isEdit &&
+        existingScope.isNotEmpty &&
+        !scopeChoices.containsKey(existingScope)) {
       scopeChoices[existingScope] = switch (existingScope) {
-        'all' => '全校登录师生（保持原范围）',
+        'allLoggedIn' => '全校登录师生（保持原范围）',
         'public' => '公开访客可见（保持原范围）',
         'department' => '原定向院系（保持原范围）',
         'grade' => '原定向年级（保持原范围）',
         'class' => '原定向班级（保持原范围）',
+        'role' => '原定向角色（保持原范围）',
         _ => existingScope,
       };
     }
-    if (isEdit && existingScope == 'department' && existingVal.isNotEmpty && !deptMap.containsKey(existingVal)) {
+    if (isEdit &&
+        existingScope == 'department' &&
+        existingVal.isNotEmpty &&
+        !deptMap.containsKey(existingVal)) {
       deptMap[existingVal] = departmentName(existingVal);
     }
 
@@ -3911,7 +4366,7 @@ extension Resources on _Campus {
       isEdit: isEdit,
       existingScope: presetClassId.isNotEmpty && !isEdit
           ? 'class'
-          : existingScope,
+          : (existingScope == 'allLoggedIn' ? 'all' : existingScope),
       existingValue: presetClassId.isNotEmpty && !isEdit
           ? presetClassId
           : existingVal,
@@ -3920,7 +4375,9 @@ extension Resources on _Campus {
         for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
       },
     );
-    String scope = presetClassId.isNotEmpty && !isEdit ? 'class' : initial.scope;
+    String scope = presetClassId.isNotEmpty && !isEdit
+        ? 'class'
+        : (initial.scope == 'all' ? 'allLoggedIn' : initial.scope);
     if (scopeChoices.isNotEmpty && !scopeChoices.containsKey(scope)) {
       scope = scopeChoices.keys.first;
     }
@@ -3930,217 +4387,509 @@ extension Resources on _Campus {
             classMap.containsKey(presetClassId)
         ? presetClassId
         : initial.classId;
-    String selectedDeptId = existingScope == 'department' && deptMap.containsKey(existingVal)
+    String selectedDeptId =
+        existingScope == 'department' && deptMap.containsKey(existingVal)
         ? existingVal
         : (deptMap.isNotEmpty ? deptMap.keys.first : '');
+    String selectedGrade =
+        existingScope == 'grade' && gradeMap.containsKey(existingVal)
+        ? existingVal
+        : (gradeMap.isNotEmpty ? gradeMap.keys.first : '');
+    String selectedRole =
+        existingScope == 'role' && roleMap.containsKey(existingVal)
+        ? existingVal
+        : 'student';
     String errMsg = '';
     bool busy = false;
+    bool previewLoading = false;
+    RowData? previewData;
+    String previewErr = '';
+    bool previewInitialized = false;
+
+    String currentTargetVal() => switch (scope) {
+      'grade' => selectedGrade,
+      'department' => selectedDeptId,
+      'class' => selectedClassId,
+      'role' => selectedRole,
+      _ => '',
+    };
+
+    Future<void> runPreview(void Function(VoidCallback) setModalState) async {
+      final tv = currentTargetVal();
+      if (scope != 'allLoggedIn' && scope != 'public' && tv.isEmpty) {
+        setModalState(() {
+          previewData = null;
+          previewErr = '请先选择具体的投放目标';
+        });
+        return;
+      }
+      setModalState(() {
+        previewLoading = true;
+        previewErr = '';
+      });
+      try {
+        final res = await api.send(ApiPaths.announceAction, {
+          'action': 'preview',
+          'targetScope': scope,
+          'targetValue': tv,
+        });
+        setModalState(() {
+          previewData = res;
+          previewLoading = false;
+        });
+      } catch (e) {
+        setModalState(() {
+          previewData = null;
+          previewLoading = false;
+          previewErr = e.toString().replaceFirst('Exception: ', '');
+        });
+      }
+    }
 
     try {
       await showGlassModal(
         builder: (c) => StatefulBuilder(
-          builder: (c, setModalState) => GlassDialog(
-            maxWidth: 540,
-            title: isEdit ? '编辑校园公告' : '发布校园公告',
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TextField(
-                  controller: titleCtrl,
-                  maxLength: 300,
-                  decoration: const InputDecoration(
-                    labelText: '公告标题',
-                    counterText: '',
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: bodyCtrl,
-                  maxLength: maxBodyChars,
-                  maxLines: 5,
-                  minLines: 3,
-                  decoration: const InputDecoration(labelText: '公告正文'),
-                ),
-                if (canPin || pinned == 1) ...[
-                  const SizedBox(height: 10),
-                  GlassSelectField(
-                    title: '重要程度',
-                    value: '$pinned',
-                    choices: {
-                      '0': '普通校园公告',
-                      if (canPin || pinned == 1) '1': '重要置顶公告',
-                    },
-                    expanded: true,
-                    showLabelCaption: true,
-                    onChanged: (v) =>
-                        setModalState(() => pinned = int.tryParse(v) ?? 0),
-                  ),
-                ],
-                if (scopeChoices.length > 1) ...[
-                  const SizedBox(height: 10),
-                  GlassSelectField(
-                    title: '投放范围',
-                    value: scope,
-                    choices: scopeChoices,
-                    expanded: true,
-                    showLabelCaption: true,
-                    onChanged: (v) => setModalState(() => scope = v),
-                  ),
-                ],
-                if (scope == 'department' && deptMap.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  GlassSelectField(
-                    title: '目标院系',
-                    value: selectedDeptId,
-                    choices: deptMap,
-                    expanded: true,
-                    showLabelCaption: true,
-                    onChanged: (v) => setModalState(() => selectedDeptId = v),
-                  ),
-                ] else if (scope == 'grade') ...[
-                  const SizedBox(height: 10),
+          builder: (c, setModalState) {
+            if (!previewInitialized) {
+              previewInitialized = true;
+              unawaited(runPreview(setModalState));
+            }
+            final previewBlocked = previewData?['blocked'] == true;
+            final previewWarn = safeStr(previewData?['warning']);
+            final zeroTargets = (previewData?['zeroTargets'] is List)
+                ? (previewData!['zeroTargets'] as List)
+                      .map((e) => safeStr(e))
+                      .where((e) => e.isNotEmpty)
+                      .toList()
+                : <String>[];
+            final pinPoolHint = switch (scope) {
+              'department' => '院系置顶池（上限 3 条，默认 7 天）',
+              'class' => '班级置顶池（上限 2 条，默认 7 天）',
+              _ => '全校置顶池（上限 5 条，默认 7 天）',
+            };
+            return GlassDialog(
+              maxWidth: 560,
+              title: isEdit ? '编辑校园公告' : '发布校园公告',
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   TextField(
-                    controller: gradeCtrl,
-                    maxLength: 16,
+                    controller: titleCtrl,
+                    maxLength: 300,
                     decoration: const InputDecoration(
-                      labelText: '目标年级',
-                      hintText: '输入年级数字',
+                      labelText: '公告标题',
                       counterText: '',
                     ),
                   ),
-                ] else if (scope == 'class' && classMap.isNotEmpty) ...[
                   const SizedBox(height: 10),
-                  GlassSelectField(
-                    title: '目标班级',
-                    value: selectedClassId,
-                    choices: classMap,
-                    expanded: true,
-                    showLabelCaption: true,
-                    onChanged: (v) => setModalState(() => selectedClassId = v),
+                  TextField(
+                    controller: bodyCtrl,
+                    maxLength: maxBodyChars,
+                    maxLines: 5,
+                    minLines: 3,
+                    decoration: const InputDecoration(labelText: '公告正文'),
                   ),
-                ],
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: pubCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '定时发布',
-                          hintText: 'YYYY-MM-DD HH:mm',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: expCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '自动下架',
-                          hintText: 'YYYY-MM-DD HH:mm',
-                        ),
+                  if (isEdit) ...[
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: changeNoteCtrl,
+                      maxLength: 200,
+                      decoration: const InputDecoration(
+                        labelText: '变更说明（修改正文后将随站内通知发送给原受众）',
+                        hintText: '例如：更正活动地点为 A 座 201',
+                        counterText: '',
                       ),
                     ),
                   ],
-                ),
-                if (errMsg.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  label(errMsg, size: 13.5, color: pal.busyColor),
-                ],
-              ],
-            ),
-            actions: [
-              GlassButton(
-                text: '取消',
-                onPressed: busy ? null : () => Navigator.of(c).pop(),
-              ),
-              GlassButton(
-                primary: true,
-                text: busy ? '提交中…' : (isEdit ? '保存更新' : '发布公告'),
-                onPressed: busy
-                    ? null
-                    : () async {
-                        final t = titleCtrl.text.trim();
-                        final b = bodyCtrl.text.trim();
-                        if (t.isEmpty || b.isEmpty) {
-                          setModalState(() => errMsg = '请填写公告标题与正文');
-                          return;
-                        }
-                        final tv = switch (scope) {
-                          'grade' => normalizeGrade(gradeCtrl.text),
-                          'department' => selectedDeptId,
-                          'class' => selectedClassId,
-                          _ => '',
-                        };
-                        if (scope == 'department' && tv.isEmpty) {
-                          setModalState(() => errMsg = '请选择要投放的目标院系');
-                          return;
-                        }
-                        if (scope == 'class' && tv.isEmpty) {
-                          setModalState(() => errMsg = '暂无可投放的班级');
-                          return;
-                        }
-                        if (scope == 'grade' && tv.length < 2) {
-                          setModalState(() => errMsg = '请填写目标年级（如 2023）');
-                          return;
-                        }
-                        final timeRe = RegExp(r'^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$');
-                        DateTime? parseWall(String v) => timeRe.hasMatch(v)
-                            ? DateTime.tryParse(v.replaceFirst(' ', 'T'))
-                            : null;
-                        final pubText = pubCtrl.text.trim();
-                        final expText = expCtrl.text.trim();
-                        final pubAt = pubText.isEmpty ? null : parseWall(pubText);
-                        final expAt = expText.isEmpty ? null : parseWall(expText);
-                        if ((pubText.isNotEmpty && pubAt == null) ||
-                            (expText.isNotEmpty && expAt == null)) {
-                          setModalState(() => errMsg = '时间请按 YYYY-MM-DD HH:mm 填写');
-                          return;
-                        }
-                        if (pubAt != null && expAt != null && !expAt.isAfter(pubAt)) {
-                          setModalState(() => errMsg = '自动下架时间须晚于定时发布时间');
-                          return;
-                        }
+                  if (scopeChoices.length > 1) ...[
+                    const SizedBox(height: 10),
+                    GlassSelectField(
+                      title: '投放范围',
+                      value: scope,
+                      choices: scopeChoices,
+                      expanded: true,
+                      showLabelCaption: true,
+                      onChanged: (v) {
                         setModalState(() {
-                          busy = true;
-                          errMsg = '';
+                          scope = v;
+                          confirmPublicChecked = false;
                         });
-                        final payload = <String, dynamic>{
-                          if (isEdit) 'id': existing['id'],
-                          'title': t,
-                          'body': b,
-                          'pinned': pinned,
-                          'targetScope': scope,
-                          'targetValue': tv,
-                          'publishAt': pubText,
-                          'expiresAt': expText,
-                        };
-                        final ok = await submit(
-                          isEdit ? ApiPaths.announceUpdate : ApiPaths.announce,
-                          payload,
-                        );
-                        if (ok) {
-                          if (c.mounted) Navigator.of(c).pop();
-                          message(
-                            isEdit
-                                ? '公告已更新'
-                                : (pubText.isNotEmpty
-                                    ? '定时公告已创建'
-                                    : '公告已发布并推送至目标通知中心'),
-                          );
-                        } else if (c.mounted) {
-                          setModalState(() {
-                            busy = false;
-                            errMsg = lastSubmitError.isNotEmpty
-                                ? lastSubmitError
-                                : '提交失败，请稍后重试';
-                          });
-                        }
+                        unawaited(runPreview(setModalState));
                       },
+                    ),
+                  ],
+                  if (scope == 'department' && deptMap.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    GlassSelectField(
+                      title: '目标院系',
+                      value: selectedDeptId,
+                      choices: deptMap,
+                      expanded: true,
+                      showLabelCaption: true,
+                      onChanged: (v) {
+                        setModalState(() => selectedDeptId = v);
+                        unawaited(runPreview(setModalState));
+                      },
+                    ),
+                  ] else if (scope == 'grade' && gradeMap.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    GlassSelectField(
+                      title: '目标年级（在册年级下拉）',
+                      value: selectedGrade,
+                      choices: gradeMap,
+                      expanded: true,
+                      showLabelCaption: true,
+                      onChanged: (v) {
+                        setModalState(() => selectedGrade = v);
+                        unawaited(runPreview(setModalState));
+                      },
+                    ),
+                  ] else if (scope == 'class' && classMap.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    GlassSelectField(
+                      title: '目标班级',
+                      value: selectedClassId,
+                      choices: classMap,
+                      expanded: true,
+                      showLabelCaption: true,
+                      onChanged: (v) {
+                        setModalState(() => selectedClassId = v);
+                        unawaited(runPreview(setModalState));
+                      },
+                    ),
+                  ] else if (scope == 'role') ...[
+                    const SizedBox(height: 10),
+                    GlassSelectField(
+                      title: '目标角色',
+                      value: selectedRole,
+                      choices: roleMap,
+                      expanded: true,
+                      showLabelCaption: true,
+                      onChanged: (v) {
+                        setModalState(() => selectedRole = v);
+                        unawaited(runPreview(setModalState));
+                      },
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  // §8.6 + B16: 实时受众构成预览与零受众拦截卡片
+                  Container(
+                    padding: const EdgeInsets.all(11),
+                    decoration: BoxDecoration(
+                      color: previewBlocked
+                          ? pal.busyColor.withValues(alpha: 0.1)
+                          : pal.cardFill,
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(
+                        color: previewBlocked
+                            ? pal.busyColor.withValues(alpha: 0.45)
+                            : pal.glassBorder,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              previewBlocked
+                                  ? Icons.block_rounded
+                                  : Icons.groups_rounded,
+                              size: 16,
+                              color: previewBlocked ? pal.busyColor : pal.accent,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: label(
+                                previewLoading
+                                    ? '正在计算预计受众构成…'
+                                    : previewErr.isNotEmpty
+                                    ? previewErr
+                                    : '预计站内通知受众：${safeInt(previewData?['total'])} 人'
+                                      '（学生 ${safeInt(previewData?['students'])} · 班主任 ${safeInt(previewData?['headTeachers'])} · 其他教职工 ${safeInt(previewData?['staff'])}）',
+                                size: 13,
+                                weight: FontWeight.w600,
+                                color: previewBlocked
+                                    ? pal.busyColor
+                                    : pal.ink,
+                                tabularFigures: true,
+                              ),
+                            ),
+                            GlassButton(
+                              compact: true,
+                              text: '刷新预览',
+                              onPressed: previewLoading
+                                  ? null
+                                  : () => runPreview(setModalState),
+                            ),
+                          ],
+                        ),
+                        if (zeroTargets.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          label(
+                            '零受众拦截：${zeroTargets.join('、')} 当前无启用中受众，不可发布',
+                            size: HigTokens.footnote,
+                            color: pal.busyColor,
+                            weight: FontWeight.w600,
+                          ),
+                        ],
+                        if (previewWarn.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          label(
+                            previewWarn,
+                            size: HigTokens.footnote,
+                            color: pal.warnColor,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (scope == 'public') ...[
+                    const SizedBox(height: 8),
+                    InkWell(
+                      onTap: () => setModalState(
+                        () => confirmPublicChecked = !confirmPublicChecked,
+                      ),
+                      child: Row(
+                        children: [
+                          Checkbox(
+                            value: confirmPublicChecked,
+                            onChanged: (v) => setModalState(
+                              () => confirmPublicChecked = v ?? false,
+                            ),
+                          ),
+                          Expanded(
+                            child: label(
+                              '我确认本公告面向未登录访客公开可见，且不含内部敏感信息',
+                              size: 13,
+                              color: pal.warnColor,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      if (canPin || pinned == 1)
+                        Expanded(
+                          child: GlassSelectField(
+                            title: '重要程度',
+                            value: '$pinned',
+                            choices: {
+                              '0': '普通校园公告',
+                              if (canPin || pinned == 1) '1': '重要置顶公告',
+                            },
+                            expanded: true,
+                            showLabelCaption: true,
+                            onChanged: (v) => setModalState(
+                              () => pinned = int.tryParse(v) ?? 0,
+                            ),
+                          ),
+                        ),
+                      if (canPin || pinned == 1) const SizedBox(width: 8),
+                      Expanded(
+                        child: InkWell(
+                          onTap: () => setModalState(
+                            () => requireConfirm = !requireConfirm,
+                          ),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: pal.inputFill,
+                              borderRadius: BorderRadius.circular(11),
+                              border: Border.all(color: pal.glassBorder),
+                            ),
+                            child: Row(
+                              children: [
+                                Checkbox(
+                                  value: requireConfirm,
+                                  onChanged: (v) => setModalState(
+                                    () => requireConfirm = v ?? false,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: label(
+                                    '要求受众「确认收到」',
+                                    size: 13,
+                                    weight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (pinned == 1) ...[
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: pinExpCtrl,
+                      decoration: InputDecoration(
+                        labelText: '置顶到期时间（留空默认 7 天，最长 30 天）',
+                        hintText: 'YYYY-MM-DD HH:mm',
+                        helperText: pinPoolHint,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: pubCtrl,
+                          decoration: const InputDecoration(
+                            labelText: '定时发布',
+                            hintText: 'YYYY-MM-DD HH:mm',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: expCtrl,
+                          decoration: const InputDecoration(
+                            labelText: '自动下架',
+                            hintText: 'YYYY-MM-DD HH:mm',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (errMsg.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    label(errMsg, size: 13.5, color: pal.busyColor),
+                  ],
+                ],
               ),
-            ],
-          ),
+              actions: [
+                GlassButton(
+                  text: '取消',
+                  onPressed: busy ? null : () => Navigator.of(c).pop(),
+                ),
+                GlassButton(
+                  primary: true,
+                  text: busy ? '提交中…' : (isEdit ? '保存更新' : '发布公告'),
+                  onPressed: (busy || previewBlocked)
+                      ? null
+                      : () async {
+                          final t = titleCtrl.text.trim();
+                          final b = bodyCtrl.text.trim();
+                          if (t.isEmpty || b.isEmpty) {
+                            setModalState(() => errMsg = '请填写公告标题与正文');
+                            return;
+                          }
+                          if (scope == 'public' && !confirmPublicChecked) {
+                            setModalState(
+                              () => errMsg = '请先勾选确认本公告对未登录访客公开可见',
+                            );
+                            return;
+                          }
+                          final tv = currentTargetVal();
+                          if (scope == 'department' && tv.isEmpty) {
+                            setModalState(() => errMsg = '请选择要投放的目标院系');
+                            return;
+                          }
+                          if (scope == 'class' && tv.isEmpty) {
+                            setModalState(() => errMsg = '暂无可投放的班级');
+                            return;
+                          }
+                          if (scope == 'grade' && tv.isEmpty) {
+                            setModalState(() => errMsg = '请从下拉列表选择目标年级');
+                            return;
+                          }
+                          final timeRe = RegExp(
+                            r'^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$',
+                          );
+                          DateTime? parseWall(String v) => timeRe.hasMatch(v)
+                              ? DateTime.tryParse(v.replaceFirst(' ', 'T'))
+                              : null;
+                          final pubText = pubCtrl.text.trim();
+                          final expText = expCtrl.text.trim();
+                          final pinExpText = pinExpCtrl.text.trim();
+                          final pubAt = pubText.isEmpty
+                              ? null
+                              : parseWall(pubText);
+                          final expAt = expText.isEmpty
+                              ? null
+                              : parseWall(expText);
+                          final pinExpAt = pinExpText.isEmpty
+                              ? null
+                              : parseWall(pinExpText);
+                          if ((pubText.isNotEmpty && pubAt == null) ||
+                              (expText.isNotEmpty && expAt == null) ||
+                              (pinExpText.isNotEmpty && pinExpAt == null)) {
+                            setModalState(
+                              () => errMsg = '时间请按 YYYY-MM-DD HH:mm 填写',
+                            );
+                            return;
+                          }
+                          if (pubAt != null &&
+                              expAt != null &&
+                              !expAt.isAfter(pubAt)) {
+                            setModalState(
+                              () => errMsg = '自动下架时间须晚于定时发布时间',
+                            );
+                            return;
+                          }
+                          setModalState(() {
+                            busy = true;
+                            errMsg = '';
+                          });
+                          final payload = <String, dynamic>{
+                            if (isEdit) 'id': existing['id'],
+                            'title': t,
+                            'body': b,
+                            'pinned': pinned,
+                            'targetScope': scope,
+                            'targetValue': tv,
+                            'publishAt': pubText,
+                            'expiresAt': expText,
+                            'requireConfirm': requireConfirm,
+                            if (pinned == 1 && pinExpText.isNotEmpty)
+                              'pinExpiresAt': pinExpText,
+                            if (isEdit &&
+                                changeNoteCtrl.text.trim().isNotEmpty)
+                              'changeNote': changeNoteCtrl.text.trim(),
+                          };
+                          final res = await submitForResult(
+                            isEdit
+                                ? ApiPaths.announceUpdate
+                                : ApiPaths.announce,
+                            payload,
+                          );
+                          if (res != null) {
+                            if (c.mounted) Navigator.of(c).pop();
+                            message(
+                              safeStr(
+                                res['message'],
+                                isEdit
+                                    ? '公告已更新并发送站内通知'
+                                    : (pubText.isNotEmpty
+                                          ? '定时公告已创建'
+                                          : '公告已发布并发送站内通知'),
+                              ),
+                            );
+                          } else if (c.mounted) {
+                            setModalState(() {
+                              busy = false;
+                              errMsg = lastSubmitError.isNotEmpty
+                                  ? lastSubmitError
+                                  : '提交失败，请稍后重试';
+                            });
+                          }
+                        },
+                ),
+              ],
+            );
+          },
         ),
       );
     } finally {
@@ -4148,9 +4897,10 @@ extension Resources on _Campus {
       await Future<void>.delayed(const Duration(milliseconds: 400));
       titleCtrl.dispose();
       bodyCtrl.dispose();
-      gradeCtrl.dispose();
+      changeNoteCtrl.dispose();
       pubCtrl.dispose();
       expCtrl.dispose();
+      pinExpCtrl.dispose();
     }
   }
 

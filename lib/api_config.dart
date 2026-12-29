@@ -87,8 +87,11 @@ class ApiPaths {
   static const String repair = 'repair';
   static const String repairAction = 'repair/action';
   static const String repairRate = 'repair/rate';
+  static const String notificationList = 'notification/list';
   static const String notificationRead = 'notification/read';
+  static const String notificationPreference = 'notification/preference';
   static const String announce = 'announce';
+  static const String announceAction = 'announce/action';
   static const String announceUpdate = 'announce/update';
   static const String announceDelete = 'announce/delete';
   static const String evacuationPlan = 'evacuation/plan';
