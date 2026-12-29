@@ -325,7 +325,20 @@ sealed class SqliteDatabase : ICampusDatabase {
                     Urgency TEXT NOT NULL DEFAULT '一般',
                     PhotoData TEXT NOT NULL DEFAULT '',
                     Rating INTEGER NOT NULL DEFAULT 0,
-                    Feedback TEXT NOT NULL DEFAULT ''
+                    Feedback TEXT NOT NULL DEFAULT '',
+                    AssigneeId TEXT NOT NULL DEFAULT '',
+                    AcceptedAt TEXT NOT NULL DEFAULT '',
+                    StartedAt TEXT NOT NULL DEFAULT '',
+                    CompletedAt TEXT NOT NULL DEFAULT '',
+                    ConfirmedAt TEXT NOT NULL DEFAULT '',
+                    ConfirmedBy TEXT NOT NULL DEFAULT '',
+                    ImpactScope TEXT NOT NULL DEFAULT 'room',
+                    StatusReason TEXT NOT NULL DEFAULT '',
+                    RatingSource TEXT NOT NULL DEFAULT '',
+                    RatingReply TEXT NOT NULL DEFAULT '',
+                    RatingReplyBy TEXT NOT NULL DEFAULT '',
+                    RatingReplyAt TEXT NOT NULL DEFAULT '',
+                    Version INTEGER NOT NULL DEFAULT 1
                 )
                 """);
             if (!HasColumn("Repairs", "ExpectedEnd")) {
@@ -346,6 +359,65 @@ sealed class SqliteDatabase : ICampusDatabase {
             if (!HasColumn("Repairs", "Feedback")) {
                 Execute("ALTER TABLE Repairs ADD COLUMN Feedback TEXT NOT NULL DEFAULT ''");
             }
+            if (!HasColumn("Repairs", "AssigneeId")) Execute("ALTER TABLE Repairs ADD COLUMN AssigneeId TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "AcceptedAt")) Execute("ALTER TABLE Repairs ADD COLUMN AcceptedAt TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "StartedAt")) Execute("ALTER TABLE Repairs ADD COLUMN StartedAt TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "CompletedAt")) Execute("ALTER TABLE Repairs ADD COLUMN CompletedAt TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "ConfirmedAt")) Execute("ALTER TABLE Repairs ADD COLUMN ConfirmedAt TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "ConfirmedBy")) Execute("ALTER TABLE Repairs ADD COLUMN ConfirmedBy TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "ImpactScope")) Execute("ALTER TABLE Repairs ADD COLUMN ImpactScope TEXT NOT NULL DEFAULT 'room'");
+            if (!HasColumn("Repairs", "StatusReason")) Execute("ALTER TABLE Repairs ADD COLUMN StatusReason TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "RatingSource")) Execute("ALTER TABLE Repairs ADD COLUMN RatingSource TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "RatingReply")) Execute("ALTER TABLE Repairs ADD COLUMN RatingReply TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "RatingReplyBy")) Execute("ALTER TABLE Repairs ADD COLUMN RatingReplyBy TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "RatingReplyAt")) Execute("ALTER TABLE Repairs ADD COLUMN RatingReplyAt TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "Version")) Execute("ALTER TABLE Repairs ADD COLUMN Version INTEGER NOT NULL DEFAULT 1");
+
+            Execute("""
+                CREATE TABLE IF NOT EXISTS RepairEvents (
+                    Id TEXT PRIMARY KEY,
+                    RepairId TEXT NOT NULL,
+                    EventType TEXT NOT NULL,
+                    FromStatus TEXT NOT NULL DEFAULT '',
+                    ToStatus TEXT NOT NULL DEFAULT '',
+                    Actor TEXT NOT NULL,
+                    ActorRole TEXT NOT NULL DEFAULT '',
+                    Note TEXT NOT NULL DEFAULT '',
+                    Created TEXT NOT NULL
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_RepairEvents_Repair ON RepairEvents(RepairId, Created)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS RepairMessages (
+                    Id TEXT PRIMARY KEY,
+                    RepairId TEXT NOT NULL,
+                    Author TEXT NOT NULL,
+                    AuthorRole TEXT NOT NULL DEFAULT '',
+                    Body TEXT NOT NULL,
+                    Created TEXT NOT NULL
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_RepairMessages_Repair ON RepairMessages(RepairId, Created)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS RepairFollowers (
+                    Id TEXT PRIMARY KEY,
+                    RepairId TEXT NOT NULL,
+                    AccountId TEXT NOT NULL,
+                    Created TEXT NOT NULL
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_RepairFollowers_Repair ON RepairFollowers(RepairId)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS RepairPhotos (
+                    Id TEXT PRIMARY KEY,
+                    RepairId TEXT NOT NULL,
+                    Kind TEXT NOT NULL DEFAULT 'after',
+                    Uploader TEXT NOT NULL,
+                    PhotoData TEXT NOT NULL,
+                    Created TEXT NOT NULL
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_RepairPhotos_Repair ON RepairPhotos(RepairId)");
 
             Execute("""
                 CREATE TABLE IF NOT EXISTS Announcements (

@@ -1706,9 +1706,14 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       'stage1MigrationReport': null,
       'stage2MigrationReport': null,
       'stage3MigrationSummary': null,
+      'stage4MigrationSummary': null,
       'bookingEvents': const [],
       'bookingTemplates': const [],
       'myBookingStats': null,
+      'repairEvents': const [],
+      'repairMessages': const [],
+      'repairMaintainers': const [],
+      'maintainerStats': const [],
       'pendingAdminActions': const [],
       'permissionRegistry': const [],
       'myPermissionGrants': const [],
@@ -2242,6 +2247,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   /// 预约审核页勾选的待审核申请。
   final Set<String> _bookingSelection = {};
   String _bookingStatusFilter = '全部';
+  String _repairViewTab = 'pool';
   bool _batchReviewing = false;
 
   /// 二级页之间跳转的历史，返回时逐层回退；回到场景时清空。

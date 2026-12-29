@@ -82,7 +82,8 @@ sealed class MySqlDatabase : ICampusDatabase {
     static readonly string[] OrderedTables = [
         "Departments", "Users", "AccountDepartments", "PermissionGrants", "PendingAdminActions",
         "StudentRosters", "RegistrationReviews", "CredentialIssues", "UserSessions", "ProfileChangeRequests",
-        "Buildings", "Rooms", "Classes", "Courses", "Bookings", "BookingEvents", "BookingTemplates", "Repairs", "Announcements",
+        "Buildings", "Rooms", "Classes", "Courses", "Bookings", "BookingEvents", "BookingTemplates",
+        "Repairs", "RepairEvents", "RepairMessages", "RepairFollowers", "RepairPhotos", "Announcements",
         "EvacuationPlans", "CalendarEvents", "Waitlists", "Notifications", "AuditLogs", "SemesterArchives", "ApiKeys", "Meta"
     ];
 
@@ -353,6 +354,19 @@ sealed class MySqlDatabase : ICampusDatabase {
                     PhotoData MEDIUMTEXT,
                     Rating INT NOT NULL DEFAULT 0,
                     Feedback VARCHAR(500) NOT NULL DEFAULT '',
+                    AssigneeId VARCHAR(64) NOT NULL DEFAULT '',
+                    AcceptedAt VARCHAR(64) NOT NULL DEFAULT '',
+                    StartedAt VARCHAR(64) NOT NULL DEFAULT '',
+                    CompletedAt VARCHAR(64) NOT NULL DEFAULT '',
+                    ConfirmedAt VARCHAR(64) NOT NULL DEFAULT '',
+                    ConfirmedBy VARCHAR(64) NOT NULL DEFAULT '',
+                    ImpactScope VARCHAR(32) NOT NULL DEFAULT 'room',
+                    StatusReason VARCHAR(300) NOT NULL DEFAULT '',
+                    RatingSource VARCHAR(32) NOT NULL DEFAULT '',
+                    RatingReply VARCHAR(500) NOT NULL DEFAULT '',
+                    RatingReplyBy VARCHAR(64) NOT NULL DEFAULT '',
+                    RatingReplyAt VARCHAR(64) NOT NULL DEFAULT '',
+                    Version INT NOT NULL DEFAULT 1,
                     CONSTRAINT FK_Repairs_Buildings FOREIGN KEY (Building) REFERENCES Buildings(Id),
                     CONSTRAINT FK_Repairs_Users FOREIGN KEY (Owner) REFERENCES Users(Name)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
@@ -363,6 +377,65 @@ sealed class MySqlDatabase : ICampusDatabase {
             if (!HasColumn("Repairs", "PhotoData")) Execute("ALTER TABLE Repairs ADD COLUMN PhotoData MEDIUMTEXT");
             if (!HasColumn("Repairs", "Rating")) Execute("ALTER TABLE Repairs ADD COLUMN Rating INT NOT NULL DEFAULT 0");
             if (!HasColumn("Repairs", "Feedback")) Execute("ALTER TABLE Repairs ADD COLUMN Feedback VARCHAR(500) NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "AssigneeId")) Execute("ALTER TABLE Repairs ADD COLUMN AssigneeId VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "AcceptedAt")) Execute("ALTER TABLE Repairs ADD COLUMN AcceptedAt VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "StartedAt")) Execute("ALTER TABLE Repairs ADD COLUMN StartedAt VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "CompletedAt")) Execute("ALTER TABLE Repairs ADD COLUMN CompletedAt VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "ConfirmedAt")) Execute("ALTER TABLE Repairs ADD COLUMN ConfirmedAt VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "ConfirmedBy")) Execute("ALTER TABLE Repairs ADD COLUMN ConfirmedBy VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "ImpactScope")) Execute("ALTER TABLE Repairs ADD COLUMN ImpactScope VARCHAR(32) NOT NULL DEFAULT 'room'");
+            if (!HasColumn("Repairs", "StatusReason")) Execute("ALTER TABLE Repairs ADD COLUMN StatusReason VARCHAR(300) NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "RatingSource")) Execute("ALTER TABLE Repairs ADD COLUMN RatingSource VARCHAR(32) NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "RatingReply")) Execute("ALTER TABLE Repairs ADD COLUMN RatingReply VARCHAR(500) NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "RatingReplyBy")) Execute("ALTER TABLE Repairs ADD COLUMN RatingReplyBy VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "RatingReplyAt")) Execute("ALTER TABLE Repairs ADD COLUMN RatingReplyAt VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Repairs", "Version")) Execute("ALTER TABLE Repairs ADD COLUMN Version INT NOT NULL DEFAULT 1");
+
+            Execute("""
+                CREATE TABLE IF NOT EXISTS RepairEvents (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    RepairId VARCHAR(64) NOT NULL,
+                    EventType VARCHAR(64) NOT NULL,
+                    FromStatus VARCHAR(32) NOT NULL DEFAULT '',
+                    ToStatus VARCHAR(32) NOT NULL DEFAULT '',
+                    Actor VARCHAR(64) NOT NULL,
+                    ActorRole VARCHAR(32) NOT NULL DEFAULT '',
+                    Note VARCHAR(500) NOT NULL DEFAULT '',
+                    Created VARCHAR(64) NOT NULL,
+                    KEY IDX_RepairEvents_Repair (RepairId, Created)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS RepairMessages (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    RepairId VARCHAR(64) NOT NULL,
+                    Author VARCHAR(64) NOT NULL,
+                    AuthorRole VARCHAR(32) NOT NULL DEFAULT '',
+                    Body VARCHAR(500) NOT NULL,
+                    Created VARCHAR(64) NOT NULL,
+                    KEY IDX_RepairMessages_Repair (RepairId, Created)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS RepairFollowers (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    RepairId VARCHAR(64) NOT NULL,
+                    AccountId VARCHAR(64) NOT NULL,
+                    Created VARCHAR(64) NOT NULL,
+                    KEY IDX_RepairFollowers_Repair (RepairId)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS RepairPhotos (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    RepairId VARCHAR(64) NOT NULL,
+                    Kind VARCHAR(32) NOT NULL DEFAULT 'after',
+                    Uploader VARCHAR(64) NOT NULL,
+                    PhotoData MEDIUMTEXT NOT NULL,
+                    Created VARCHAR(64) NOT NULL,
+                    KEY IDX_RepairPhotos_Repair (RepairId)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
 
             Execute("""
                 CREATE TABLE IF NOT EXISTS Announcements (

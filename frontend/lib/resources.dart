@@ -6758,12 +6758,39 @@ extension Resources on _Campus {
                 if (e.statusCode == 409 && e.data['duplicate'] == true) {
                   release();
                   if (c.mounted) setModalState(() => busy = false);
-                  final proceed = await confirmAction(
-                    title: '检测到同位置未完成工单',
-                    body: e.message,
-                    confirmText: '仍然提交',
+                  final existingId = safeStr(e.data['existingId']);
+                  final choice = await showGlassModal<String>(
+                    builder: (dc) => GlassDialog(
+                      maxWidth: 440,
+                      title: '检测到同位置未完成工单',
+                      content: label(e.message, size: 13.5, color: pal.ink),
+                      actions: [
+                        GlassButton(
+                          text: '取消',
+                          onPressed: () => Navigator.pop(dc, 'cancel'),
+                        ),
+                        if (existingId.isNotEmpty)
+                          GlassButton(
+                            primary: true,
+                            text: '关注现有工单',
+                            onPressed: () => Navigator.pop(dc, 'follow'),
+                          ),
+                        GlassButton(
+                          text: '仍然新建',
+                          onPressed: () => Navigator.pop(dc, 'create'),
+                        ),
+                      ],
+                    ),
                   );
-                  if (proceed && c.mounted) {
+                  if (choice == 'follow' && existingId.isNotEmpty && c.mounted) {
+                    if (await submit(ApiPaths.repairAction, {
+                      'id': existingId,
+                      'action': 'follow',
+                    })) {
+                      if (c.mounted) Navigator.of(c).pop();
+                      message('已关注现有报修工单，后续维修进度将同步通知您');
+                    }
+                  } else if (choice == 'create' && c.mounted) {
                     await sendTicket(allowDuplicate: true);
                   }
                   return;
@@ -6956,15 +6983,16 @@ extension Resources on _Campus {
   }
 
   Future<void> rateRepair(RowData r) async {
-    int stars = 5;
-    final fbCtrl = TextEditingController();
+    // B2: 不默认预选 5 星，强制报修人主动选择星级；支持 7 天内修改已有评价
+    int stars = safeInt(r['rating']).clamp(0, 5);
+    final fbCtrl = TextEditingController(text: safeStr(r['feedback']));
     bool busy = false;
     try {
       await showGlassModal(
         builder: (c) => StatefulBuilder(
           builder: (c, setModalState) => GlassDialog(
             maxWidth: 440,
-            title: '维修满意度评价',
+            title: safeInt(r['rating']) > 0 ? '修改维修满意度评价' : '维修满意度评价',
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -6992,6 +7020,10 @@ extension Resources on _Campus {
                       ),
                   ],
                 ),
+                if (stars == 0)
+                  Center(
+                    child: label('请点击星级进行评分（1-5 星）', size: 12.5, color: pal.warnColor),
+                  ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: fbCtrl,
@@ -7012,18 +7044,19 @@ extension Resources on _Campus {
               GlassButton(
                 primary: true,
                 text: busy ? '提交中…' : '提交评价',
-                onPressed: busy
+                onPressed: busy || stars == 0
                     ? null
                     : () async {
                         setModalState(() => busy = true);
-                        final ok = await submit(ApiPaths.repairRate, {
+                        final res = await submitForResult(ApiPaths.repairRate, {
                           'id': r['id'],
+                          'action': 'rate',
                           'rating': stars,
                           'feedback': fbCtrl.text.trim(),
                         });
-                        if (ok) {
+                        if (res != null) {
                           if (c.mounted) Navigator.of(c).pop();
-                          message('感谢您的 $stars 星评价');
+                          message(safeStr(res['message'], '感谢您的 $stars 星评价'));
                         } else if (c.mounted) {
                           setModalState(() => busy = false);
                         }
@@ -7038,7 +7071,7 @@ extension Resources on _Campus {
     }
   }
 
-  Future<void> startRepairProcessing(RowData r) async {
+  Future<void> startRepairProcessing(RowData r, {bool isExtend = false}) async {
     final now = campusNow;
     String fmt(DateTime dt) =>
         '${day(dt)}T${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:00+08:00';
@@ -7048,8 +7081,15 @@ extension Resources on _Campus {
       fmt(now.add(const Duration(hours: 8))): '约 8 小时后恢复',
       fmt(now.add(const Duration(hours: 24))): '约 24 小时后恢复',
     };
+    final hasRoom = safeStr(r['room']).isNotEmpty;
+    final scopeOpts = <String, String>{
+      if (hasRoom) 'room': '封锁本教室（不可预约）',
+      'building': '封锁整栋楼（高危/水电主干）',
+      'none': '不封锁空间（轻微故障不影响上课预约）',
+    };
+    final curScope = safeStr(r['impactScope'], hasRoom ? 'room' : 'building');
     final f = await form(
-      '开始维修 · 设定预计恢复时间',
+      isExtend ? '更新预计恢复时间（延期）' : '开始维修 · 设定恢复时间与影响范围',
       [
         _Field(
           'expectedEnd',
@@ -7057,27 +7097,344 @@ extension Resources on _Campus {
           initial: opts.keys.elementAt(1),
           options: opts,
         ),
+        _Field(
+          'impactScope',
+          '空间封锁影响范围',
+          initial: scopeOpts.containsKey(curScope) ? curScope : scopeOpts.keys.first,
+          options: scopeOpts,
+        ),
+        if (isExtend)
+          const _Field('reason', '延期原因说明（必填，2-300字）', maxLength: 300, maxLines: 2),
       ],
-      action: '确认开始处理',
+      action: isExtend ? '确认延期' : '确认开始处理',
     );
     if (f != null) {
-      await submit(ApiPaths.adminRepair, {
+      final res = await submitForResult(ApiPaths.adminRepair, {
         'id': r['id'],
-        'status': '处理中',
+        'action': isExtend ? 'extend' : 'start',
         'expectedEnd': f['expectedEnd'],
+        'impactScope': f['impactScope'],
+        if (isExtend) 'reason': safeStr(f['reason']).trim(),
       });
+      if (res != null) {
+        message(safeStr(res['message'], isExtend ? '已更新延期' : '已开始处理'));
+      }
+    }
+  }
+
+  Future<void> _openRepairDetailModal(RowData r) async {
+    final rid = safeStr(r['id']);
+    final locText = safeStr(r['room']).isEmpty
+        ? buildingName(safeStr(r['building']))
+        : roomName(safeStr(r['room']));
+    final msgCtrl = TextEditingController();
+    bool sending = false;
+    try {
+      await showGlassModal<void>(
+        builder: (c) => ValueListenableBuilder<int>(
+          valueListenable: dataRevision,
+          builder: (c, _, __) => StatefulBuilder(
+            builder: (c, setM) {
+              final live = rows('repairs').firstWhere(
+                (x) => safeStr(x['id']) == rid,
+                orElse: () => r,
+              );
+              final msgs = rows('repairMessages')
+                  .where((m) => safeStr(m['repairId']) == rid)
+                  .toList();
+              final events = rows('repairEvents')
+                  .where((e) => safeStr(e['repairId']) == rid)
+                  .toList();
+              final extraPhotos = (live['extraPhotos'] as List? ?? const [])
+                  .whereType<Map>()
+                  .map((e) => Map<String, dynamic>.from(e))
+                  .toList();
+              final actions = (live['allowedActions'] as List? ?? const [])
+                  .map((e) => e.toString())
+                  .toSet();
+              return GlassDialog(
+                maxWidth: 560,
+                title: '工单详情与留言 · $locText',
+                content: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    label(
+                      '${safeStr(live['category'])} · ${safeStr(live['urgency'])} · ${safeStr(live['status'])}'
+                      '${safeStr(live['assigneeName']).isNotEmpty ? ' · 处理人：${safeStr(live['assigneeName'])}' : ' · 待认领'}',
+                      size: 13.5,
+                      weight: FontWeight.w700,
+                    ),
+                    const SizedBox(height: 4),
+                    label(safeStr(live['note']), size: 13.5, color: pal.ink),
+                    if (safeStr(live['reporterPhone']).isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      label(
+                        '报修人：${safeStr(live['reporterName'])}（${safeStr(live['reporterOrg'])}）· 联系电话：${safeStr(live['reporterPhone'])}',
+                        size: 12.5,
+                        color: pal.accent,
+                        weight: FontWeight.w600,
+                      ),
+                    ],
+                    if (extraPhotos.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final (idx, p) in extraPhotos.indexed)
+                            GlassButton(
+                              compact: true,
+                              icon: Icons.photo_outlined,
+                              text: safeStr(p['kind']) == 'after'
+                                  ? '完工照 ${idx + 1}'
+                                  : '补充照 ${idx + 1}',
+                              onPressed: () async {
+                                try {
+                                  final res = await api.getJson(ApiPaths.repairPhoto, {
+                                    'id': rid,
+                                    'photoId': safeStr(p['id']),
+                                  });
+                                  final bytes = _decodeDataUrlImage(safeStr(res['photoData']));
+                                  if (bytes == null || !mounted) return;
+                                  await showGlassModal<void>(
+                                    builder: (pc) => GlassDialog(
+                                      maxWidth: 520,
+                                      title: safeStr(p['kind']) == 'after' ? '完工现场照片' : '故障补充照片',
+                                      content: ClipRRect(
+                                        borderRadius: BorderRadius.circular(12),
+                                        child: Image.memory(bytes, fit: BoxFit.contain),
+                                      ),
+                                      actions: [
+                                        GlassButton(primary: true, text: '关闭', onPressed: () => Navigator.pop(pc)),
+                                      ],
+                                    ),
+                                  );
+                                } catch (e) {
+                                  message(e.toString().replaceFirst('Exception: ', ''));
+                                }
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
+                    Divider(color: pal.line),
+                    label('工单留言（${msgs.length}）', size: 13, weight: FontWeight.w700),
+                    const SizedBox(height: 4),
+                    if (msgs.isEmpty)
+                      label('暂无留言', size: 12.5, color: pal.muted)
+                    else
+                      for (final m in msgs)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 5),
+                          child: label(
+                            '${safeStr(m['author'])}：${safeStr(m['body'])}（${formatTimestamp(m['created'])}）',
+                            size: 12.5,
+                            color: pal.ink,
+                          ),
+                        ),
+                    if (actions.contains('message')) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: msgCtrl,
+                              maxLength: 500,
+                              decoration: const InputDecoration(
+                                labelText: '发送留言给报修人/处理人',
+                                counterText: '',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          GlassButton(
+                            compact: true,
+                            primary: true,
+                            text: sending ? '发送中' : '发送',
+                            onPressed: sending
+                                ? null
+                                : () async {
+                                    final body = msgCtrl.text.trim();
+                                    if (body.isEmpty) return;
+                                    setM(() => sending = true);
+                                    final res = await submitForResult(ApiPaths.repairAction, {
+                                      'id': rid,
+                                      'action': 'message',
+                                      'body': body,
+                                    });
+                                    if (!c.mounted) return;
+                                    setM(() => sending = false);
+                                    if (res != null) msgCtrl.clear();
+                                  },
+                          ),
+                        ],
+                      ),
+                    ],
+                    Divider(color: pal.line),
+                    label('流转时间线（${events.length}）', size: 13, weight: FontWeight.w700),
+                    const SizedBox(height: 4),
+                    for (final ev in events.take(12))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: label(
+                          '${formatTimestamp(ev['created'])} · ${safeStr(ev['actor'])} · ${safeStr(ev['fromStatus'], '新建')} → ${safeStr(ev['toStatus'])}'
+                          '${safeStr(ev['note']).isNotEmpty ? '（${safeStr(ev['note'])}）' : ''}',
+                          size: 12,
+                          color: pal.muted,
+                          tabularFigures: true,
+                        ),
+                      ),
+                  ],
+                ),
+                actions: [
+                  GlassButton(primary: true, text: '关闭', onPressed: () => Navigator.pop(c)),
+                ],
+              );
+            },
+          ),
+        ),
+      );
+    } finally {
+      msgCtrl.dispose();
+    }
+  }
+
+  Future<void> _openMaintainerStatsModal() async {
+    final stats = rows('maintainerStats');
+    await showGlassModal<void>(
+      builder: (c) => GlassDialog(
+        maxWidth: 540,
+        title: '维修专员个人绩效统计',
+        content: stats.isEmpty
+            ? label('暂无维修专员统计数据', color: pal.muted)
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final s in stats)
+                    Container(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      decoration: BoxDecoration(
+                        border: Border(bottom: BorderSide(color: pal.line, width: 0.6)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          label(
+                            '${safeStr(s['realName'])}（${safeStr(s['accountId'])}）',
+                            weight: FontWeight.w700,
+                          ),
+                          label(
+                            '处理中 ${safeInt(s['activeCount'])} · 完工 ${safeInt(s['completedCount'])} · 平均耗时 ${s['avgHours'] ?? 0}h'
+                            ' · 均分 ${s['avgRating'] ?? 0}★（${safeInt(s['ratedCount'])}评） · 退单 ${safeInt(s['returnCount'])} · 超期 ${safeInt(s['overdueCount'])}',
+                            size: 12.5,
+                            color: pal.muted,
+                            tabularFigures: true,
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+        actions: [
+          GlassButton(primary: true, text: '关闭', onPressed: () => Navigator.pop(c)),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pickMaintainerForRepair(RowData r, String action) async {
+    final maintainers = rows('repairMaintainers');
+    if (maintainers.isEmpty) {
+      message('当前暂无可指派的启用中维修专员');
+      return;
+    }
+    final opts = {
+      for (final m in maintainers)
+        safeStr(m['id']): '${safeStr(m['name'])}（${safeStr(m['id'])}）',
+    };
+    final f = await form(
+      action == 'dispatch' ? '派单指定处理人' : '转派工单给其他处理人',
+      [
+        _Field('assigneeId', '目标处理人', initial: opts.keys.first, options: opts),
+        if (action == 'transfer')
+          const _Field('reason', '转派说明（选填）', optional: true, maxLength: 300),
+      ],
+      action: action == 'dispatch' ? '确认派单' : '确认转派',
+    );
+    if (f == null) return;
+    final res = await submitForResult(ApiPaths.adminRepair, {
+      'id': r['id'],
+      'action': action,
+      'assigneeId': f['assigneeId'],
+      if (action == 'transfer') 'reason': safeStr(f['reason']).trim(),
+    });
+    if (res != null) {
+      message(safeStr(res['message'], '操作成功'));
     }
   }
 
   Widget repairsPage() {
     final me = safeStr(data?['user']).toLowerCase();
+    final allRepairs = rows('repairs');
+    final filteredRepairs = !canManageRepairs
+        ? allRepairs
+        : allRepairs.where((r) {
+            if (_repairViewTab == 'pool') {
+              return safeStr(r['status']) == '待处理' && r['inMyScope'] == true;
+            }
+            if (_repairViewTab == 'mine') {
+              return safeStr(r['assigneeId']).toLowerCase() == me ||
+                  safeStr(r['owner']).toLowerCase() == me;
+            }
+            return true;
+          }).toList();
+
     return section(
       canManageRepairs
-          ? '报修工单管理'
+          ? '维修专员工作台'
           : (seesAllRepairs ? '全校报修工单' : '我的设施报修'),
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (signed && canManageRepairs) ...[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  GlassButton(
+                    compact: true,
+                    primary: _repairViewTab == 'pool',
+                    text:
+                        '待认领（${allRepairs.where((r) => safeStr(r['status']) == '待处理' && r['inMyScope'] == true).length}）',
+                    onPressed: () => updateView(() => _repairViewTab = 'pool'),
+                  ),
+                  GlassButton(
+                    compact: true,
+                    primary: _repairViewTab == 'mine',
+                    text:
+                        '我的工单（${allRepairs.where((r) => safeStr(r['assigneeId']).toLowerCase() == me || safeStr(r['owner']).toLowerCase() == me).length}）',
+                    onPressed: () => updateView(() => _repairViewTab = 'mine'),
+                  ),
+                  GlassButton(
+                    compact: true,
+                    primary: _repairViewTab == 'all',
+                    text: '全部（${allRepairs.length}）',
+                    onPressed: () => updateView(() => _repairViewTab = 'all'),
+                  ),
+                  GlassButton(
+                    compact: true,
+                    icon: Icons.bar_chart_rounded,
+                    text: '绩效统计',
+                    onPressed: _openMaintainerStatsModal,
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (!signed)
             GlassEmptyState(
               icon: Icons.handyman_rounded,
@@ -7086,15 +7443,19 @@ extension Resources on _Campus {
               actionIcon: Icons.login_rounded,
               onAction: account,
             )
-          else if (rows('repairs').isEmpty)
+          else if (filteredRepairs.isEmpty)
             GlassEmptyState(
               icon: Icons.verified_rounded,
-              title: isReadOnlyObserver ? '当前账号为只读观察员模式' : '当前暂无报修工单',
+              title: isReadOnlyObserver
+                  ? '当前账号为只读观察员模式'
+                  : (canManageRepairs && _repairViewTab == 'pool'
+                        ? '您负责的工种与楼栋暂无待认领工单'
+                        : '当前暂无报修工单'),
               actionText: isReadOnlyObserver ? null : '新建设施报修',
               actionIcon: isReadOnlyObserver ? null : Icons.add_rounded,
               onAction: isReadOnlyObserver ? null : newRepair,
             ),
-          for (final r in rows('repairs').reversed)
+          for (final r in filteredRepairs)
             Builder(
               builder: (_) {
                 final st = safeStr(r['status']);
@@ -7104,11 +7465,21 @@ extension Resources on _Campus {
                 final hasPhoto = r['hasPhoto'] == true;
                 final rating = safeInt(r['rating']).clamp(0, 5);
                 final feedback = safeStr(r['feedback']);
-                final owner = safeStr(r['owner']);
-                final canRate =
-                    st == '已完成' &&
-                    rating == 0 &&
-                    (admin || (me.isNotEmpty && owner.toLowerCase() == me));
+                final ratingReply = safeStr(r['ratingReply']);
+                final assigneeName = safeStr(r['assigneeName']);
+                final reporterName = safeStr(r['reporterName'], safeStr(r['owner']));
+                final reporterOrg = safeStr(r['reporterOrg']);
+                final reporterPhone = safeStr(r['reporterPhone']);
+                final statusReason = safeStr(r['statusReason']);
+                final overdue = r['overdue'] == true;
+                final impact = safeStr(r['impactScope'], 'room');
+                final impactText = impact == 'building'
+                    ? '封锁整楼'
+                    : (impact == 'none' ? '不封锁' : '封锁教室');
+                final followerCnt = safeInt(r['followerCount']);
+                final allowed = (r['allowedActions'] as List? ?? const [])
+                    .map((e) => e.toString())
+                    .toSet();
                 final locText = safeStr(r['room']).isEmpty
                     ? buildingName(safeStr(r['building']))
                     : roomName(safeStr(r['room']));
@@ -7119,135 +7490,354 @@ extension Resources on _Campus {
                   decoration: BoxDecoration(
                     color: pal.inputFill,
                     borderRadius: BorderRadius.circular(HigTokens.rCard),
-                    border: Border.all(color: pal.glassBorder),
+                    border: Border.all(
+                      color: overdue
+                          ? pal.busyColor.withValues(alpha: 0.55)
+                          : pal.glassBorder,
+                    ),
                   ),
-                  child: Row(
+                  child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Container(
-                        width: 38,
-                        height: 38,
-                        decoration: BoxDecoration(
-                          color: pal.accentSoft,
-                          borderRadius: BorderRadius.circular(11),
-                        ),
-                        alignment: Alignment.center,
-                        child: Icon(
-                          Icons.handyman_rounded,
-                          size: 19,
-                          color: pal.accent,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: pal.accentSoft,
-                                    borderRadius: BorderRadius.circular(7),
-                                  ),
-                                  child: Text(
-                                    cat,
-                                    style: TextStyle(
-                                      fontSize: HigTokens.footnote,
-                                      fontWeight: FontWeight.w600,
-                                      color: pal.ink,
-                                    ),
-                                  ),
-                                ),
-                                if (urg != '一般')
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 7,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: pal.busyColor.withValues(alpha: 0.14),
-                                      borderRadius: BorderRadius.circular(7),
-                                    ),
-                                    child: Text(
-                                      urg,
-                                      style: TextStyle(
-                                        fontSize: HigTokens.footnote,
-                                        fontWeight: FontWeight.w700,
-                                        color: pal.busyColor,
-                                      ),
-                                    ),
-                                  ),
-                                label(
-                                  safeStr(r['note']),
-                                  weight: FontWeight.w600,
-                                ),
-                              ],
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: pal.accentSoft,
+                              borderRadius: BorderRadius.circular(7),
                             ),
-                            const SizedBox(height: 5),
-                            label(
-                              '$locText · $st'
-                              '${st == '处理中' && exp.isNotEmpty ? ' · 预计恢复 $exp' : ''}'
-                              ' · ${formatTimestamp(r['created'])} · $owner',
-                              size: 13,
-                              color: pal.muted,
-                              tabularFigures: true,
-                            ),
-                            if (rating > 0) ...[
-                              const SizedBox(height: 5),
-                              label(
-                                '${'★' * rating}${'☆' * (5 - rating)} ($rating/5)${feedback.isNotEmpty ? ' · $feedback' : ''}',
-                                size: 13,
+                            child: Text(
+                              cat,
+                              style: TextStyle(
+                                fontSize: HigTokens.footnote,
+                                fontWeight: FontWeight.w600,
                                 color: pal.ink,
-                                weight: FontWeight.w600,
                               ),
-                            ],
-                            if (hasPhoto) ...[
-                              const SizedBox(height: 8),
-                              GlassButton(
-                                compact: true,
-                                icon: Icons.photo_outlined,
-                                text: '查看现场照片',
-                                onPressed: () => _loadAndPreviewRepairPhoto(
-                                  safeStr(r['id']),
-                                  '$locText · ${safeStr(r['note'])}',
+                            ),
+                          ),
+                          if (urg != '一般')
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: pal.busyColor.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(7),
+                              ),
+                              child: Text(
+                                urg,
+                                style: TextStyle(
+                                  fontSize: HigTokens.footnote,
+                                  fontWeight: FontWeight.w700,
+                                  color: pal.busyColor,
                                 ),
                               ),
-                            ],
-                          ],
-                        ),
+                            ),
+                          if (overdue)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: pal.busyColor,
+                                borderRadius: BorderRadius.circular(7),
+                              ),
+                              child: const Text(
+                                '已超期',
+                                style: TextStyle(
+                                  fontSize: HigTokens.footnote,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          label(safeStr(r['note']), weight: FontWeight.w700),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      if (canManageRepairs && st != '已完成')
-                        GlassButton(
-                          compact: true,
-                          primary: true,
-                          text: st == '待处理' ? '开始处理' : '标记完成',
-                          onPressed: () {
-                            if (st == '待处理') {
-                              startRepairProcessing(r);
-                            } else {
-                              submit(ApiPaths.adminRepair, {
-                                'id': r['id'],
-                                'status': '已完成',
-                              });
-                            }
-                          },
-                        )
-                      else if (canRate)
-                        GlassButton(
-                          compact: true,
-                          icon: Icons.star_outline_rounded,
-                          text: '评价',
-                          onPressed: () => rateRepair(r),
+                      const SizedBox(height: 5),
+                      label(
+                        '$locText · $st · $impactText'
+                        '${assigneeName.isNotEmpty ? ' · 处理人：$assigneeName' : ' · 待认领'}'
+                        '${exp.isNotEmpty ? ' · 预计恢复 $exp' : ''}'
+                        '${followerCnt > 0 ? ' · $followerCnt人关注' : ''}',
+                        size: 13,
+                        color: pal.muted,
+                        tabularFigures: true,
+                      ),
+                      label(
+                        '报修人：$reporterName${reporterOrg.isNotEmpty ? '（$reporterOrg）' : ''}'
+                        '${reporterPhone.isNotEmpty ? ' · 电话 $reporterPhone' : ''}'
+                        ' · ${formatTimestamp(r['created'])}',
+                        size: 12.5,
+                        color: pal.muted,
+                        tabularFigures: true,
+                      ),
+                      if (statusReason.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        label('说明：$statusReason', size: 12.5, color: pal.warnColor),
+                      ],
+                      if (rating > 0) ...[
+                        const SizedBox(height: 4),
+                        label(
+                          '${'★' * rating}${'☆' * (5 - rating)} ($rating/5)${feedback.isNotEmpty ? ' · $feedback' : ''}',
+                          size: 13,
+                          color: pal.ink,
+                          weight: FontWeight.w600,
                         ),
+                      ],
+                      if (ratingReply.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        label('维修方回应：$ratingReply', size: 12.5, color: pal.accent),
+                      ],
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          if (allowed.contains('accept'))
+                            GlassButton(
+                              compact: true,
+                              primary: true,
+                              text: '认领接单',
+                              onPressed: () async {
+                                final res = await submitForResult(ApiPaths.adminRepair, {
+                                  'id': r['id'],
+                                  'action': 'accept',
+                                });
+                                if (res != null) message(safeStr(res['message'], '已认领接单'));
+                              },
+                            ),
+                          if (allowed.contains('start'))
+                            GlassButton(
+                              compact: true,
+                              primary: true,
+                              text: '开始处理',
+                              onPressed: () => startRepairProcessing(r),
+                            ),
+                          if (allowed.contains('complete'))
+                            GlassButton(
+                              compact: true,
+                              primary: true,
+                              text: '提交完工',
+                              onPressed: () async {
+                                final f = await form(
+                                  '提交维修完工（等待报修人验收）',
+                                  const [
+                                    _Field('reason', '修复情况说明（选填）', optional: true, maxLength: 300),
+                                  ],
+                                  action: '确认完工',
+                                );
+                                if (f == null) return;
+                                final res = await submitForResult(ApiPaths.adminRepair, {
+                                  'id': r['id'],
+                                  'action': 'complete',
+                                  'reason': safeStr(f['reason']).trim(),
+                                });
+                                if (res != null) message(safeStr(res['message'], '已提交完工待验收'));
+                              },
+                            ),
+                          if (allowed.contains('extend'))
+                            GlassButton(
+                              compact: true,
+                              text: '延期',
+                              onPressed: () => startRepairProcessing(r, isExtend: true),
+                            ),
+                          if (allowed.contains('suspend'))
+                            GlassButton(
+                              compact: true,
+                              text: '挂起',
+                              onPressed: () async {
+                                final f = await form(
+                                  '挂起工单',
+                                  const [_Field('reason', '挂起原因（必填，如待购配件）', maxLength: 300)],
+                                  action: '确认挂起',
+                                );
+                                if (f == null) return;
+                                final res = await submitForResult(ApiPaths.adminRepair, {
+                                  'id': r['id'],
+                                  'action': 'suspend',
+                                  'reason': safeStr(f['reason']).trim(),
+                                });
+                                if (res != null) message(safeStr(res['message'], '已挂起'));
+                              },
+                            ),
+                          if (allowed.contains('resume'))
+                            GlassButton(
+                              compact: true,
+                              primary: true,
+                              text: '恢复处理',
+                              onPressed: () async {
+                                final res = await submitForResult(ApiPaths.adminRepair, {
+                                  'id': r['id'],
+                                  'action': 'resume',
+                                });
+                                if (res != null) message(safeStr(res['message'], '已恢复处理'));
+                              },
+                            ),
+                          if (allowed.contains('dispatch'))
+                            GlassButton(
+                              compact: true,
+                              text: '派单',
+                              onPressed: () => _pickMaintainerForRepair(r, 'dispatch'),
+                            ),
+                          if (allowed.contains('transfer'))
+                            GlassButton(
+                              compact: true,
+                              text: '转派',
+                              onPressed: () => _pickMaintainerForRepair(r, 'transfer'),
+                            ),
+                          if (allowed.contains('return_pool'))
+                            GlassButton(
+                              compact: true,
+                              text: '退回工单池',
+                              onPressed: () async {
+                                final f = await form(
+                                  '退回工单池',
+                                  const [_Field('reason', '退单原因（必填，计入退单统计）', maxLength: 300)],
+                                  action: '确认退单',
+                                );
+                                if (f == null) return;
+                                final res = await submitForResult(ApiPaths.adminRepair, {
+                                  'id': r['id'],
+                                  'action': 'return_pool',
+                                  'reason': safeStr(f['reason']).trim(),
+                                });
+                                if (res != null) message(safeStr(res['message'], '已退回工单池'));
+                              },
+                            ),
+                          if (allowed.contains('reject'))
+                            GlassButton(
+                              compact: true,
+                              text: '驳回',
+                              onPressed: () async {
+                                final f = await form(
+                                  '驳回报修工单',
+                                  const [_Field('reason', '驳回原因（必填）', maxLength: 300)],
+                                  action: '确认驳回',
+                                );
+                                if (f == null) return;
+                                final res = await submitForResult(ApiPaths.adminRepair, {
+                                  'id': r['id'],
+                                  'action': 'reject',
+                                  'reason': safeStr(f['reason']).trim(),
+                                });
+                                if (res != null) message(safeStr(res['message'], '已驳回'));
+                              },
+                            ),
+                          if (allowed.contains('confirm'))
+                            GlassButton(
+                              compact: true,
+                              primary: true,
+                              text: '确认验收',
+                              onPressed: () async {
+                                final res = await submitForResult(ApiPaths.repairAction, {
+                                  'id': r['id'],
+                                  'action': 'confirm',
+                                });
+                                if (res != null) message(safeStr(res['message'], '已确认验收'));
+                              },
+                            ),
+                          if (allowed.contains('reopen'))
+                            GlassButton(
+                              compact: true,
+                              text: '重开复修',
+                              onPressed: () async {
+                                final f = await form(
+                                  '重开工单复修',
+                                  const [_Field('reason', '未彻底修复说明（必填）', maxLength: 300)],
+                                  action: '确认重开',
+                                );
+                                if (f == null) return;
+                                final res = await submitForResult(ApiPaths.repairAction, {
+                                  'id': r['id'],
+                                  'action': 'reopen',
+                                  'reason': safeStr(f['reason']).trim(),
+                                });
+                                if (res != null) message(safeStr(res['message'], '已重开复修'));
+                              },
+                            ),
+                          if (allowed.contains('cancel'))
+                            GlassButton(
+                              compact: true,
+                              text: '撤销报修',
+                              onPressed: () async {
+                                if (await confirmAction(
+                                  title: '确认撤销报修',
+                                  body: '确定要撤销这条尚未开工的报修工单吗？',
+                                  confirmText: '撤销',
+                                )) {
+                                  final res = await submitForResult(ApiPaths.repairAction, {
+                                    'id': r['id'],
+                                    'action': 'cancel',
+                                  });
+                                  if (res != null) message(safeStr(res['message'], '已撤销报修'));
+                                }
+                              },
+                            ),
+                          if (allowed.contains('rate'))
+                            GlassButton(
+                              compact: true,
+                              primary: rating == 0,
+                              icon: Icons.star_outline_rounded,
+                              text: rating > 0 ? '修改评价' : '评价',
+                              onPressed: () => rateRepair(r),
+                            ),
+                          if (allowed.contains('replyRating'))
+                            GlassButton(
+                              compact: true,
+                              text: '回应评价',
+                              onPressed: () async {
+                                final f = await form(
+                                  '维修方回应评价',
+                                  const [_Field('reply', '回应内容（2-500字）', maxLength: 500, maxLines: 2)],
+                                  action: '提交回应',
+                                );
+                                if (f == null) return;
+                                final res = await submitForResult(ApiPaths.repairRate, {
+                                  'id': r['id'],
+                                  'action': 'reply',
+                                  'reply': safeStr(f['reply']).trim(),
+                                });
+                                if (res != null) message(safeStr(res['message'], '已提交回应'));
+                              },
+                            ),
+                          if (allowed.contains('voidRating'))
+                            GlassButton(
+                              compact: true,
+                              text: '作废评价',
+                              onPressed: () async {
+                                final f = await form(
+                                  '作废异常评价',
+                                  const [_Field('reason', '作废原因（必填，报修人可重评）', maxLength: 300)],
+                                  action: '确认作废',
+                                );
+                                if (f == null) return;
+                                final res = await submitForResult(ApiPaths.repairRate, {
+                                  'id': r['id'],
+                                  'action': 'void',
+                                  'reason': safeStr(f['reason']).trim(),
+                                });
+                                if (res != null) message(safeStr(res['message'], '已作废异常评价'));
+                              },
+                            ),
+                          if (hasPhoto)
+                            GlassButton(
+                              compact: true,
+                              icon: Icons.photo_outlined,
+                              text: '现场照片',
+                              onPressed: () => _loadAndPreviewRepairPhoto(
+                                safeStr(r['id']),
+                                '$locText · ${safeStr(r['note'])}',
+                              ),
+                            ),
+                          GlassButton(
+                            compact: true,
+                            icon: Icons.forum_outlined,
+                            text: '详情/留言',
+                            onPressed: () => _openRepairDetailModal(r),
+                          ),
+                        ],
+                      ),
                     ],
                   ),
                 );

@@ -1285,20 +1285,81 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
         bookingEvents = bookingEventsView,
         bookingTemplates = bookingTemplatesView,
         myBookingStats,
-        // 照片原图不随轮询下发，前端按需请求 repair/photo（A13：去掉 canReadAnalytics 越权下发）
+        // Stage 4 (D3 / B1-B13): 报修按工种∪楼栋范围过滤、分级手机号可见、9态状态机与允许动作集
         repairs = isSigned
             ? s.Repairs
-                .Where(r => canManageRepairs || string.Equals(r.Owner, u!.Name, StringComparison.OrdinalIgnoreCase))
-                .Select(r => new {
-                    r.Id, r.Building, r.Room, r.Note, r.Owner, r.Created, r.Status, r.ExpectedEnd,
-                    r.Category, r.Urgency, r.Rating, r.Feedback,
-                    hasPhoto = !string.IsNullOrEmpty(r.PhotoData)
+                .Where(r => s.CanViewRepair(u, r, now))
+                .OrderByDescending(r => r.Urgency == "紧急" ? 2 : r.Urgency == "加急" ? 1 : 0)
+                .ThenByDescending(r => r.Created)
+                .Select(r => {
+                    usersByKey.TryGetValue(r.Owner, out var ownerAcc);
+                    usersByKey.TryGetValue(r.AssigneeId, out var assigneeAcc);
+                    var ownerCls = ownerAcc != null && !string.IsNullOrEmpty(ownerAcc.ClassId) ? s.ResolveClass(ownerAcc.ClassId) : null;
+                    var ownerOrg = ownerCls != null
+                        ? $"{ownerCls.Name}（{s.ClassDepartmentName(ownerCls)}）"
+                        : (ownerAcc != null ? string.Join("、", s.GetAccountDepartmentIds(ownerAcc).Select(did => s.FindDepartment(did)?.Name ?? did)) : "");
+                    bool overdue = r.Status is "处理中" or "已重开" && CampusClock.TryParseExpectedEnd(r.ExpectedEnd, out var expDt) && now > expDt;
+                    var extraPhotos = s.RepairPhotos
+                        .Where(p => string.Equals(p.RepairId, r.Id.ToString(), StringComparison.OrdinalIgnoreCase))
+                        .OrderBy(p => p.Created)
+                        .Select(p => new { p.Id, p.Kind, p.Uploader, p.Created })
+                        .ToArray();
+                    int followerCount = s.RepairFollowers.Count(f => string.Equals(f.RepairId, r.Id.ToString(), StringComparison.OrdinalIgnoreCase));
+                    return new {
+                        r.Id, r.Building, r.Room, r.Note, r.Owner, r.Created, r.Status,
+                        statusCode = State.RepairStatusCode(r.Status),
+                        r.ExpectedEnd, r.Category, r.Urgency, r.Rating, r.Feedback,
+                        hasPhoto = !string.IsNullOrEmpty(r.PhotoData),
+                        extraPhotos,
+                        r.AssigneeId,
+                        assigneeName = assigneeAcc != null ? (string.IsNullOrWhiteSpace(assigneeAcc.RealName) ? assigneeAcc.Name : assigneeAcc.RealName) : r.AssigneeId,
+                        r.AcceptedAt, r.StartedAt, r.CompletedAt, r.ConfirmedAt, r.ConfirmedBy,
+                        impactScope = State.NormalizeImpactScope(r.ImpactScope, r.Room),
+                        r.StatusReason, r.RatingSource, r.RatingReply, r.RatingReplyBy, r.RatingReplyAt,
+                        r.Version,
+                        overdue,
+                        reporterName = ownerAcc != null && !string.IsNullOrWhiteSpace(ownerAcc.RealName) ? ownerAcc.RealName : r.Owner,
+                        reporterOrg = ownerOrg,
+                        reporterPhone = s.CanSeeRepairReporterPhone(u, r, now) ? (ownerAcc?.Phone ?? "") : "",
+                        followerCount,
+                        isFollowing = s.IsRepairFollower(u!.Name, r.Id),
+                        inMyScope = s.CanManageRepair(u, r, now),
+                        allowedActions = s.RepairAllowedActions(u, r, now)
+                    };
                 })
                 .ToArray()
             : [],
+        repairEvents = isSigned
+            ? s.RepairEvents
+                .Where(ev => s.Repairs.Any(r => r.Id.ToString() == ev.RepairId && s.CanViewRepair(u, r, now)))
+                .OrderByDescending(ev => ev.Created)
+                .Take(250)
+                .ToArray()
+            : [],
+        repairMessages = isSigned
+            ? s.RepairMessages
+                .Where(m => s.Repairs.Any(r => r.Id.ToString() == m.RepairId && s.CanViewRepair(u, r, now)))
+                .OrderBy(m => m.Created)
+                .Take(300)
+                .ToArray()
+            : [],
+        repairCategories = State.StandardRepairCategories,
+        repairMaintainers = (isSigned && (isAdmin || canManageRepairs))
+            ? s.Users
+                .Where(x => x.IsActive && (x.Role == "maintainer" || s.HasPermission(x, "repair:manage", "any", "", now)))
+                .Select(x => new { id = x.Name, name = string.IsNullOrWhiteSpace(x.RealName) ? x.Name : x.RealName, role = x.Role })
+                .ToArray()
+            : [],
+        maintainerStats = (isSigned && (isAdmin || canManageRepairs)) ? s.BuildMaintainerStats(now) : [],
+        stage4MigrationSummary = isAdmin ? (s.GetMeta("migration.stage4Summary") ?? "") : null,
         maintenance = s.Repairs
-            .Where(r => r.Status == "处理中" && s.IsRepairCurrentlyOrFutureActive(r, now))
-            .Select(r => new { r.Room, r.Building, r.ExpectedEnd })
+            .Where(r => s.IsRepairCurrentlyOrFutureActive(r, now))
+            .Select(r => new {
+                Room = State.NormalizeImpactScope(r.ImpactScope, r.Room) == "building" ? "" : r.Room,
+                r.Building,
+                r.ExpectedEnd,
+                impactScope = State.NormalizeImpactScope(r.ImpactScope, r.Room)
+            })
             .ToArray(),
         evacuationPlans = canRunEvac
             ? s.EvacuationPlans
@@ -1309,16 +1370,17 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
     };
 }));
 
-app.MapGet(ApiRoutes.RepairPhoto, (Guid id, HttpContext c) => {
+app.MapGet(ApiRoutes.RepairPhoto, (Guid id, Guid? photoId, HttpContext c) => {
     var photo = db.Read(s => {
         var now = CampusClock.Now;
         var u = s.FindUser(c.User.Identity?.Name);
         if (u == null || !u.IsActive) return null;
         var r = s.Repairs.FirstOrDefault(x => x.Id == id);
-        if (r == null) return null;
-        bool allowed = s.HasPermission(u, "repair:manage", "any", "", now)
-            || string.Equals(r.Owner, u.Name, StringComparison.OrdinalIgnoreCase);
-        return allowed ? r.PhotoData : null;
+        if (r == null || !s.CanViewRepair(u, r, now)) return null;
+        if (photoId.HasValue && photoId.Value != Guid.Empty) {
+            return s.RepairPhotos.FirstOrDefault(p => p.Id == photoId.Value && string.Equals(p.RepairId, r.Id.ToString(), StringComparison.OrdinalIgnoreCase))?.PhotoData;
+        }
+        return r.PhotoData;
     });
     return string.IsNullOrEmpty(photo)
         ? Results.Json(new { error = "照片不存在或无权查看" }, statusCode: 404)
@@ -2177,7 +2239,7 @@ app.MapPost(ApiRoutes.WaitlistCancel, (IdInput f, HttpContext c) => db.Change(s 
     s.PromoteWaitlistForRoomDate(w.Room, w.Date, now);
 })).RequireAuthorization();
 
-// B7: Enhanced repair submission with category, urgency, optional compressed photo, and duplicate open-ticket warning
+// B7 / B11 / B13 / D3: Enhanced repair submission with rate-limit, duplicate follow target, and scoped maintainer routing
 app.MapPost(ApiRoutes.Repair, (RepairInput f, HttpContext c) => {
     Store.Text(f.Note, max: 300, label: "故障描述");
     var room = (f.Room ?? "").Trim();
@@ -2192,12 +2254,17 @@ app.MapPost(ApiRoutes.Repair, (RepairInput f, HttpContext c) => {
 
     int dupCount = 0;
     string dupNote = "";
+    Guid dupId = Guid.Empty;
     bool blockedByDup = false;
     long nextVer = 0;
     string nextUpdatedAt = "";
     var owner = c.User.Identity!.Name!;
+    if (!RateGuard.Allow($"repair:user:{owner.ToLowerInvariant()}", maxCount: 5, windowSeconds: 3600)) {
+        return Results.Json(new { error = "报修提交过于频繁（每小时最多 5 单），若为同一故障请直接关注现有工单" }, statusCode: 429);
+    }
 
     db.Change(s => {
+        var now = CampusClock.Now;
         var callerUser = s.FindUser(owner);
         Store.Permit(callerUser != null && callerUser.IsActive, "当前账号不可用");
         Store.Permit(callerUser!.Role != "observer", "只读观察员账号仅限浏览与统计查阅，不可提交设施报修工单");
@@ -2206,19 +2273,25 @@ app.MapPost(ApiRoutes.Repair, (RepairInput f, HttpContext c) => {
             && (room == "" || s.Rooms.Any(r => r.Id == room && r.Building == f.Building)),
             "报修位置无效");
         var openDups = s.Repairs
-            .Where(r => r.Building == f.Building && r.Room == room && r.Status != "已完成")
+            .Where(r => r.Building == f.Building && r.Room == room && !State.IsRepairTerminal(r.Status))
+            .OrderByDescending(r => r.Created)
             .ToList();
         if (openDups.Count > 0 && f.AllowDuplicate != true) {
             blockedByDup = true;
             dupCount = openDups.Count;
             dupNote = openDups[0].Note;
+            dupId = openDups[0].Id;
             return;
         }
         var repairId = Guid.NewGuid();
-        s.Repairs.Add(new(repairId, f.Building, room, f.Note.Trim(), owner, CampusClock.Now, "待处理", "", category, urgency, photo, 0, ""));
+        var initScope = string.IsNullOrEmpty(room) ? "building" : "room";
+        var created = new Repair(repairId, f.Building, room, f.Note.Trim(), owner, now, "待处理", "", category, urgency, photo, 0, "", ImpactScope: initScope);
+        s.Repairs.Add(created);
+        s.RecordRepairEvent(repairId, "create", "", "待处理", owner, callerUser.Role, $"提交报修（{category} / {urgency}）", now);
         var loc = room == "" ? s.BuildingLabel(f.Building) : s.RoomLabel(room);
         var urgPrefix = urgency == "一般" ? "" : $"【{urgency}】";
-        s.TryNotifyPermission("repair:manage", "repair", $"{urgPrefix}新设施报修工单（{category}）", $"{owner} 提交报修（{loc}）：{f.Note.Trim()}", "repairs", repairId.ToString(), excludeUser: owner);
+        s.NotifyRepairScopedMaintainers(created, $"{urgPrefix}新设施报修工单（{category}）", $"{owner} 提交报修（{loc}）：{f.Note.Trim()}", now, excludeUser: owner);
+        s.RecordAudit(owner, callerUser.Role, "repair.create", "repair", repairId.ToString(), $"提交设施报修「{loc} · {category}/{urgency}」");
         s.TouchVersion();
         nextVer = s.Version;
         nextUpdatedAt = s.UpdatedAt;
@@ -2226,36 +2299,195 @@ app.MapPost(ApiRoutes.Repair, (RepairInput f, HttpContext c) => {
 
     if (blockedByDup) {
         return Results.Json(new {
-            error = $"该位置当前已有 {dupCount} 条未完成的报修工单（如：{dupNote}），确认重复提交请点击「仍然提交」。",
+            error = $"该位置当前已有 {dupCount} 条未完成的报修工单（如：{dupNote}），建议直接关注现有工单或确认后「仍然提交」。",
             duplicate = true,
             duplicateCount = dupCount,
+            existingId = dupId,
             existingNote = dupNote
         }, statusCode: 409);
     }
     return Results.Ok(new { version = nextVer, updatedAt = nextUpdatedAt });
 }).RequireAuthorization();
 
-// B7: Owner/admin satisfaction rating & feedback on completed repair tickets
-app.MapPost(ApiRoutes.RepairRate, (RepairRateInput f, HttpContext c) => db.Change(s => {
-    var i = s.Repairs.FindIndex(r => r.Id == f.Id);
-    Store.Check(i >= 0, "报修工单不存在");
-    var cur = s.Repairs[i];
-    var caller = c.User.Identity?.Name ?? "";
-    Store.Check(
-        c.User.IsInRole("admin") || string.Equals(cur.Owner, caller, StringComparison.OrdinalIgnoreCase),
-        "仅报修提交人本人或管理员可评价该工单");
-    Store.Check(cur.Status == "已完成", "仅已完成的报修工单可提交评价");
-    Store.Check(cur.Rating == 0, "该工单已经评价过");
-    Store.Check(f.Rating is >= 1 and <= 5, "评分须在 1 至 5 星之间");
-    var fb = (f.Feedback ?? "").Trim();
-    Store.Check(fb.Length <= 500, "评价说明不能超过 500 字");
-    s.Repairs[i] = cur with { Rating = f.Rating, Feedback = fb };
-    var loc = string.IsNullOrEmpty(cur.Room) ? s.BuildingLabel(cur.Building) : s.RoomLabel(cur.Room);
-    // 管理员代评不再通知管理员自己这一方
-    if (string.Equals(cur.Owner, caller, StringComparison.OrdinalIgnoreCase)) {
-        s.TryNotifyPermission("repair:manage", "repair", $"报修工单收到 {f.Rating} 星评价", $"{caller} 对「{loc} · {cur.Note}」给出了 {f.Rating} 星评价{(fb.Length > 0 ? $"：{fb}" : "")}。", "repairs", cur.Id.ToString(), excludeUser: caller);
-    }
-})).RequireAuthorization();
+// B3, B6, B7, B11, B12: Reporter / follower / maintainer ticket interactions (follow, message, photo, cancel, confirm, reopen)
+app.MapPost(ApiRoutes.RepairAction, (RepairActionInput f, HttpContext c) => {
+    var now = CampusClock.Now;
+    object? resp = null;
+    db.Change(s => {
+        var caller = s.FindUser(c.User.Identity?.Name);
+        Store.Permit(caller != null && caller.IsActive, "当前账号不可用");
+        Store.Permit(caller!.Role != "observer", "只读观察员不可执行工单写操作");
+        var i = s.Repairs.FindIndex(r => r.Id == f.Id);
+        Store.Check(i >= 0, "报修工单不存在");
+        var cur = s.Repairs[i];
+        var action = (f.Action ?? "").Trim().ToLowerInvariant();
+        bool isAdmin = caller.Role == "admin";
+        bool isOwner = string.Equals(cur.Owner, caller.Name, StringComparison.OrdinalIgnoreCase);
+        bool isAssignee = !string.IsNullOrEmpty(cur.AssigneeId) && string.Equals(cur.AssigneeId, caller.Name, StringComparison.OrdinalIgnoreCase);
+        var loc = string.IsNullOrEmpty(cur.Room) ? s.BuildingLabel(cur.Building) : s.RoomLabel(cur.Room);
+
+        switch (action) {
+            case "follow": {
+                Store.Check(!State.IsRepairTerminal(cur.Status), "已完结工单无需关注");
+                if (!s.IsRepairFollower(caller.Name, cur.Id)) {
+                    s.RepairFollowers.Add(new RepairFollower($"{cur.Id:N}:{caller.Name.ToLowerInvariant()}", cur.Id.ToString(), caller.Name, now));
+                    s.RecordRepairEvent(cur.Id, "follow", cur.Status, cur.Status, caller.Name, caller.Role, "关注同位置报修进度", now);
+                }
+                resp = new { ok = true, action = "follow", message = "已关注该报修工单，后续维修进度将同步通知您" };
+                break;
+            }
+            case "unfollow": {
+                s.RepairFollowers.RemoveAll(fl => string.Equals(fl.RepairId, cur.Id.ToString(), StringComparison.OrdinalIgnoreCase) && string.Equals(fl.AccountId, caller.Name, StringComparison.OrdinalIgnoreCase));
+                resp = new { ok = true, action = "unfollow", message = "已取消关注该工单" };
+                break;
+            }
+            case "message": {
+                Store.Permit(s.CanViewRepair(caller, cur, now), "无权在该工单留言");
+                Store.Check(!State.IsRepairTerminal(cur.Status), "工单已终结，不可继续留言");
+                Store.Text(f.Body, max: 500, label: "留言内容");
+                s.RepairMessages.Add(new RepairMessage(Guid.NewGuid(), cur.Id.ToString(), caller.Name, caller.Role, f.Body!.Trim(), now));
+                s.NotifyRepairStakeholders(cur, $"报修工单新留言（{loc}）", $"{(string.IsNullOrWhiteSpace(caller.RealName) ? caller.Name : caller.RealName)}：{f.Body!.Trim()}", excludeUser: caller.Name);
+                resp = new { ok = true, action = "message", message = "留言已发送" };
+                break;
+            }
+            case "photo": {
+                Store.Permit(isOwner || isAssignee || isAdmin || s.IsRepairFollower(caller.Name, cur.Id), "仅报修人、关注者、处理人或管理员可补充照片");
+                Store.Check(!State.IsRepairTerminal(cur.Status), "工单已终结，不可补充照片");
+                var pData = (f.PhotoData ?? "").Trim();
+                Store.Check(pData.Length > 0 && pData.Length <= 320_000 && RepairPhoto.IsValid(pData), "照片须为 JPG/PNG/WebP 格式且不超过 240KB");
+                int existingCnt = s.RepairPhotos.Count(p => string.Equals(p.RepairId, cur.Id.ToString(), StringComparison.OrdinalIgnoreCase));
+                Store.Check(existingCnt < 4, "每条工单最多补充 4 张附加照片");
+                var pKind = string.Equals(f.PhotoKind, "after", StringComparison.OrdinalIgnoreCase) ? "after" : "before";
+                var pid = Guid.NewGuid();
+                s.RepairPhotos.Add(new RepairPhotoItem(pid, cur.Id.ToString(), pKind, caller.Name, pData, now));
+                s.RecordRepairEvent(cur.Id, "photo", cur.Status, cur.Status, caller.Name, caller.Role, pKind == "after" ? "上传完工现场照片" : "补充故障现场照片", now);
+                resp = new { ok = true, action = "photo", photoId = pid, message = "照片已上传" };
+                break;
+            }
+            case "cancel": {
+                Store.Permit(isOwner || isAdmin, "仅报修提交人本人或管理员可撤销未开工工单");
+                Store.Check(cur.Status is "待处理" or "已接单", "仅待处理或尚未开工的工单可取消");
+                var reason = (f.Reason ?? "").Trim();
+                Store.Check(reason.Length <= 300, "取消说明不能超过 300 字");
+                s.Repairs[i] = cur with { Status = "已取消", StatusReason = reason, Version = cur.Version + 1 };
+                s.RecordRepairEvent(cur.Id, "cancel", cur.Status, "已取消", caller.Name, caller.Role, reason.Length > 0 ? reason : "报修人主动取消", now);
+                s.NotifyRepairStakeholders(cur, $"报修工单已取消（{loc}）", $"工单「{loc} · {cur.Note}」已被取消{(reason.Length > 0 ? $"（说明：{reason}）" : "")}。", excludeUser: caller.Name);
+                s.SweepAndPromoteAllWaitlists(now);
+                resp = new { ok = true, action = "cancel", message = "报修工单已取消" };
+                break;
+            }
+            case "confirm": {
+                Store.Permit(isOwner || isAdmin, "仅报修人本人或管理员可确认完工验收");
+                Store.Check(cur.Status == "待验收", "仅「待验收」状态的工单可执行完工确认");
+                s.Repairs[i] = cur with {
+                    Status = "已完成",
+                    ConfirmedAt = now.ToString("O", CultureInfo.InvariantCulture),
+                    ConfirmedBy = caller.Name,
+                    Version = cur.Version + 1
+                };
+                s.RecordRepairEvent(cur.Id, "confirm", "待验收", "已完成", caller.Name, caller.Role, "确认修复完工验收通过", now);
+                s.NotifyRepairStakeholders(s.Repairs[i], $"报修工单已确认验收（{loc}）", $"工单「{loc} · {cur.Note}」已确认修复完成。", excludeUser: caller.Name);
+                s.RecordAudit(caller.Name, caller.Role, "repair.confirm", "repair", cur.Id.ToString(), $"确认报修工单完工验收「{loc}」");
+                resp = new { ok = true, action = "confirm", message = "已确认验收完成，欢迎提交满意度评价" };
+                break;
+            }
+            case "reopen": {
+                Store.Permit(isOwner || isAdmin, "仅报修人本人或管理员可发起重开工单");
+                Store.Check(cur.Status is "待验收" or "已完成", "仅待验收或近期已完成的工单可重开");
+                if (cur.Status == "已完成" && State.TryParseGrantExpiry(cur.ConfirmedAt, out var cAt)) {
+                    Store.Check(now <= cAt.AddDays(7), "已验收超过 7 天的工单请重新提交新报修");
+                }
+                var reason = (f.Reason ?? "").Trim();
+                Store.Check(reason.Length is >= 2 and <= 300, "重开工单须填写 2 至 300 字故障未彻底修复说明");
+                var prevSt = cur.Status;
+                s.Repairs[i] = cur with {
+                    Status = "已重开",
+                    StatusReason = reason,
+                    ExpectedEnd = now.AddHours(4).ToString("O", CultureInfo.InvariantCulture),
+                    Version = cur.Version + 1
+                };
+                s.RecordRepairEvent(cur.Id, "reopen", prevSt, "已重开", caller.Name, caller.Role, reason, now);
+                s.NotifyRepairStakeholders(s.Repairs[i], $"报修工单已被重开（{loc}）", $"报修人反馈「{loc} · {cur.Note}」需重开复修：{reason}", excludeUser: caller.Name);
+                s.RecordAudit(caller.Name, caller.Role, "repair.reopen", "repair", cur.Id.ToString(), $"重开报修工单「{loc}」：{reason}");
+                resp = new { ok = true, action = "reopen", message = "已重开工单并通知原处理人复修" };
+                break;
+            }
+            default:
+                throw new InvalidDataException($"不支持的工单操作：{action}");
+        }
+    });
+    return Results.Ok(resp ?? new { ok = true });
+}).RequireAuthorization();
+
+// B1 + B2: Reporter-only rating (editable within 7 days, NO admin proxy rating), maintainer reply, and admin void
+app.MapPost(ApiRoutes.RepairRate, (RepairRateInput f, HttpContext c) => {
+    var now = CampusClock.Now;
+    object? resp = null;
+    db.Change(s => {
+        var i = s.Repairs.FindIndex(r => r.Id == f.Id);
+        Store.Check(i >= 0, "报修工单不存在");
+        var cur = s.Repairs[i];
+        var caller = s.FindUser(c.User.Identity?.Name);
+        Store.Permit(caller != null && caller.IsActive, "当前账号不可用");
+        var action = string.IsNullOrWhiteSpace(f.Action) ? "rate" : f.Action.Trim().ToLowerInvariant();
+        var loc = string.IsNullOrEmpty(cur.Room) ? s.BuildingLabel(cur.Building) : s.RoomLabel(cur.Room);
+
+        if (action == "void") {
+            Store.Permit(caller!.Role == "admin", "仅系统管理员可作废异常评价");
+            Store.Check(cur.Rating > 0, "该工单暂无可作废的评价");
+            var reason = (f.Reason ?? "").Trim();
+            Store.Check(reason.Length is >= 2 and <= 300, "作废异常评价须填写 2 至 300 字原因说明");
+            s.Repairs[i] = cur with { Rating = 0, Feedback = "", RatingSource = "voided", RatingReply = "", RatingReplyBy = "", RatingReplyAt = "", Version = cur.Version + 1 };
+            s.RecordRepairEvent(cur.Id, "void_rating", cur.Status, cur.Status, caller.Name, caller.Role, $"作废异常评价：{reason}", now);
+            s.TryNotifyUser(cur.Owner, "repair", "您的报修评价已被管理员作废（可重新评价）", $"工单「{loc}」原评价已被作废（原因：{reason}），您可重新提交真实评价。", "repairs", cur.Id.ToString());
+            s.RecordAudit(caller.Name, caller.Role, "repair.rating_void", "repair", cur.Id.ToString(), $"作废报修工单「{loc}」评价：{reason}");
+            resp = new { ok = true, action = "void", message = "已作废该评价，报修人可重新提交评价" };
+            return;
+        }
+
+        if (action == "reply") {
+            bool isAssignee = !string.IsNullOrEmpty(cur.AssigneeId) && string.Equals(cur.AssigneeId, caller!.Name, StringComparison.OrdinalIgnoreCase);
+            Store.Permit(isAssignee || caller!.Role == "admin", "仅完工处理人或管理员可回应工单评价");
+            Store.Check(cur.Rating > 0, "报修人尚未提交评价，无法回应");
+            var reply = (f.Reply ?? f.Feedback ?? "").Trim();
+            Store.Check(reply.Length is >= 2 and <= 500, "维修回应须为 2 至 500 字");
+            s.Repairs[i] = cur with {
+                RatingReply = reply,
+                RatingReplyBy = caller!.Name,
+                RatingReplyAt = now.ToString("O", CultureInfo.InvariantCulture),
+                Version = cur.Version + 1
+            };
+            s.RecordRepairEvent(cur.Id, "reply_rating", cur.Status, cur.Status, caller!.Name, caller!.Role, reply, now);
+            s.TryNotifyUser(cur.Owner, "repair", "维修方已回应您的报修评价", $"处理人对您关于「{loc}」的评价作出回应：{reply}", "repairs", cur.Id.ToString());
+            resp = new { ok = true, action = "reply", message = "已提交维修方回应" };
+            return;
+        }
+
+        // B1: 严格禁止管理员代评（仅报修人本人可提交或 7 天内修改评价）
+        Store.Permit(string.Equals(cur.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase), "评价仅限报修人本人提交，管理员不可代评（仅支持异常评价作废）");
+        Store.Check(cur.Status == "已完成", "仅已确认验收完成的报修工单可提交评价");
+        if (cur.Rating > 0 && State.TryParseGrantExpiry(cur.ConfirmedAt, out var cAt)) {
+            Store.Check(now <= cAt.AddDays(7), "确认验收超过 7 天后不可再修改评价");
+        }
+        Store.Check(f.Rating is >= 1 and <= 5, "请明确选择 1 至 5 星评分");
+        var fb = (f.Feedback ?? "").Trim();
+        Store.Check(fb.Length <= 500, "评价说明不能超过 500 字");
+        bool isEdit = cur.Rating > 0;
+        s.Repairs[i] = cur with { Rating = f.Rating, Feedback = fb, RatingSource = "reporter", Version = cur.Version + 1 };
+        s.RecordRepairEvent(cur.Id, isEdit ? "edit_rating" : "rate", cur.Status, cur.Status, caller.Name, caller.Role, $"{f.Rating}星{(fb.Length > 0 ? $"：{fb}" : "")}", now);
+        // §8.7: 评价与低分只发处理人与对应 Scope 管理员（不广播全校）
+        if (!string.IsNullOrEmpty(cur.AssigneeId)) {
+            s.TryNotifyUser(cur.AssigneeId, "repair", $"报修工单收到 {f.Rating} 星评价", $"{caller.Name} 对您完成的「{loc} · {cur.Note}」给出了 {f.Rating} 星评价{(fb.Length > 0 ? $"：{fb}" : "")}。", "repairs", cur.Id.ToString());
+        }
+        if (f.Rating <= 2) {
+            foreach (var adm in s.Users.Where(u => u.IsActive && u.Role == "admin" && !string.Equals(u.Name, caller.Name, StringComparison.OrdinalIgnoreCase)).ToList()) {
+                s.TryNotifyUser(adm.Name, "repair", $"【低分预警】报修工单收到 {f.Rating} 星评价", $"工单「{loc} · {cur.Note}」（处理人：{(string.IsNullOrEmpty(cur.AssigneeId) ? "未指派" : cur.AssigneeId)}）收到 {f.Rating} 星评价{(fb.Length > 0 ? $"：{fb}" : "")}。", "repairs", cur.Id.ToString());
+            }
+        }
+        resp = new { ok = true, action = "rate", rating = f.Rating, message = isEdit ? "评价已更新" : $"感谢您的 {f.Rating} 星评价" };
+    });
+    return Results.Ok(resp ?? new { ok = true });
+}).RequireAuthorization();
 
 const int MaxPinnedAnnouncements = State.MaxPinnedAnnouncements;
 
@@ -3849,37 +4081,48 @@ app.MapPost(ApiRoutes.AdminBookingBatch, (BatchDecision d, HttpContext c) => {
 
 app.MapPost(ApiRoutes.AdminRepair, (RepairDecision d, HttpContext c) => {
     if (!TryGetPermittedCaller(db, c, "repair:manage", out var caller)) return Results.Forbid();
-    return db.Change(s => {
+    object? resp = null;
+    db.Change(s => {
         var now = CampusClock.Now;
+        var currentCaller = s.FindUser(caller!.Name)!;
+        bool isAdmin = currentCaller.Role == "admin";
         var i = s.Repairs.FindIndex(r => r.Id == d.Id);
-        Store.Check(
-            i >= 0 && ((s.Repairs[i].Status == "待处理" && d.Status == "处理中") || (s.Repairs[i].Status == "处理中" && d.Status == "已完成")),
-            "工单状态已变化");
-        string expectedEnd = "";
-        DateTimeOffset parsedExp = default;
-        if (d.Status == "处理中") {
-            if (!string.IsNullOrWhiteSpace(d.ExpectedEnd)) {
-                Store.Check(CampusClock.TryParseExpectedEnd(d.ExpectedEnd, out parsedExp) && parsedExp > now, "预计恢复时间须晚于当前时间");
-                expectedEnd = parsedExp.ToString("O", CultureInfo.InvariantCulture);
-            } else {
-                parsedExp = now.AddHours(4);
-                expectedEnd = parsedExp.ToString("O", CultureInfo.InvariantCulture);
-            }
-        }
+        Store.Check(i >= 0, "报修工单不存在");
         var cur = s.Repairs[i];
-        s.Repairs[i] = cur with { Status = d.Status, ExpectedEnd = expectedEnd };
+        if (d.ExpectedVersion.HasValue && d.ExpectedVersion.Value != cur.Version) {
+            throw new ConflictDataException("工单已被其他人更新，请刷新后重试");
+        }
+
+        // 兼容旧版只传 status("处理中"/"已完成") 与新版显式 action
+        var action = (d.Action ?? "").Trim().ToLowerInvariant();
+        if (action.Length == 0) {
+            action = d.Status switch {
+                "已接单" => "accept",
+                "处理中" => "start",
+                "已挂起" => "suspend",
+                "待验收" or "已完成" => "complete",
+                "已驳回" => "reject",
+                _ => ""
+            };
+        }
+        Store.Check(action.Length > 0, "请指定有效的工单处理动作");
         var loc = string.IsNullOrEmpty(cur.Room) ? s.BuildingLabel(cur.Building) : s.RoomLabel(cur.Room);
-        var extra = d.Status == "处理中" ? $"（预计恢复时间：{parsedExp:yyyy-MM-dd HH:mm}）" : "，空间已恢复开放";
-        s.TryNotifyUser(cur.Owner, "repair", $"报修工单状态更新：{d.Status}", $"您报修的「{loc} · {cur.Note}」当前进度为「{d.Status}」{extra}。", "repairs", cur.Id.ToString());
-        s.RecordAudit(caller!.Name, caller.Role, "repair.status", "repair", cur.Id.ToString(), $"推进报修工单「{loc}」状态：{cur.Status} -> {d.Status}", $"{{\"status\":\"{cur.Status}\"}}", $"{{\"status\":\"{d.Status}\"}}");
-        if (d.Status == "已完成") {
-            s.SweepAndPromoteAllWaitlists(now);
-        } else {
-            // A19: 维修期间落在该空间的待审核预约自动退回取消（避免占坑），已通过预约与候补及时通知
+        bool isAssignee = !string.IsNullOrEmpty(cur.AssigneeId) && string.Equals(cur.AssigneeId, currentCaller.Name, StringComparison.OrdinalIgnoreCase);
+
+        void EnsureInScope() => Store.Permit(s.CanManageRepair(currentCaller, cur, now), "该报修工单不在您的负责工种或楼栋范围内");
+        void EnsureAssigneeOrAdmin() => Store.Permit(isAssignee || isAdmin,
+            string.IsNullOrEmpty(cur.AssigneeId) ? "请先认领接单后再操作该工单" : $"该工单已由处理人「{cur.AssigneeId}」锁定，其他维修专员仅可查看或留言");
+
+        void PreemptBookingsForRepair(string scope, DateTimeOffset expTime) {
+            if (scope == "none") return;
+            var extra = $"（预计恢复时间：{expTime:yyyy-MM-dd HH:mm}）";
             bool Affected(string room, DateOnly date, int start, int end) {
-                if (!(room == cur.Room || (cur.Room == "" && s.Rooms.Any(x => x.Id == room && x.Building == cur.Building)))) return false;
+                bool match = scope == "building"
+                    ? s.Rooms.Any(x => x.Id == room && x.Building == cur.Building)
+                    : (room == cur.Room || (cur.Room == "" && s.Rooms.Any(x => x.Id == room && x.Building == cur.Building)));
+                if (!match) return false;
                 var day0 = new DateTimeOffset(date.Year, date.Month, date.Day, 0, 0, 0, CampusClock.ZoneOffset);
-                return day0.AddMinutes(end) > now && day0.AddMinutes(start) < parsedExp;
+                return day0.AddMinutes(end) > now && day0.AddMinutes(start) < expTime;
             }
             for (int bi = 0; bi < s.Bookings.Count; bi++) {
                 var bk = s.Bookings[bi];
@@ -3887,7 +4130,7 @@ app.MapPost(ApiRoutes.AdminRepair, (RepairDecision d, HttpContext c) => {
                 if (bSt is not ("待审核" or "需补充说明") || !Affected(bk.Room, bk.Date, bk.Start, bk.End)) continue;
                 var mReason = $"因教室设施进入维修{extra}已自动退回";
                 s.Bookings[bi] = bk with { Status = "因维护取消", ReviewReason = mReason };
-                s.RecordBookingEvent("booking", bk.Id, "preempt_maintenance", bSt, "因维护取消", caller!.Name, caller.Role, mReason, now);
+                s.RecordBookingEvent("booking", bk.Id, "preempt_maintenance", bSt, "因维护取消", currentCaller.Name, currentCaller.Role, mReason, now);
                 s.TryNotifyUser(bk.Owner, "booking", "待审预约因教室维护已自动取消",
                     $"您申请预约的 {s.RoomLabel(bk.Room)}（{bk.Date:yyyy-MM-dd} {State.FormatClock(bk.Start)}-{State.FormatClock(bk.End)}）{mReason}，请另选其他空闲空间。", "bookings", bk.Id.ToString());
             }
@@ -3899,14 +4142,231 @@ app.MapPost(ApiRoutes.AdminRepair, (RepairDecision d, HttpContext c) => {
                 if (!Affected(w.Room, w.Date, w.Start, w.End)) continue;
                 if (w.Status == "待确认递补") {
                     s.Waitlists[wi] = w with { Status = "候补中", OfferedUntil = "", SkipReason = $"因空间进入维修{extra}暂停递补" };
-                    s.RecordBookingEvent("waitlist", w.Id, "preempt_maintenance", "待确认递补", "候补中", caller!.Name, caller.Role, "维修暂停递补", now);
+                    s.RecordBookingEvent("waitlist", w.Id, "preempt_maintenance", "待确认递补", "候补中", currentCaller.Name, currentCaller.Role, "维修暂停递补", now);
                     s.TryNotifyUser(w.Owner, "booking", "候补递补因维修暂停", $"您待确认的 {s.RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {State.FormatClock(w.Start)}-{State.FormatClock(w.End)}）进入维修{extra}，已保留排位待完工后重新递补。", "bookings", w.Id.ToString());
                 } else if (w.Status == "候补中") {
                     s.TryNotifyUser(w.Owner, "booking", "候补教室进入维修", $"您候补的 {s.RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {State.FormatClock(w.Start)}-{State.FormatClock(w.End)}）所在空间正在维修{extra}，维修期间不会递补。", "bookings", w.Id.ToString());
                 }
             }
         }
+
+        switch (action) {
+            case "accept": {
+                EnsureInScope();
+                // B4: 自报回避——报修人不可认领自己提交的工单
+                Store.Permit(isAdmin || !string.Equals(cur.Owner, currentCaller.Name, StringComparison.OrdinalIgnoreCase), "不能认领自己提交的报修工单，请由其他维修专员处理");
+                if (cur.Status != "待处理" || !string.IsNullOrEmpty(cur.AssigneeId)) {
+                    var holder = string.IsNullOrEmpty(cur.AssigneeId) ? "他人" : (s.FindUser(cur.AssigneeId)?.RealName ?? cur.AssigneeId);
+                    throw new ConflictDataException($"该工单已被「{holder}」接单或状态已变更为「{cur.Status}」");
+                }
+                s.Repairs[i] = cur with {
+                    Status = "已接单",
+                    AssigneeId = currentCaller.Name,
+                    AcceptedAt = now.ToString("O", CultureInfo.InvariantCulture),
+                    Version = cur.Version + 1
+                };
+                s.RecordRepairEvent(cur.Id, "accept", "待处理", "已接单", currentCaller.Name, currentCaller.Role, "认领接单锁定", now);
+                s.NotifyRepairStakeholders(s.Repairs[i], $"报修工单已被接单（{loc}）",
+                    $"维修专员 {(string.IsNullOrWhiteSpace(currentCaller.RealName) ? currentCaller.Name : currentCaller.RealName)} 已认领您的报修「{loc} · {cur.Note}」，即将安排处理。", excludeUser: currentCaller.Name);
+                s.RecordAudit(currentCaller.Name, currentCaller.Role, "repair.accept", "repair", cur.Id.ToString(), $"认领锁定报修工单「{loc}」");
+                resp = new { ok = true, action = "accept", status = "已接单", assigneeId = currentCaller.Name, message = "已成功认领并锁定该工单" };
+                break;
+            }
+            case "start": {
+                if (cur.Status == "待处理") {
+                    EnsureInScope();
+                    Store.Permit(isAdmin || !string.Equals(cur.Owner, currentCaller.Name, StringComparison.OrdinalIgnoreCase), "不能处理自己提交的报修工单");
+                    if (!string.IsNullOrEmpty(cur.AssigneeId) && !isAssignee && !isAdmin) {
+                        throw new ConflictDataException($"该工单已被「{cur.AssigneeId}」接单锁定");
+                    }
+                } else {
+                    Store.Check(cur.Status is "已接单" or "已挂起" or "已重开", $"当前状态「{cur.Status}」不可开始处理");
+                    EnsureAssigneeOrAdmin();
+                }
+                DateTimeOffset parsedExp;
+                if (!string.IsNullOrWhiteSpace(d.ExpectedEnd)) {
+                    Store.Check(CampusClock.TryParseExpectedEnd(d.ExpectedEnd, out parsedExp) && parsedExp > now, "预计恢复时间须晚于当前时间");
+                } else {
+                    parsedExp = now.AddHours(4);
+                }
+                var impactScope = State.NormalizeImpactScope(d.ImpactScope ?? cur.ImpactScope, cur.Room);
+                var prevSt = cur.Status;
+                var assignee = string.IsNullOrEmpty(cur.AssigneeId) ? currentCaller.Name : cur.AssigneeId;
+                var acceptedAt = string.IsNullOrEmpty(cur.AcceptedAt) ? now.ToString("O", CultureInfo.InvariantCulture) : cur.AcceptedAt;
+                s.Repairs[i] = cur with {
+                    Status = "处理中",
+                    AssigneeId = assignee,
+                    AcceptedAt = acceptedAt,
+                    StartedAt = string.IsNullOrEmpty(cur.StartedAt) ? now.ToString("O", CultureInfo.InvariantCulture) : cur.StartedAt,
+                    ExpectedEnd = parsedExp.ToString("O", CultureInfo.InvariantCulture),
+                    ImpactScope = impactScope,
+                    Version = cur.Version + 1
+                };
+                s.RecordRepairEvent(cur.Id, "start", prevSt, "处理中", currentCaller.Name, currentCaller.Role,
+                    $"开始维修（影响范围：{impactScope}，预计恢复：{parsedExp:yyyy-MM-dd HH:mm}）", now);
+                s.NotifyRepairStakeholders(s.Repairs[i], $"报修工单已开始处理（{loc}）",
+                    $"工单「{loc} · {cur.Note}」已开始维修，预计恢复时间 {parsedExp:yyyy-MM-dd HH:mm}。", excludeUser: currentCaller.Name);
+                s.RecordAudit(currentCaller.Name, currentCaller.Role, "repair.start", "repair", cur.Id.ToString(),
+                    $"开始处理报修工单「{loc}」（影响范围：{impactScope}，预计恢复：{parsedExp:yyyy-MM-dd HH:mm}）");
+                PreemptBookingsForRepair(impactScope, parsedExp);
+                resp = new { ok = true, action = "start", status = "处理中", expectedEnd = s.Repairs[i].ExpectedEnd, impactScope, message = "已开始维修处理" };
+                break;
+            }
+            case "extend": {
+                Store.Check(cur.Status is "处理中" or "已挂起" or "已重开", "仅处理中、挂起或重开工单可延期预计恢复时间");
+                EnsureAssigneeOrAdmin();
+                Store.Check(CampusClock.TryParseExpectedEnd(d.ExpectedEnd, out var nextExp) && nextExp > now, "新的预计恢复时间须晚于当前时间");
+                var reason = (d.Reason ?? "").Trim();
+                Store.Check(reason.Length is >= 2 and <= 300, "更新预计恢复时间须填写 2 至 300 字延期说明");
+                var impactScope = State.NormalizeImpactScope(d.ImpactScope ?? cur.ImpactScope, cur.Room);
+                s.Repairs[i] = cur with {
+                    ExpectedEnd = nextExp.ToString("O", CultureInfo.InvariantCulture),
+                    ImpactScope = impactScope,
+                    StatusReason = reason,
+                    Version = cur.Version + 1
+                };
+                s.RecordRepairEvent(cur.Id, "extend", cur.Status, cur.Status, currentCaller.Name, currentCaller.Role,
+                    $"延期至 {nextExp:yyyy-MM-dd HH:mm}：{reason}", now);
+                s.NotifyRepairStakeholders(s.Repairs[i], $"报修预计恢复时间延期（{loc}）",
+                    $"工单「{loc} · {cur.Note}」预计恢复时间更新为 {nextExp:yyyy-MM-dd HH:mm}，原因：{reason}。", excludeUser: currentCaller.Name);
+                PreemptBookingsForRepair(impactScope, nextExp);
+                resp = new { ok = true, action = "extend", expectedEnd = s.Repairs[i].ExpectedEnd, message = "已更新预计恢复时间并通知相关人员" };
+                break;
+            }
+            case "suspend": {
+                Store.Check(cur.Status is "处理中" or "已重开", "仅处理中或重开工单可挂起");
+                EnsureAssigneeOrAdmin();
+                var reason = (d.Reason ?? "").Trim();
+                Store.Check(reason.Length is >= 2 and <= 300, "挂起工单须填写 2 至 300 字原因（如待采购配件）");
+                var prevSt = cur.Status;
+                s.Repairs[i] = cur with { Status = "已挂起", StatusReason = reason, Version = cur.Version + 1 };
+                s.RecordRepairEvent(cur.Id, "suspend", prevSt, "已挂起", currentCaller.Name, currentCaller.Role, reason, now);
+                s.NotifyRepairStakeholders(s.Repairs[i], $"报修工单已挂起（{loc}）", $"工单「{loc} · {cur.Note}」暂挂等待：{reason}。", excludeUser: currentCaller.Name);
+                resp = new { ok = true, action = "suspend", status = "已挂起", message = "工单已挂起" };
+                break;
+            }
+            case "resume": {
+                Store.Check(cur.Status == "已挂起", "仅已挂起工单可恢复处理");
+                EnsureAssigneeOrAdmin();
+                DateTimeOffset nextExp = now.AddHours(4);
+                if (!string.IsNullOrWhiteSpace(d.ExpectedEnd)) {
+                    Store.Check(CampusClock.TryParseExpectedEnd(d.ExpectedEnd, out nextExp) && nextExp > now, "预计恢复时间须晚于当前时间");
+                }
+                s.Repairs[i] = cur with { Status = "处理中", ExpectedEnd = nextExp.ToString("O", CultureInfo.InvariantCulture), StatusReason = "", Version = cur.Version + 1 };
+                s.RecordRepairEvent(cur.Id, "resume", "已挂起", "处理中", currentCaller.Name, currentCaller.Role, $"恢复处理，预计恢复 {nextExp:yyyy-MM-dd HH:mm}", now);
+                s.NotifyRepairStakeholders(s.Repairs[i], $"报修工单已恢复处理（{loc}）", $"工单「{loc} · {cur.Note}」已恢复维修处理。", excludeUser: currentCaller.Name);
+                resp = new { ok = true, action = "resume", status = "处理中", message = "工单已恢复处理" };
+                break;
+            }
+            case "complete": {
+                Store.Check(cur.Status is "处理中" or "已重开", "仅处理中或已重开的工单可提交完工");
+                EnsureAssigneeOrAdmin();
+                var compPhoto = (d.PhotoData ?? "").Trim();
+                if (compPhoto.Length > 0) {
+                    Store.Check(compPhoto.Length <= 320_000 && RepairPhoto.IsValid(compPhoto), "完工照片须为 JPG/PNG/WebP 格式且不超过 240KB");
+                    s.RepairPhotos.Add(new RepairPhotoItem(Guid.NewGuid(), cur.Id.ToString(), "after", currentCaller.Name, compPhoto, now));
+                }
+                var prevSt = cur.Status;
+                var assignee = string.IsNullOrEmpty(cur.AssigneeId) ? currentCaller.Name : cur.AssigneeId;
+                s.Repairs[i] = cur with {
+                    Status = "待验收",
+                    AssigneeId = assignee,
+                    CompletedAt = now.ToString("O", CultureInfo.InvariantCulture),
+                    ExpectedEnd = "",
+                    StatusReason = (d.Reason ?? "").Trim(),
+                    Version = cur.Version + 1
+                };
+                s.RecordRepairEvent(cur.Id, "complete", prevSt, "待验收", currentCaller.Name, currentCaller.Role,
+                    string.IsNullOrWhiteSpace(d.Reason) ? "提交完工待报修人验收" : d.Reason!.Trim(), now);
+                s.NotifyRepairStakeholders(s.Repairs[i], $"报修已完工待验收（{loc}）",
+                    $"您报修的「{loc} · {cur.Note}」已修复完工，空间已恢复开放；请于 72 小时内前往报修页确认验收（超时将自动确认）。", excludeUser: currentCaller.Name);
+                s.RecordAudit(currentCaller.Name, currentCaller.Role, "repair.complete", "repair", cur.Id.ToString(), $"提交报修工单完工待验收「{loc}」");
+                s.SweepAndPromoteAllWaitlists(now);
+                resp = new { ok = true, action = "complete", status = "待验收", message = "已提交完工，等待报修人确认验收（空间已恢复开放）" };
+                break;
+            }
+            case "reject": {
+                Store.Check(cur.Status is "待处理" or "已接单", "仅待处理或已接单工单可驳回");
+                if (cur.Status == "待处理") EnsureInScope();
+                else EnsureAssigneeOrAdmin();
+                var reason = (d.Reason ?? "").Trim();
+                Store.Check(reason.Length is >= 2 and <= 300, "驳回报修工单须填写 2 至 300 字驳回原因");
+                var prevSt = cur.Status;
+                s.Repairs[i] = cur with { Status = "已驳回", StatusReason = reason, Version = cur.Version + 1 };
+                s.RecordRepairEvent(cur.Id, "reject", prevSt, "已驳回", currentCaller.Name, currentCaller.Role, reason, now);
+                s.NotifyRepairStakeholders(s.Repairs[i], $"报修工单已驳回（{loc}）", $"工单「{loc} · {cur.Note}」已被驳回，原因：{reason}。", excludeUser: currentCaller.Name);
+                s.RecordAudit(currentCaller.Name, currentCaller.Role, "repair.reject", "repair", cur.Id.ToString(), $"驳回报修工单「{loc}」：{reason}");
+                s.SweepAndPromoteAllWaitlists(now);
+                resp = new { ok = true, action = "reject", status = "已驳回", message = "工单已驳回" };
+                break;
+            }
+            case "dispatch": {
+                Store.Permit(isAdmin || s.HasPermission(currentCaller, "repair:manage", "global", "", now), "仅系统管理员或全局维修负责人可执行派单");
+                Store.Check(cur.Status is "待处理" or "已接单", "仅待处理或已接单工单可派单");
+                var target = s.FindUser(d.AssigneeId);
+                Store.Check(target != null && target.IsActive, "目标处理人账号不存在或已停用");
+                Store.Permit(!string.Equals(target!.Name, cur.Owner, StringComparison.OrdinalIgnoreCase) || target.Role == "admin", "不能将工单指派给报修人本人（自报回避）");
+                var prevSt = cur.Status;
+                s.Repairs[i] = cur with {
+                    Status = "已接单",
+                    AssigneeId = target.Name,
+                    AcceptedAt = now.ToString("O", CultureInfo.InvariantCulture),
+                    Version = cur.Version + 1
+                };
+                s.RecordRepairEvent(cur.Id, "dispatch", prevSt, "已接单", currentCaller.Name, currentCaller.Role, $"派单给 {target.RealName}({target.Name})", now);
+                s.TryNotifyUser(target.Name, "repair", $"收到指派报修工单（{loc}）", $"管理员已将「{loc} · {cur.Note}」指派给您处理，请及时开工或说明原因退单。", "repairs", cur.Id.ToString());
+                s.TryNotifyUser(cur.Owner, "repair", $"报修工单已指派处理人（{loc}）", $"您的报修「{loc} · {cur.Note}」已指派给 {target.RealName} 处理。", "repairs", cur.Id.ToString());
+                s.RecordAudit(currentCaller.Name, currentCaller.Role, "repair.dispatch", "repair", cur.Id.ToString(), $"派单「{loc}」给 {target.Name}");
+                resp = new { ok = true, action = "dispatch", assigneeId = target.Name, message = $"已指派给 {target.RealName}" };
+                break;
+            }
+            case "transfer": {
+                Store.Check(cur.Status is "已接单" or "处理中" or "已挂起" or "已重开", "当前状态不可转派");
+                EnsureAssigneeOrAdmin();
+                var target = s.FindUser(d.AssigneeId);
+                Store.Check(target != null && target.IsActive, "转派目标处理人不存在或已停用");
+                Store.Check(!string.Equals(target!.Name, cur.AssigneeId, StringComparison.OrdinalIgnoreCase), "不能转派给当前处理人本人");
+                Store.Permit(!string.Equals(target.Name, cur.Owner, StringComparison.OrdinalIgnoreCase) || target.Role == "admin", "不能转派给报修人本人（自报回避）");
+                var reason = (d.Reason ?? "").Trim();
+                Store.Check(reason.Length <= 300, "转派说明不能超过 300 字");
+                var prevAssignee = cur.AssigneeId;
+                s.Repairs[i] = cur with { AssigneeId = target.Name, Version = cur.Version + 1 };
+                s.RecordRepairEvent(cur.Id, "transfer", cur.Status, cur.Status, currentCaller.Name, currentCaller.Role,
+                    $"转派：{prevAssignee} -> {target.Name}{(reason.Length > 0 ? $"（{reason}）" : "")}", now);
+                s.TryNotifyUser(target.Name, "repair", $"收到转派报修工单（{loc}）", $"工单「{loc} · {cur.Note}」已转派给您处理{(reason.Length > 0 ? $"（说明：{reason}）" : "")}。", "repairs", cur.Id.ToString());
+                s.TryNotifyUser(cur.Owner, "repair", $"报修处理人已变更（{loc}）", $"您的报修「{loc} · {cur.Note}」已转派给 {target.RealName} 继续处理。", "repairs", cur.Id.ToString());
+                s.RecordAudit(currentCaller.Name, currentCaller.Role, "repair.transfer", "repair", cur.Id.ToString(), $"转派报修工单「{loc}」：{prevAssignee} -> {target.Name}");
+                resp = new { ok = true, action = "transfer", assigneeId = target.Name, message = $"已转派给 {target.RealName}" };
+                break;
+            }
+            case "return_pool": {
+                Store.Check(cur.Status is "已接单" or "处理中" or "已挂起" or "已重开", "当前状态不可退回工单池");
+                EnsureAssigneeOrAdmin();
+                var reason = (d.Reason ?? "").Trim();
+                Store.Check(reason.Length is >= 2 and <= 300, "退单回池须填写 2 至 300 字退单原因");
+                var prevSt = cur.Status;
+                s.Repairs[i] = cur with {
+                    Status = "待处理",
+                    AssigneeId = "",
+                    AcceptedAt = "",
+                    ExpectedEnd = "",
+                    StatusReason = reason,
+                    Version = cur.Version + 1
+                };
+                s.RecordRepairEvent(cur.Id, "return_pool", prevSt, "待处理", currentCaller.Name, currentCaller.Role, reason, now);
+                s.NotifyRepairScopedMaintainers(s.Repairs[i], $"报修工单已退回工单池待认领（{loc}）",
+                    $"工单「{loc} · {cur.Note}」已退回工单池（原因：{reason}），请范围内维修专员重新认领。", now, excludeUser: currentCaller.Name);
+                s.TryNotifyUser(cur.Owner, "repair", $"报修工单重新分配中（{loc}）", $"您的报修「{loc} · {cur.Note}」已退回工单池重新分配处理人。", "repairs", cur.Id.ToString());
+                s.RecordAudit(currentCaller.Name, currentCaller.Role, "repair.return_pool", "repair", cur.Id.ToString(), $"退回工单池「{loc}」：{reason}");
+                s.SweepAndPromoteAllWaitlists(now);
+                resp = new { ok = true, action = "return_pool", status = "待处理", message = "已退回工单池并重新路由通知" };
+                break;
+            }
+            default:
+                throw new InvalidDataException($"不支持的维修管理动作：{action}");
+        }
     });
+    return Results.Ok(resp ?? new { ok = true });
 }).RequireAuthorization();
 
 management.MapPost(ApiRoutes.AdminBuilding, (BuildingInput b, HttpContext c) => db.Change(s => {
@@ -5448,11 +5908,42 @@ record BookingEvent(Guid Id, string TargetKind, string TargetId, string EventTyp
 record BookingTemplate(string Id, string Owner, string Title, string RoomId, int Start, int End, string Purpose, int AttendeeCount, DateTimeOffset UpdatedAt);
 readonly record struct RoomAvailabilityResult(bool Available, string Mode, int Capacity, int PeakOccupiedSeats, int RemainingSeats, string Code, string Reason, bool CanWaitlist);
 record RepairInput(string Building, string? Room, string Note, string? Category = "其他", string? Urgency = "一般", string? PhotoData = "", bool? AllowDuplicate = false);
-record Repair(Guid Id, string Building, string Room, string Note, string Owner, DateTimeOffset Created, string Status, string ExpectedEnd, string Category = "其他", string Urgency = "一般", string PhotoData = "", int Rating = 0, string Feedback = "");
-record RepairRateInput(Guid Id, int Rating, string? Feedback = "");
+record Repair(
+    Guid Id,
+    string Building,
+    string Room,
+    string Note,
+    string Owner,
+    DateTimeOffset Created,
+    string Status,
+    string ExpectedEnd,
+    string Category = "其他",
+    string Urgency = "一般",
+    string PhotoData = "",
+    int Rating = 0,
+    string Feedback = "",
+    string AssigneeId = "",
+    string AcceptedAt = "",
+    string StartedAt = "",
+    string CompletedAt = "",
+    string ConfirmedAt = "",
+    string ConfirmedBy = "",
+    string ImpactScope = "room",
+    string StatusReason = "",
+    string RatingSource = "",
+    string RatingReply = "",
+    string RatingReplyBy = "",
+    string RatingReplyAt = "",
+    int Version = 1);
+record RepairEvent(Guid Id, string RepairId, string EventType, string FromStatus, string ToStatus, string Actor, string ActorRole, string Note, DateTimeOffset Created);
+record RepairMessage(Guid Id, string RepairId, string Author, string AuthorRole, string Body, DateTimeOffset Created);
+record RepairFollower(string Id, string RepairId, string AccountId, DateTimeOffset Created);
+record RepairPhotoItem(Guid Id, string RepairId, string Kind, string Uploader, string PhotoData, DateTimeOffset Created);
+record RepairActionInput(Guid Id, string Action, string? Body = null, string? Reason = null, string? PhotoData = null, string? PhotoKind = null);
+record RepairRateInput(Guid Id, int Rating = 0, string? Feedback = "", string? Action = "rate", string? Reply = null, string? Reason = null);
 record Decision(Guid Id, string Status, string? Reason = null, bool? ApplySeries = false, bool? AdminOverride = false);
 record BatchDecision(List<Guid>? Ids, string Status, string? Reason = null);
-record RepairDecision(Guid Id, string Status, string? ExpectedEnd = null);
+record RepairDecision(Guid Id, string Status = "", string? ExpectedEnd = null, string? Action = null, string? ImpactScope = null, string? Reason = null, string? AssigneeId = null, string? PhotoData = null, int? ExpectedVersion = null);
 record RegisterInput(string Name, string Password, string? Role, string RealName, string Code, string? ClassId, string? Phone, string? CaptchaId = null, string? CaptchaCode = null);
 record ProfileInput(string? RealName, string? Phone, string? CurrentPassword = null, string? Reason = null);
 record PasswordChange(string? OldPassword, string? NewPassword, string? ConfirmPassword = null);
@@ -6189,6 +6680,10 @@ class State {
     public List<BookingTemplate> BookingTemplates { get; set; } = [];
     public List<WaitlistEntry> Waitlists { get; set; } = [];
     public List<Repair> Repairs { get; set; } = [];
+    public List<RepairEvent> RepairEvents { get; set; } = [];
+    public List<RepairMessage> RepairMessages { get; set; } = [];
+    public List<RepairFollower> RepairFollowers { get; set; } = [];
+    public List<RepairPhotoItem> RepairPhotos { get; set; } = [];
     public List<SchoolClass> Classes { get; set; } = [];
     public List<Announcement> Announcements { get; set; } = [];
     public List<CalendarEvent> CalendarEvents { get; set; } = [];
@@ -6564,8 +7059,16 @@ class State {
                 }
                 break;
             case "maintainer":
-                // Stage 4 细分工种/楼栋前先以 global 物化并在 Stage 2 治理报告中列出待收窄清单（已按 D3/A13 移除 analytics:read）
-                AddPreset("repair:manage", "global", "", "维修专员角色预设（待按工种/楼栋收窄）");
+                // D3 / §8.4: 若该维修专员已配置具体工种(repairCategory)或楼栋(building)手动范围，则不再叠加 global 预设，实现严格范围收窄
+                bool hasScopedRepairGrant = PermissionGrants.Any(g =>
+                    string.Equals(g.AccountId, u.Name, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(g.Permission, "repair:manage", StringComparison.OrdinalIgnoreCase)
+                    && g.Deny == 0
+                    && !string.Equals(g.Source, "preset", StringComparison.OrdinalIgnoreCase)
+                    && g.ScopeType is "repairCategory" or "building");
+                if (!hasScopedRepairGrant) {
+                    AddPreset("repair:manage", "global", "", "维修专员角色预设（待按工种/楼栋收窄）");
+                }
                 break;
             case "observer":
                 // C18: 已按设计移除 audit:read 预设，仅保留统计概览只读权限
@@ -9444,12 +9947,267 @@ class State {
         }
 
         // Sweep all active waitlists so freed slots from expired bookings, no-shows, timed-out offers, OR expired maintenance repairs are promoted
+        mutations += SweepRepairs(now);
         mutations += SweepAndPromoteAllWaitlists(now);
         mutations += NotifyDueScheduledAnnouncements(now);
         mutations += SweepExpiringPermissionGrants(now);
         mutations += SweepExpiredPendingAdminActions(now);
         UnversionedMutations += mutations;
         return mutations;
+    }
+
+    // --- Stage 4 (D3 / B1-B13): 维修专员范围路由、9态状态机、锁单、分级可见与评价闭环 ---
+    public static readonly string[] StandardRepairCategories = [
+        "多媒体设备", "照明电气", "门窗桌椅", "网络通信", "空调暖通", "给排水", "其他"
+    ];
+
+    public static string RepairStatusCode(string status) => status switch {
+        "待处理" => "pending",
+        "已接单" => "accepted",
+        "处理中" => "inProgress",
+        "已挂起" => "suspended",
+        "待验收" => "completed",
+        "已完成" => "confirmed",
+        "已驳回" => "rejected",
+        "已取消" => "cancelled",
+        "已重开" => "reopened",
+        _ => "pending"
+    };
+
+    public static bool IsRepairTerminal(string status) =>
+        status is "已完成" or "已驳回" or "已取消";
+
+    public static bool IsRepairBlockingStatus(string status) =>
+        status is "已接单" or "处理中" or "已挂起" or "已重开";
+
+    public static string NormalizeImpactScope(string? raw, string room) {
+        var s = (raw ?? "").Trim().ToLowerInvariant();
+        if (s is "none" or "room" or "building") {
+            return s == "room" && string.IsNullOrEmpty(room) ? "building" : s;
+        }
+        return string.IsNullOrEmpty(room) ? "building" : "room";
+    }
+
+    /// D3 / §8.4: 维修专员按工种(repairCategory) ∪ 楼栋(building) 判定范围；空范围 fail-closed。
+    public bool CanManageRepair(Account? u, Repair r, DateTimeOffset? nowOverride = null) {
+        if (u == null || !u.IsActive) return false;
+        var now = nowOverride ?? CampusClock.Now;
+        if (HasPermission(u, "repair:manage", "global", "", now)) return true;
+        if (!string.IsNullOrWhiteSpace(r.Category) && HasPermission(u, "repair:manage", "repairCategory", r.Category, now)) return true;
+        if (!string.IsNullOrWhiteSpace(r.Building) && HasPermission(u, "repair:manage", "building", r.Building, now)) return true;
+        return false;
+    }
+
+    public bool IsRepairFollower(string accountName, Guid repairId) =>
+        RepairFollowers.Any(f => string.Equals(f.RepairId, repairId.ToString(), StringComparison.OrdinalIgnoreCase)
+            && string.Equals(f.AccountId, accountName, StringComparison.OrdinalIgnoreCase));
+
+    public bool CanViewRepair(Account? u, Repair r, DateTimeOffset? nowOverride = null) {
+        if (u == null || !u.IsActive) return false;
+        if (u.Role == "admin") return true;
+        if (string.Equals(r.Owner, u.Name, StringComparison.OrdinalIgnoreCase)) return true;
+        if (!string.IsNullOrEmpty(r.AssigneeId) && string.Equals(r.AssigneeId, u.Name, StringComparison.OrdinalIgnoreCase)) return true;
+        if (IsRepairFollower(u.Name, r.Id)) return true;
+        return CanManageRepair(u, r, nowOverride);
+    }
+
+    /// B7: 报修人手机号分级可见——仅本人、当前锁定处理人及管理员在终态 7 天内可见，接单前与其他维修专员均不可见。
+    public bool CanSeeRepairReporterPhone(Account? u, Repair r, DateTimeOffset now) {
+        if (u == null || !u.IsActive) return false;
+        if (string.Equals(r.Owner, u.Name, StringComparison.OrdinalIgnoreCase)) return true;
+        bool isAssignee = !string.IsNullOrEmpty(r.AssigneeId) && string.Equals(r.AssigneeId, u.Name, StringComparison.OrdinalIgnoreCase);
+        if (!isAssignee && u.Role != "admin") return false;
+        if (IsRepairTerminal(r.Status)) {
+            if (TryParseGrantExpiry(r.ConfirmedAt, out var confAt) && now > confAt.AddDays(7)) {
+                return false;
+            }
+            if (string.IsNullOrEmpty(r.ConfirmedAt) && now > r.Created.AddDays(7)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public void RecordRepairEvent(Guid repairId, string eventType, string fromStatus, string toStatus,
+        string actor, string actorRole, string note, DateTimeOffset now) {
+        RepairEvents.Add(new RepairEvent(
+            Guid.NewGuid(),
+            repairId.ToString(),
+            eventType,
+            fromStatus ?? "",
+            toStatus ?? "",
+            actor,
+            actorRole ?? "",
+            (note ?? "").Length > 480 ? note![..480] : (note ?? ""),
+            now));
+        if (RepairEvents.Count > 5000) {
+            RepairEvents.RemoveRange(0, RepairEvents.Count - 5000);
+        }
+    }
+
+    /// §8.7 + D3: 报修按工种 ∪ 楼栋精准路由通知，绝不向范围外维修专员广播；无人命中时升级通知系统管理员并标「未路由」。
+    public int NotifyRepairScopedMaintainers(Repair r, string title, string body, DateTimeOffset now, string? excludeUser = null) {
+        var matched = Users
+            .Where(u => u.IsActive
+                && u.Role != "admin"
+                && !string.Equals(u.Name, excludeUser, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(u.Name, r.Owner, StringComparison.OrdinalIgnoreCase)
+                && CanManageRepair(u, r, now))
+            .ToList();
+        if (matched.Count > 0) {
+            foreach (var m in matched) {
+                TryNotifyUser(m.Name, "repair", title, body, "repairs", r.Id.ToString());
+            }
+            return matched.Count;
+        }
+        int adminCount = 0;
+        foreach (var adm in Users.Where(u => u.IsActive && u.Role == "admin" && !string.Equals(u.Name, excludeUser, StringComparison.OrdinalIgnoreCase)).ToList()) {
+            TryNotifyUser(adm.Name, "repair", $"【未路由】{title}", $"{body}（当前无匹配该工种或楼栋的维修专员，请指派处理人）", "repairs", r.Id.ToString());
+            adminCount++;
+        }
+        return adminCount;
+    }
+
+    public void NotifyRepairStakeholders(Repair r, string title, string body, string? excludeUser = null) {
+        var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(r.Owner)) targets.Add(r.Owner);
+        if (!string.IsNullOrEmpty(r.AssigneeId)) targets.Add(r.AssigneeId);
+        foreach (var fl in RepairFollowers.Where(f => string.Equals(f.RepairId, r.Id.ToString(), StringComparison.OrdinalIgnoreCase))) {
+            targets.Add(fl.AccountId);
+        }
+        foreach (var t in targets) {
+            if (!string.IsNullOrEmpty(excludeUser) && string.Equals(t, excludeUser, StringComparison.OrdinalIgnoreCase)) continue;
+            TryNotifyUser(t, "repair", title, body, "repairs", r.Id.ToString());
+        }
+    }
+
+    public string[] RepairAllowedActions(Account? u, Repair r, DateTimeOffset now) {
+        if (u == null || !u.IsActive || u.Role == "observer") return [];
+        var list = new List<string>();
+        bool isAdmin = u.Role == "admin";
+        bool isOwner = string.Equals(r.Owner, u.Name, StringComparison.OrdinalIgnoreCase);
+        bool isAssignee = !string.IsNullOrEmpty(r.AssigneeId) && string.Equals(r.AssigneeId, u.Name, StringComparison.OrdinalIgnoreCase);
+        bool inScope = CanManageRepair(u, r, now);
+
+        if (r.Status == "待处理") {
+            if (inScope && (!isOwner || isAdmin)) list.Add("accept");
+            if (isAdmin) list.Add("dispatch");
+            if (inScope) list.Add("reject");
+            if (isOwner || isAdmin) list.Add("cancel");
+        } else if (r.Status == "已接单") {
+            if (isAssignee || isAdmin) {
+                list.Add("start");
+                list.Add("return_pool");
+                list.Add("transfer");
+            }
+            if (isAdmin) list.Add("dispatch");
+            if (isAssignee || isAdmin) list.Add("reject");
+            if (isOwner || isAdmin) list.Add("cancel");
+        } else if (r.Status is "处理中" or "已重开") {
+            if (isAssignee || isAdmin) {
+                list.Add("complete");
+                list.Add("extend");
+                list.Add("suspend");
+                list.Add("transfer");
+                list.Add("return_pool");
+            }
+        } else if (r.Status == "已挂起") {
+            if (isAssignee || isAdmin) {
+                list.Add("resume");
+                list.Add("extend");
+                list.Add("transfer");
+                list.Add("return_pool");
+            }
+        } else if (r.Status == "待验收") {
+            if (isOwner || isAdmin) {
+                list.Add("confirm");
+                list.Add("reopen");
+            }
+        } else if (r.Status == "已完成") {
+            bool within7d = !TryParseGrantExpiry(r.ConfirmedAt, out var cAt) || now <= cAt.AddDays(7);
+            if ((isOwner || isAdmin) && within7d) list.Add("reopen");
+            if (isOwner && (r.Rating == 0 || within7d)) list.Add("rate");
+            if ((isAssignee || isAdmin) && r.Rating > 0 && string.IsNullOrEmpty(r.RatingReply)) list.Add("replyRating");
+            if (isAdmin && r.Rating > 0) list.Add("voidRating");
+        }
+
+        if (!IsRepairTerminal(r.Status) && (isOwner || isAssignee || isAdmin || IsRepairFollower(u.Name, r.Id))) {
+            list.Add("message");
+            list.Add("photo");
+        }
+        return list.Distinct().ToArray();
+    }
+
+    public int SweepRepairs(DateTimeOffset now) {
+        int mutations = 0;
+        for (int i = 0; i < Repairs.Count; i++) {
+            var r = Repairs[i];
+            // B3: 待验收超 72 小时自动确认验收 -> 已完成
+            if (r.Status == "待验收" && TryParseGrantExpiry(r.CompletedAt, out var compAt) && now >= compAt.AddHours(72)) {
+                Repairs[i] = r with {
+                    Status = "已完成",
+                    ConfirmedAt = now.ToString("O", CultureInfo.InvariantCulture),
+                    ConfirmedBy = "system(72h自动确认)",
+                    Version = r.Version + 1
+                };
+                RecordRepairEvent(r.Id, "auto_confirm", "待验收", "已完成", "system", "system", "报修人 72 小时未操作，系统自动确认验收", now);
+                NotifyRepairStakeholders(Repairs[i], "报修工单已自动确认验收",
+                    $"工单「{(string.IsNullOrEmpty(r.Room) ? BuildingLabel(r.Building) : RoomLabel(r.Room))} · {r.Note}」完工已满 72 小时，系统已自动确认验收，欢迎报修人提交满意度评价。");
+                mutations++;
+                continue;
+            }
+            // B8: 处理中超期不静默解封，提醒处理人并在超期 4 小时后升级通知管理员
+            if (r.Status is "处理中" or "已重开" && CampusClock.TryParseExpectedEnd(r.ExpectedEnd, out var exp) && now > exp) {
+                var loc = string.IsNullOrEmpty(r.Room) ? BuildingLabel(r.Building) : RoomLabel(r.Room);
+                if (!string.IsNullOrEmpty(r.AssigneeId)) {
+                    int b4 = Notifications.Count;
+                    TryNotifyUserOnce(r.AssigneeId, "repair", "维修工单已超预计恢复时间（请更新延期或完工）",
+                        $"您处理的工单「{loc} · {r.Note}」已超过预计恢复时间（{exp:yyyy-MM-dd HH:mm}），空间封锁不会静默解除，请尽快更新延期或提交完工。", "repairs", r.Id.ToString());
+                    if (Notifications.Count > b4) mutations++;
+                }
+                if (now >= exp.AddHours(4)) {
+                    foreach (var adm in Users.Where(u => u.IsActive && u.Role == "admin").ToList()) {
+                        int b4 = Notifications.Count;
+                        TryNotifyUserOnce(adm.Name, "repair", "【超期升级】维修工单超期超过 4 小时",
+                            $"工单「{loc} · {r.Note}」（处理人：{(string.IsNullOrEmpty(r.AssigneeId) ? "未指派" : r.AssigneeId)}）已超期超过 4 小时，请关注协调或转派。", "repairs", r.Id.ToString());
+                        if (Notifications.Count > b4) mutations++;
+                    }
+                }
+            }
+        }
+        return mutations;
+    }
+
+    public object[] BuildMaintainerStats(DateTimeOffset now) {
+        var maintainers = Users
+            .Where(u => u.Role == "maintainer" || Repairs.Any(r => string.Equals(r.AssigneeId, u.Name, StringComparison.OrdinalIgnoreCase)))
+            .DistinctBy(u => u.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return maintainers.Select(m => {
+            var mine = Repairs.Where(r => string.Equals(r.AssigneeId, m.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+            var completed = mine.Where(r => r.Status is "待验收" or "已完成").ToList();
+            var rated = completed.Where(r => r.Rating > 0 && r.RatingSource != "voided").ToList();
+            var durations = completed
+                .Where(r => TryParseGrantExpiry(r.AcceptedAt, out _) && TryParseGrantExpiry(r.CompletedAt, out _))
+                .Select(r => {
+                    TryParseGrantExpiry(r.AcceptedAt, out var a);
+                    TryParseGrantExpiry(r.CompletedAt, out var c);
+                    return Math.Max(0.1, (c - a).TotalHours);
+                }).ToList();
+            int returnCount = RepairEvents.Count(ev => ev.EventType == "return_pool" && string.Equals(ev.Actor, m.Name, StringComparison.OrdinalIgnoreCase));
+            int overdueCount = mine.Count(r => r.Status is "处理中" or "已重开" && CampusClock.TryParseExpectedEnd(r.ExpectedEnd, out var exp) && now > exp);
+            return (object)new {
+                accountId = m.Name,
+                realName = string.IsNullOrWhiteSpace(m.RealName) ? m.Name : m.RealName,
+                activeCount = mine.Count(r => !IsRepairTerminal(r.Status) && r.Status != "待验收"),
+                completedCount = completed.Count,
+                avgHours = durations.Count > 0 ? Math.Round(durations.Average(), 1) : 0.0,
+                avgRating = rated.Count > 0 ? Math.Round(rated.Average(r => r.Rating), 2) : 0.0,
+                ratedCount = rated.Count,
+                returnCount,
+                overdueCount
+            };
+        }).OrderByDescending(x => ((dynamic)x).completedCount).ToArray();
     }
 
     /// 本次事务里 sweep 产生、但调用方未必会 bump 的变更数；Store.Change 据此补 bump，保证各端能感知。
@@ -9708,10 +10466,9 @@ class State {
     }
 
     public bool IsRepairCurrentlyOrFutureActive(Repair r, DateTimeOffset now) {
-        if (r.Status != "处理中") return false;
-        if (CampusClock.TryParseExpectedEnd(r.ExpectedEnd, out var exp)) {
-            return exp > now;
-        }
+        if (!IsRepairBlockingStatus(r.Status)) return false;
+        if (string.Equals(r.ImpactScope, "none", StringComparison.OrdinalIgnoreCase)) return false;
+        // B8: 超期工单不静默解除封锁，直至维修专员完工进入「待验收」或取消/驳回
         return true;
     }
 
@@ -9719,11 +10476,17 @@ class State {
         var slotStart = SlotTimestamp(date, start);
         var slotEnd = SlotTimestamp(date, end);
         return Repairs.Any(r => {
-            if (r.Status != "处理中") return false;
-            bool matchRoom = r.Room == room || (r.Room == "" && Rooms.Any(x => x.Id == room && x.Building == r.Building));
+            if (!IsRepairBlockingStatus(r.Status)) return false;
+            var scope = NormalizeImpactScope(r.ImpactScope, r.Room);
+            if (scope == "none") return false;
+            bool matchRoom = scope == "building"
+                ? Rooms.Any(x => x.Id == room && x.Building == r.Building)
+                : (r.Room == room || (r.Room == "" && Rooms.Any(x => x.Id == room && x.Building == r.Building)));
             if (!matchRoom) return false;
             if (CampusClock.TryParseExpectedEnd(r.ExpectedEnd, out var exp)) {
-                return exp > now && slotEnd > now && slotStart < exp;
+                // 未超期按 [now, exp) 封锁；已超期不静默解封，持续封锁当前/未来时段直至完工
+                if (exp > now) return slotEnd > now && slotStart < exp;
+                return slotEnd > now;
             }
             return slotEnd > now;
         });
@@ -10205,6 +10968,7 @@ class Store : IDisposable {
         BackupBeforeStage1Migration();
         BackupBeforeStage2Migration();
         BackupBeforeStage3Migration();
+        BackupBeforeStage4Migration();
         db.Transaction(true, () => {
             var existing = Load();
             if (existing.Users.Count == 0) {
@@ -10220,6 +10984,29 @@ class Store : IDisposable {
             }
             return true;
         });
+    }
+
+    /// Stage 4 报修工单 9 态状态机与处理人字段迁移前自动快照及逻辑备份（§5.1 / H5）。
+    void BackupBeforeStage4Migration() {
+        var pending = db.Transaction(false, () => {
+            var st = Load();
+            return st.Users.Count > 0 && st.GetMeta("migration.stage4RepairWorkflowApplied") != "1" ? st : null;
+        });
+        if (pending == null) return;
+        var snap = TryCreateAutoSnapshot("pre-stage4-repair");
+        Console.WriteLine(snap != null
+            ? $"[迁移] Stage 4 报修闭环迁移前已自动快照：{snap}"
+            : "[迁移] 当前为 MySQL 模式，正在导出 Stage 4 迁移前报修工单逻辑备份 JSON");
+        try {
+            var backupPayload = new {
+                createdAt = CampusClock.Now.ToString("O", CultureInfo.InvariantCulture),
+                repairs = pending.Repairs.Select(r => r with { PhotoData = "" })
+            };
+            var path = Path.Combine(snapshotsDir, $"stage4-pre-repair-{CampusClock.Now:yyyyMMdd-HHmmss}.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(backupPayload, new JsonSerializerOptions { WriteIndented = true }));
+        } catch (Exception ex) {
+            Console.Error.WriteLine($"[迁移警告] 写出 Stage 4 逻辑备份失败：{ex.Message}");
+        }
     }
 
     /// Stage 3 预约容量模型与扩展字段迁移前自动落快照及 JSON 逻辑备份（同时保护 SQLite 与 MySQL，§5.1 / H5）。
@@ -10477,6 +11264,7 @@ class Store : IDisposable {
         }
         state.SetMeta("migration.stage2GrantsApplied", "1");
         MigrateStage3BookingModel(state);
+        MigrateStage4RepairWorkflow(state);
 
         foreach (var acc in new[] { "admin", "teacher01", "student01" }) {
             state.TryNotifyUser(acc, "announce", "欢迎使用校园数字孪生管理系统", "NTP 标准授时、学期周次校历、周课表网格与空教室智能找房已全面启用。", "announcements");
@@ -10638,6 +11426,9 @@ class Store : IDisposable {
             changed = true;
         }
         if (MigrateStage3BookingModel(state)) {
+            changed = true;
+        }
+        if (MigrateStage4RepairWorkflow(state)) {
             changed = true;
         }
 
@@ -10979,6 +11770,44 @@ class Store : IDisposable {
         return changed;
     }
 
+    /// Stage 4 (D3 / B1-B13 / §8.8): 存量报修工单影响范围、评价来源与未指派清单化回填（绝不静默自动认领存量工单）。
+    public static bool MigrateStage4RepairWorkflow(State state) {
+        bool firstRun = state.GetMeta("migration.stage4RepairWorkflowApplied") != "1";
+        bool changed = false;
+        int unmappedCategoryCount = 0;
+        int unassignedOpenCount = 0;
+
+        for (int i = 0; i < state.Repairs.Count; i++) {
+            var r = state.Repairs[i];
+            var next = r;
+            var scope = State.NormalizeImpactScope(r.ImpactScope, r.Room);
+            if (next.ImpactScope != scope) next = next with { ImpactScope = scope };
+            if (next.Version < 1) next = next with { Version = 1 };
+            if (next.Rating > 0 && string.IsNullOrEmpty(next.RatingSource)) {
+                next = next with { RatingSource = "reporter" };
+            }
+            if (!State.StandardRepairCategories.Contains(next.Category)) {
+                unmappedCategoryCount++;
+            }
+            if (!State.IsRepairTerminal(next.Status) && string.IsNullOrEmpty(next.AssigneeId)) {
+                unassignedOpenCount++;
+            }
+            if (next != r) {
+                state.Repairs[i] = next;
+                changed = true;
+            }
+        }
+        if (firstRun) {
+            state.SetMeta("migration.stage4RepairWorkflowApplied", "1");
+            var summary = $"存量工单={state.Repairs.Count}条，待人工指派/认领未完结工单={unassignedOpenCount}条，非标准分类={unmappedCategoryCount}条";
+            state.SetMeta("migration.stage4Summary", summary);
+            state.RecordAudit("system", "admin", "migration.stage4_repair_workflow", "system", "stage4",
+                $"完成 Stage 4 报修认领锁定与九态状态机迁移：{summary}");
+            changed = true;
+        }
+        return changed;
+    }
+
     static State LoadFrom(ICampusDatabase source) => new() {
         Departments = source.Rows<Department>("Departments"),
         Users = source.Rows<Account>("Users"),
@@ -10998,6 +11827,10 @@ class Store : IDisposable {
         BookingTemplates = source.Rows<BookingTemplate>("BookingTemplates"),
         Waitlists = source.Rows<WaitlistEntry>("Waitlists"),
         Repairs = source.Rows<Repair>("Repairs"),
+        RepairEvents = source.Rows<RepairEvent>("RepairEvents"),
+        RepairMessages = source.Rows<RepairMessage>("RepairMessages"),
+        RepairFollowers = source.Rows<RepairFollower>("RepairFollowers"),
+        RepairPhotos = source.Rows<RepairPhotoItem>("RepairPhotos"),
         Classes = source.Rows<SchoolClass>("Classes"),
         Announcements = source.Rows<Announcement>("Announcements"),
         CalendarEvents = source.Rows<CalendarEvent>("CalendarEvents"),
@@ -11030,6 +11863,10 @@ class Store : IDisposable {
         BookingTemplates = [.. old.BookingTemplates],
         Waitlists = [.. old.Waitlists],
         Repairs = [.. old.Repairs],
+        RepairEvents = [.. old.RepairEvents],
+        RepairMessages = [.. old.RepairMessages],
+        RepairFollowers = [.. old.RepairFollowers],
+        RepairPhotos = [.. old.RepairPhotos],
         Classes = [.. old.Classes],
         Announcements = [.. old.Announcements],
         CalendarEvents = [.. old.CalendarEvents],
@@ -11071,6 +11908,10 @@ class Store : IDisposable {
         var oldBookingTemplates = PruneDeleted("BookingTemplates", old.BookingTemplates, current.BookingTemplates, x => x.Id);
         var oldBookingEvents = PruneDeleted("BookingEvents", old.BookingEvents, current.BookingEvents, x => x.Id);
         var oldBooks = PruneDeleted("Bookings", old.Bookings, current.Bookings, x => x.Id);
+        var oldRepairPhotos = PruneDeleted("RepairPhotos", old.RepairPhotos, current.RepairPhotos, x => x.Id);
+        var oldRepairFollowers = PruneDeleted("RepairFollowers", old.RepairFollowers, current.RepairFollowers, x => x.Id);
+        var oldRepairMessages = PruneDeleted("RepairMessages", old.RepairMessages, current.RepairMessages, x => x.Id);
+        var oldRepairEvents = PruneDeleted("RepairEvents", old.RepairEvents, current.RepairEvents, x => x.Id);
         var oldRepairs = PruneDeleted("Repairs", old.Repairs, current.Repairs, x => x.Id);
         var oldCourses = PruneDeleted("Courses", old.Courses, current.Courses, x => x.Id);
         var oldAnns = PruneDeleted("Announcements", old.Announcements, current.Announcements, x => x.Id);
@@ -11109,6 +11950,10 @@ class Store : IDisposable {
         db.Sync("BookingTemplates", oldBookingTemplates, current.BookingTemplates);
         db.Sync("Waitlists", oldWaits, current.Waitlists);
         db.Sync("Repairs", oldRepairs, current.Repairs);
+        db.Sync("RepairEvents", oldRepairEvents, current.RepairEvents);
+        db.Sync("RepairMessages", oldRepairMessages, current.RepairMessages);
+        db.Sync("RepairFollowers", oldRepairFollowers, current.RepairFollowers);
+        db.Sync("RepairPhotos", oldRepairPhotos, current.RepairPhotos);
         db.Sync("Announcements", oldAnns, current.Announcements);
         db.Sync("CalendarEvents", old.CalendarEvents, current.CalendarEvents);
         db.Sync("Notifications", oldNotifs, current.Notifications);

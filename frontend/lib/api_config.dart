@@ -85,6 +85,7 @@ class ApiPaths {
   static const String waitlistConfirm = 'waitlist/confirm';
   static const String waitlistCancel = 'waitlist/cancel';
   static const String repair = 'repair';
+  static const String repairAction = 'repair/action';
   static const String repairRate = 'repair/rate';
   static const String notificationRead = 'notification/read';
   static const String announce = 'announce';
