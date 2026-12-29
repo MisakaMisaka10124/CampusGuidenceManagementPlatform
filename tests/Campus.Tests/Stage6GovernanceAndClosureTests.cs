@@ -96,4 +96,41 @@ public class Stage6GovernanceAndClosureTests {
             try { Directory.Delete(tmpDir, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public async Task ReviewFix_AiReadOnlySnapshotMatchesRepairImpactScopeOverdueAndExamStudyRoom() {
+        var s = new State();
+        s.SetMeta("semester.startDate", "2026-03-02");
+        s.SetMeta("semester.totalWeeks", "20");
+        s.SetMeta("semester.examStartWeek", "19");
+        s.Buildings.Add(new Building("main", "A座教学楼", "教学", 10, 0, 0));
+        s.Buildings.Add(new Building("west", "C座教学楼", "教学", 10, 50, 0));
+        s.Rooms.Add(new Room("main101", "main", 1, "101", 60, "教室", "投影", "exclusive"));
+        s.Rooms.Add(new Room("main102", "main", 1, "102", 60, "教室", "投影", "exclusive"));
+        s.Rooms.Add(new Room("west101", "west", 1, "101", 80, "自习室", "空调", "seat"));
+        s.Users.Add(new Account("s01", "student", "张同学", "S001", "", "", "s", "h", 1, 0));
+
+        // 1. ImpactScope == "none" 的轻微报修不得阻断推荐
+        s.Repairs.Add(new Repair(Guid.NewGuid(), "main", "main101", "门牌歪了", "s01", Now.AddHours(-1), "处理中", "", "门窗", "一般", "", 0, "", "", ImpactScope: "none"));
+        var snapNone = s.ToReadOnlySnapshot(s.FindUser("s01"), Now);
+        var recNone = ReadOnlyKnowledgeService.RecommendRooms(snapNone, new RoomRecommendRequest("2026-03-10", 840, 960, 10, false, false, null, null, 10));
+        Assert.Contains(recNone, r => r.RoomId == "main101");
+
+        // 2. ImpactScope == "building" 且已超期（B8）的已接单维修，必须封锁整栋楼（含 main102），不因超期静默解封
+        s.Repairs.Clear();
+        s.Repairs.Add(new Repair(Guid.NewGuid(), "main", "main101", "整栋配电箱检修", "s01", Now.AddHours(-5), "已接单",
+            Now.AddHours(-1).ToString("O"), "水电", "紧急", "", 0, "", "", ImpactScope: "building"));
+        var snapBld = s.ToReadOnlySnapshot(s.FindUser("s01"), Now);
+        var recBld = ReadOnlyKnowledgeService.RecommendRooms(snapBld, new RoomRecommendRequest("2026-03-10", 840, 960, 10, false, false, null, null, 10));
+        Assert.DoesNotContain(recBld, r => r.RoomId == "main101");
+        Assert.DoesNotContain(recBld, r => r.RoomId == "main102");
+        Assert.Contains(recBld, r => r.RoomId == "west101");
+
+        // 3. A26 考试周内按座自习室（west101）开放使用，AI 问答不应误报“教学教室统一用于考场”
+        s.Repairs.Clear();
+        var examDay = new DateTimeOffset(2026, 7, 6, 9, 0, 0, TimeSpan.FromHours(8)); // 第 19 周周一
+        var snapExam = s.ToReadOnlySnapshot(s.FindUser("s01"), examDay);
+        var qaStudy = await ReadOnlyKnowledgeService.QueryAsync(snapExam, "C座101今天空吗", new LlmRuntimeConfig(false, "", "", ""), default, localOnly: true);
+        Assert.DoesNotContain("统一用于考场", qaStudy.Answer);
+    }
 }

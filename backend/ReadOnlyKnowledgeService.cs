@@ -14,7 +14,7 @@ sealed record RoRoom(string Id, string Building, int Floor, string Name, int Cap
 sealed record RoClass(string Id, string Name, string Grade, string Department);
 sealed record RoCourse(string Id, string Room, int Day, int Start, int End, string Name, string ClassId, string TeacherId, string Teacher, int StartWeek, int EndWeek, int WeekType);
 sealed record RoBooking(Guid Id, string Room, DateOnly Date, int Start, int End, string Purpose, string Owner, string Status, DateTimeOffset Created, int AttendeeCount = 1);
-sealed record RoRepair(Guid Id, string Building, string Room, string Note, string Owner, DateTimeOffset Created, string Status, string ExpectedEnd, string Category, string Urgency, int Rating);
+sealed record RoRepair(Guid Id, string Building, string Room, string Note, string Owner, DateTimeOffset Created, string Status, string ExpectedEnd, string Category, string Urgency, int Rating, string ImpactScope = "");
 sealed record RoAnnouncement(Guid Id, string Title, string Body, string Author, DateTimeOffset Created, int Pinned, string TargetScope, string TargetValue);
 sealed record RoCalendarEvent(Guid Id, string Title, DateOnly StartDate, DateOnly EndDate, string Kind);
 sealed record RoTeacher(string Id, string RealName, string Code);
@@ -194,11 +194,11 @@ static partial class ReadOnlyKnowledgeService {
     static RoBooking? RecurringBookingClash(CampusReadOnlySnapshot snap, string roomId, int day, int start, int end, int sw, int ew, int wt) {
         var dates = UpcomingCourseDates(snap, day, sw, ew, wt).ToHashSet();
         return snap.Bookings.FirstOrDefault(b => b.Room == roomId && dates.Contains(b.Date)
-            && b.Status is "已通过" or "待审核" && Overlaps(b.Start, b.End, start, end));
+            && b.Status is "已通过" or "待审核" or "需补充说明" or "待确认递补" && Overlaps(b.Start, b.End, start, end));
     }
 
-    static bool RecurringMaintenanceClash(CampusReadOnlySnapshot snap, RoRoom room, int day, int start, int sw, int ew, int wt) =>
-        UpcomingCourseDates(snap, day, sw, ew, wt).Any(d => IsRoomUnderMaintenance(snap, room, d, start));
+    static bool RecurringMaintenanceClash(CampusReadOnlySnapshot snap, RoRoom room, int day, int start, int end, int sw, int ew, int wt) =>
+        UpcomingCourseDates(snap, day, sw, ew, wt).Any(d => IsRoomUnderMaintenance(snap, room, d, start, end));
 
     static DateOnly DateInWeek(CampusReadOnlySnapshot snap, int week, int day) =>
         snap.SemesterStart.AddDays((week - 1) * 7 + (day - 1));
@@ -242,14 +242,23 @@ static partial class ReadOnlyKnowledgeService {
         var slotStart = new DateTimeOffset(date.Year, date.Month, date.Day, 0, 0, 0, TimeSpan.FromHours(8)).AddMinutes(startMin);
         var slotEnd = new DateTimeOffset(date.Year, date.Month, date.Day, 0, 0, 0, TimeSpan.FromHours(8)).AddMinutes(endMin ?? (startMin + 1));
         foreach (var rep in snap.Repairs) {
-            if (rep.Status != "处理中") continue;
-            bool match = string.IsNullOrEmpty(rep.Room) ? rep.Building == r.Building : rep.Room == r.Id;
+            if (!State.IsRepairBlockingStatus(rep.Status)) continue;
+            var scope = State.NormalizeImpactScope(rep.ImpactScope, rep.Room);
+            if (scope == "none") continue;
+            bool match = scope == "building"
+                ? rep.Building == r.Building
+                : (string.IsNullOrEmpty(rep.Room) ? rep.Building == r.Building : rep.Room == r.Id);
             if (!match) continue;
-            if (CampusClock.TryParseExpectedEnd(rep.ExpectedEnd, out var exp) &&
-                (exp <= snap.CampusNow || slotStart >= exp || slotEnd <= snap.CampusNow)) {
+            if (CampusClock.TryParseExpectedEnd(rep.ExpectedEnd, out var exp)) {
+                // B8: 未超期按 [now, exp) 封锁；已超期不静默解封，持续封锁当前/未来时段直至完工
+                if (exp > snap.CampusNow) {
+                    if (slotEnd > snap.CampusNow && slotStart < exp) return true;
+                } else if (slotEnd > snap.CampusNow) {
+                    return true;
+                }
                 continue;
             }
-            return true;
+            if (slotEnd > snap.CampusNow) return true;
         }
         return false;
     }
@@ -670,13 +679,13 @@ static partial class ReadOnlyKnowledgeService {
         var matchedRoom = roomCandidates.Count == 1 ? roomCandidates[0] : null;
         if (matchedRoom != null && roomIntent) {
             var rCourses = snap.Courses.Where(c => c.Room == matchedRoom.Id && CourseActiveOn(snap, c, targetDate)).OrderBy(c => c.Start).ToList();
-            var rBookings = snap.Bookings.Where(b => b.Room == matchedRoom.Id && b.Date == targetDate && b.Status is "已通过" or "待审核").OrderBy(b => b.Start).ToList();
-            // 没有课也没有预约，不等于「空闲」：维修、考试周、假期、已过去的日期都要先说明
+            var rBookings = snap.Bookings.Where(b => b.Room == matchedRoom.Id && b.Date == targetDate && b.Status is "已通过" or "待审核" or "需补充说明" or "待确认递补").OrderBy(b => b.Start).ToList();
+            // 没有课也没有预约，不等于「空闲」：维修、考试周（仅整间教学教室，自习室按座开放）、假期、已过去的日期都要先说明
             string? notFreeReason = null;
             if (IsSlotInPast(snap, targetDate, 1439)) notFreeReason = "该日期已经过去";
-            else if (snap.CallerRole != "admin" && ExamOn(snap, targetDate) is { } examEv) notFreeReason = $"处于考试周「{examEv.Title}」，教学教室统一用于考场";
+            else if (snap.CallerRole != "admin" && IsExamReservedRoom(snap, matchedRoom) && ExamOn(snap, targetDate) is { } examEv) notFreeReason = $"处于考试周「{examEv.Title}」，教学教室统一用于考场";
             else if (HolidayOn(snap, targetDate) is { } holidayEv) notFreeReason = $"为停课假期「{holidayEv.Title}」，课表按假期停课，不代表教室开放";
-            else if (IsRoomUnderMaintenance(snap, matchedRoom, targetDate, 480)) notFreeReason = "有处理中的维修工单，可能无法使用";
+            else if (IsRoomUnderMaintenance(snap, matchedRoom, targetDate, snap.OpenStartMinutes, snap.OpenEndMinutes)) notFreeReason = "有处理中的维修工单，可能无法使用";
             var items = new List<AiStructuredItem> {
                 new("room", matchedRoom.Id, RoomLabel(snap, matchedRoom),
                     $"{matchedRoom.Floor}层 · {matchedRoom.Capacity}座 · {matchedRoom.Kind} · 设备：{matchedRoom.Equipment}",
@@ -687,8 +696,11 @@ static partial class ReadOnlyKnowledgeService {
             };
             if (notFreeReason != null) parseNotes.Add($"{targetDate:yyyy-MM-dd}{notFreeReason}");
             foreach (var c in rCourses.Take(6)) {
+                var sub = string.IsNullOrWhiteSpace(c.Teacher)
+                    ? ClassLabel(snap, c.ClassId)
+                    : $"{ClassLabel(snap, c.ClassId)} · {c.Teacher}";
                 items.Add(new("course", c.Id.ToString(), $"{c.Name} ({Clock(c.Start)}-{Clock(c.End)})",
-                    $"{ClassLabel(snap, c.ClassId)} · {c.Teacher}", matchedRoom.Building, matchedRoom.Id, 0.9, ["排课占用"]));
+                    sub, matchedRoom.Building, matchedRoom.Id, 0.9, ["排课占用"]));
             }
             var ans = $"{RoomLabel(snap, matchedRoom)}（{matchedRoom.Capacity}座，{matchedRoom.Equipment}）在 {targetDate:yyyy-MM-dd} 共有 {rCourses.Count} 门课程、{rBookings.Count} 条预约记录。";
             if (parseNotes.Count > 0) ans = $"{ans}（提示：{string.Join("；", parseNotes)}）";
@@ -1004,7 +1016,7 @@ static partial class ReadOnlyKnowledgeService {
             if (RecurringBookingClash(snap, targetRoom.Id, req.Day, req.Start, req.End, sw, ew, wt) is { } bk) {
                 conflicts.Add(new("预约", "medium", $"教室在 {bk.Date:yyyy-MM-dd} {Clock(bk.Start)}-{Clock(bk.End)} 已有{bk.Status}预约", bk.Id.ToString()));
             }
-            if (RecurringMaintenanceClash(snap, targetRoom, req.Day, req.Start, sw, ew, wt)) {
+            if (RecurringMaintenanceClash(snap, targetRoom, req.Day, req.Start, req.End, sw, ew, wt)) {
                 conflicts.Add(new("维护", "medium", $"{RoomLabel(snap, targetRoom)} 存在处理中的维修工单，排课周次内可能无法使用", targetRoom.Id));
             }
         }
@@ -1028,7 +1040,7 @@ static partial class ReadOnlyKnowledgeService {
             if (req.MinCapacity.HasValue && candRoom.Capacity < req.MinCapacity.Value) return false;
             if (equipTokens.Any(tok => !candRoom.Equipment.Contains(tok, StringComparison.OrdinalIgnoreCase))) return false;
             if (RecurringBookingClash(snap, candRoom.Id, candDay, candStart, candEnd, sw, altEw, wt) != null) return false;
-            if (RecurringMaintenanceClash(snap, candRoom, candDay, candStart, sw, altEw, wt)) return false;
+            if (RecurringMaintenanceClash(snap, candRoom, candDay, candStart, candEnd, sw, altEw, wt)) return false;
             foreach (var c in snap.Courses) {
                 if (!string.IsNullOrWhiteSpace(req.CourseId) && string.Equals(c.Id, req.CourseId, StringComparison.OrdinalIgnoreCase)) continue;
                 if (c.Day != candDay || !Overlaps(c.Start, c.End, candStart, candEnd)) continue;

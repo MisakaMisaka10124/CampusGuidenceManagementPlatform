@@ -8,6 +8,21 @@
 
 > 本轮更新严格遵守「**数据来源单一性（H1）**」与「**最小改动**」原则，所有阶段均同步覆盖 SQLite / MySQL 双库、后端领域与接口、前端三端（Web / Android / iOS）闭环以及自动化单元测试（代码级验证，未做真机验证）。
 
+### Stage 0–6 全面业务、权限与 UI 深度 Review 修复
+- **AI 只读引擎与主业务口径 100% 对齐（B8 / B9 / A26 / C22）**：
+  - `RoRepair` 增补 `ImpactScope` 字段，`ToReadOnlySnapshot` 改用 `IsRepairCurrentlyOrFutureActive` 覆盖全阻断工单态（已接单/处理中/已挂起/已重开）；
+  - `ReadOnlyKnowledgeService.IsRoomUnderMaintenance` 对齐主库 `IsRoomInMaintenanceOverlap`：`ImpactScope == "none"` 不阻断推荐/排课，`ImpactScope == "building"` 封锁整栋所有房间，超期工单按 B8 不静默解封；
+  - `RecurringBookingClash` 与 `room-schedule` 补全 `需补充说明 / 待确认递补` 占用态，`RecurringMaintenanceClash` 传入完整 `[start, end]` 时段；
+  - 考试周内按座自习室（`!IsExamReservedRoom`）不再误报“教学教室统一用于考场”，访客课程副标题无教师名时不再出现尾部多余分隔点 ` · `。
+- **后端权限与公告催读兜底加固**：
+  - `POST /api/waitlist/confirm`、`POST /api/repair/rate`、`POST /api/announce` 显式加注 `observer` 只读拦截，防止角色降级或直调绕过；
+  - `POST /api/announce/action` 的 `remind` 动作补齐旧公告无 `AnnouncementAudiences` 时的 `ResolveAnnouncementAudience` 回退，与 `readStats` 口径完全一致。
+- **前端 UI 交互、异步竞态与窄屏布局修复**：
+  - 离线天气 `condition == "unknown"` 时 3D 场景安全回落为 `'clear'`，且手动同步提示清晰显示「气象服务离线（暂无法获取实时温度）」；
+  - `openNotificationsModal` 与 `_openAnnouncementEditor` 补齐递增请求序号（`fetchSeq` / `previewSeq`）与 `modalContext.mounted` 保护，避免快速切换标签/受众竞态及关闭弹窗后 `setState` 异常；通知中心点击 `targetPage == 'profile'` 可直接展开个人资料卡；
+  - 修复窄屏下操作日志弹窗（`openAuditLogsModal`）与开放密钥签发弹窗（`openOpenSyncSsoModal`）可能发生的水平溢出；批量导入课表「差异预览」同步支持 JSON 数组 `[...]` 并在修改开学日期确认后校验 `c.mounted`；
+  - 新增回归单测 `ReviewFix_AiReadOnlySnapshotMatchesRepairImpactScopeOverdueAndExamStudyRoom`，后端单测 **183/183**、前端单测 **54/54**、SQLite/MySQL `-warnaserror`、三端 `flutter analyze` 与 Web 编译及本地隔离 HTTP 联调冒烟检查全通过。
+
 ### Stage 6：导入治理、审计归档、AI 安全边界与体验收尾（C12–C28）
 - **批量导入差异预览、原子模式与幽灵课清理（C12–C14）**：`POST /api/admin/import` 新增 `previewOnly`（只读差异预览，不写库、不建快照、不发通知）、`atomic`（整批原子校验，任一行失败即中止）、`fullSyncCourses`（全表同步清理覆盖班级中缺失的幽灵课程并入审计与通知），批量课表通知走 10 分钟窗口聚合；`POST /api/admin/import-users` 新增 `previewOnly` 差异预览与 `updateExisting` 存量学生/教师资料更新（沿用原密码，不破坏激活凭证）。
 - **快照元数据与 MySQL 逻辑备份保护（C15–C16）**：SQLite 快照改为独立 `snapshot-meta.json` 元数据标记 `manual/auto` 分类保留（不再仅靠文件名猜测）；MySQL 模式执行批量导入与学期归档前自动导出 `snapshots/mysql-pre-*.json` 逻辑备份，导出失败直接中止高危操作。

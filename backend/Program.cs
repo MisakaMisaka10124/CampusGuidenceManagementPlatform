@@ -2281,6 +2281,7 @@ app.MapPost(ApiRoutes.WaitlistConfirm, (WaitlistConfirmInput f, HttpContext c) =
     db.Change(s => {
         var caller = s.FindUser(c.User.Identity?.Name);
         Store.Permit(caller != null && caller.IsActive, "当前账号不可用");
+        Store.Permit(caller!.Role != "observer", "只读观察员账号不可确认或放弃候补预约");
         s.SweepExpiredBookings(now);
         var (created, autoCancelled) = s.ConfirmWaitlistOffer(f.Id, f.Decision ?? "confirm", caller!, now);
         resp = new {
@@ -2505,6 +2506,7 @@ app.MapPost(ApiRoutes.RepairRate, (RepairRateInput f, HttpContext c) => {
         var cur = s.Repairs[i];
         var caller = s.FindUser(c.User.Identity?.Name);
         Store.Permit(caller != null && caller.IsActive, "当前账号不可用");
+        Store.Permit(caller!.Role != "observer", "只读观察员账号不可提交或修改报修评价");
         var action = string.IsNullOrWhiteSpace(f.Action) ? "rate" : f.Action.Trim().ToLowerInvariant();
         var loc = string.IsNullOrEmpty(cur.Room) ? s.BuildingLabel(cur.Building) : s.RoomLabel(cur.Room);
 
@@ -2718,6 +2720,7 @@ app.MapPost(ApiRoutes.Announce, (AnnounceInput f, HttpContext c) => {
         var now = CampusClock.Now;
         var authorId = c.User.Identity!.Name!;
         var authorUser = s.FindUser(authorId);
+        Store.Permit(authorUser != null && authorUser.IsActive && authorUser.Role != "observer", "只读观察员或停用账号不可发布公告");
         Store.Permit(s.HasPermission(authorUser, "announce:write", "any", "", now)
             || s.HasPermission(authorUser, "announce:all", "global", "", now)
             || s.HasPermission(authorUser, "announce:public", "global", "", now),
@@ -3088,6 +3091,11 @@ app.MapPost(ApiRoutes.AnnounceAction, (AnnounceActionInput f, HttpContext c) => 
                     .Select(x => x.AccountId)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
+                if (audIds.Count == 0 && s.EffectiveAnnouncementStatus(cur, now) == "published") {
+                    audIds = s.ResolveAnnouncementAudience(State.EffectiveAnnouncementTargets(cur), excludeAccountId: cur.AuthorId, nowOverride: now)
+                        .Select(u => u.Name)
+                        .ToList();
+                }
                 var reads = s.AnnouncementReads
                     .Where(r => string.Equals(r.AnnouncementId, aidStr, StringComparison.OrdinalIgnoreCase))
                     .ToDictionary(r => r.AccountId, StringComparer.OrdinalIgnoreCase);
@@ -10039,12 +10047,13 @@ class State {
         var roRepairs = Repairs
             .Where(r => canReadRepairs
                 || (signed && string.Equals(r.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase))
-                || (r.Status == "处理中" && IsRepairCurrentlyOrFutureActive(r, now)))
+                || IsRepairCurrentlyOrFutureActive(r, now))
             .Select(r => new RoRepair(
                 r.Id, r.Building, r.Room,
                 (canReadRepairs || (signed && string.Equals(r.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase))) ? r.Note : "设施维护中",
                 (canReadRepairs || (signed && string.Equals(r.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase))) ? r.Owner : "",
-                r.Created, r.Status, r.ExpectedEnd, r.Category, r.Urgency, r.Rating))
+                r.Created, r.Status, r.ExpectedEnd, r.Category, r.Urgency, r.Rating,
+                NormalizeImpactScope(r.ImpactScope, r.Room)))
             .ToList();
         var roAnnouncements = Announcements
             .Where(a => EffectiveAnnouncementStatus(a, now) == "published"
