@@ -3449,12 +3449,15 @@ extension WorkbenchAndTimetable on _Campus {
                           }
                           Map<String, dynamic> payload;
                           try {
-                            if (raw.startsWith('{')) {
+                            if (raw.startsWith('{') || raw.startsWith('[')) {
                               final decoded = jsonDecode(raw);
-                              if (decoded is! Map) {
-                                throw const FormatException('JSON 顶层必须是对象');
+                              if (decoded is List) {
+                                payload = {'courses': decoded};
+                              } else if (decoded is Map) {
+                                payload = Map<String, dynamic>.from(decoded);
+                              } else {
+                                throw const FormatException('JSON 需为课程数组或包含 courses 的对象');
                               }
-                              payload = Map<String, dynamic>.from(decoded);
                             } else {
                               final lines = raw
                                   .split(RegExp(r'\r?\n'))
@@ -3641,7 +3644,7 @@ extension WorkbenchAndTimetable on _Campus {
                                 body: '导入内容会把开学日期改为 ${safeStr(payload['semesterStartDate'])}，确定继续吗？',
                                 confirmText: '继续导入',
                               );
-                              if (!ok) return;
+                              if (!ok || !c.mounted) return;
                             }
                           } catch (e) {
                             setModalState(() => summary = '格式解析错误：$e');
@@ -5743,12 +5746,15 @@ extension WorkbenchAndTimetable on _Campus {
                           children: [
                             Row(
                               children: [
-                                label(
-                                  '[${safeStr(row['action'])}] ${safeStr(row['actor'])} (${safeStr(row['actorRole'])})',
-                                  size: HigTokens.footnote,
-                                  weight: FontWeight.w700,
+                                Expanded(
+                                  child: label(
+                                    '[${safeStr(row['action'])}] ${safeStr(row['actor'])} (${safeStr(row['actorRole'])})',
+                                    size: HigTokens.footnote,
+                                    weight: FontWeight.w700,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 ),
-                                const Spacer(),
+                                const SizedBox(width: 8),
                                 label(
                                   formatTimestamp(row['created']),
                                   size: HigTokens.footnote,
@@ -6306,20 +6312,17 @@ extension WorkbenchAndTimetable on _Campus {
                       ),
                     ),
                   const SizedBox(height: 12),
+                  TextField(
+                    controller: keyNameCtrl,
+                    maxLength: 64,
+                    decoration: const InputDecoration(
+                      labelText: '新建同步密钥名称',
+                      counterText: '',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
-                      Expanded(
-                        flex: 2,
-                        child: TextField(
-                          controller: keyNameCtrl,
-                          maxLength: 64,
-                          decoration: const InputDecoration(
-                            labelText: '新建同步密钥名称',
-                            counterText: '',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
                       Expanded(
                         child: GlassSelectField(
                           title: '范围',

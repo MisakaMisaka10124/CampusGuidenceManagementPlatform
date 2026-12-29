@@ -4429,6 +4429,7 @@ extension Resources on _Campus {
     RowData? previewData;
     String previewErr = '';
     bool previewInitialized = false;
+    int previewSeq = 0;
 
     String currentTargetVal() => switch (scope) {
       'grade' => selectedGrade,
@@ -4438,30 +4439,41 @@ extension Resources on _Campus {
       _ => '',
     };
 
-    Future<void> runPreview(void Function(VoidCallback) setModalState) async {
+    Future<void> runPreview(
+      BuildContext modalContext,
+      void Function(VoidCallback) setModalState,
+    ) async {
+      final seq = ++previewSeq;
       final tv = currentTargetVal();
       if (scope != 'allLoggedIn' && scope != 'public' && tv.isEmpty) {
-        setModalState(() {
-          previewData = null;
-          previewErr = '请先选择具体的投放目标';
-        });
+        if (modalContext.mounted) {
+          setModalState(() {
+            previewData = null;
+            previewLoading = false;
+            previewErr = '请先选择具体的投放目标';
+          });
+        }
         return;
       }
-      setModalState(() {
-        previewLoading = true;
-        previewErr = '';
-      });
+      if (modalContext.mounted) {
+        setModalState(() {
+          previewLoading = true;
+          previewErr = '';
+        });
+      }
       try {
         final res = await api.send(ApiPaths.announceAction, {
           'action': 'preview',
           'targetScope': scope,
           'targetValue': tv,
         });
+        if (!modalContext.mounted || seq != previewSeq) return;
         setModalState(() {
           previewData = res;
           previewLoading = false;
         });
       } catch (e) {
+        if (!modalContext.mounted || seq != previewSeq) return;
         setModalState(() {
           previewData = null;
           previewLoading = false;
@@ -4476,7 +4488,7 @@ extension Resources on _Campus {
           builder: (c, setModalState) {
             if (!previewInitialized) {
               previewInitialized = true;
-              unawaited(runPreview(setModalState));
+              unawaited(runPreview(c, setModalState));
             }
             final previewBlocked = previewData?['blocked'] == true;
             final previewWarn = safeStr(previewData?['warning']);
@@ -4539,7 +4551,7 @@ extension Resources on _Campus {
                           scope = v;
                           confirmPublicChecked = false;
                         });
-                        unawaited(runPreview(setModalState));
+                        unawaited(runPreview(c, setModalState));
                       },
                     ),
                   ],
@@ -4553,7 +4565,7 @@ extension Resources on _Campus {
                       showLabelCaption: true,
                       onChanged: (v) {
                         setModalState(() => selectedDeptId = v);
-                        unawaited(runPreview(setModalState));
+                        unawaited(runPreview(c, setModalState));
                       },
                     ),
                   ] else if (scope == 'grade' && gradeMap.isNotEmpty) ...[
@@ -4566,7 +4578,7 @@ extension Resources on _Campus {
                       showLabelCaption: true,
                       onChanged: (v) {
                         setModalState(() => selectedGrade = v);
-                        unawaited(runPreview(setModalState));
+                        unawaited(runPreview(c, setModalState));
                       },
                     ),
                   ] else if (scope == 'class' && classMap.isNotEmpty) ...[
@@ -4579,7 +4591,7 @@ extension Resources on _Campus {
                       showLabelCaption: true,
                       onChanged: (v) {
                         setModalState(() => selectedClassId = v);
-                        unawaited(runPreview(setModalState));
+                        unawaited(runPreview(c, setModalState));
                       },
                     ),
                   ] else if (scope == 'role') ...[
@@ -4592,7 +4604,7 @@ extension Resources on _Campus {
                       showLabelCaption: true,
                       onChanged: (v) {
                         setModalState(() => selectedRole = v);
-                        unawaited(runPreview(setModalState));
+                        unawaited(runPreview(c, setModalState));
                       },
                     ),
                   ],
@@ -4645,7 +4657,7 @@ extension Resources on _Campus {
                               text: '刷新预览',
                               onPressed: previewLoading
                                   ? null
-                                  : () => runPreview(setModalState),
+                                  : () => runPreview(c, setModalState),
                             ),
                           ],
                         ),
