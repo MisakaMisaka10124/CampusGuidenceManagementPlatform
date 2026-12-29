@@ -307,7 +307,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       finderBuilding = '',
       lastUserImportSummary = '',
       lastUserImportExportToken = '',
-      lastUserImportCsvCache = '',
       lastCourseImportSummary = '',
       lastClassRoomImportSummary = '';
   List<RowData> lastUserImportRows = const [];
@@ -700,25 +699,104 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   List<RowData> rows(String k) => _rowsCache[k] ?? const [];
 
   bool get signed => data?['user'] != null;
+  bool get isPendingAccount => signed && safeStr(data?['accountStatus']) == 'pending';
   bool get admin => data?['admin'] == true;
   bool get teacher => data?['teacher'] == true;
-  bool get mustChangePassword => signed && data?['mustChangePassword'] == true;
+  bool get mustChangePassword => signed && !isPendingAccount && data?['mustChangePassword'] == true;
   String get currentRole => safeStr(data?['role']);
   List<String> get permissions {
     final raw = data?['permissions'];
     return raw is List ? [for (final e in raw) if (e != null) e.toString()] : const [];
   }
   bool hasPermission(String perm) =>
-      admin || permissions.contains('*') || permissions.contains(perm);
+      !isPendingAccount &&
+      (admin || permissions.contains('*') || permissions.contains(perm));
+  bool get isReadOnlyObserver => signed && currentRole == 'observer';
   bool get canApproveBookings => signed && hasPermission('booking:approve');
   bool get canManageRepairs => signed && hasPermission('repair:manage');
-  bool get canWriteAnnouncements => signed && hasPermission('announce:write');
+  bool get canWriteAnnouncements =>
+      signed &&
+      (hasPermission('announce:write') ||
+          hasPermission('announce:all') ||
+          hasPermission('announce:public'));
   bool get canWriteCourses => signed && hasPermission('course:write');
-  /// 后端给审核人和 analytics:read 下发全校预约与报修，页面按「全校」口径展示。
-  bool get seesAllBookings => canApproveBookings || hasPermission('analytics:read');
-  bool get seesAllRepairs => canManageRepairs || hasPermission('analytics:read');
+  // A13: analytics:read 只给聚合统计，不再暴露他人预约与报修明细
+  bool get seesAllBookings => canApproveBookings;
+  bool get seesAllRepairs => canManageRepairs;
   bool get canOpenWorkbench =>
-      signed && (admin || hasPermission('analytics:read') || hasPermission('audit:read'));
+      signed &&
+      !isPendingAccount &&
+      (admin ||
+          currentRole == 'dept_admin' ||
+          hasPermission('analytics:read') ||
+          hasPermission('audit:read') ||
+          hasPermission('account:manage') ||
+          hasPermission('account:review') ||
+          hasPermission('class:manage') ||
+          hasPermission('course:write') ||
+          hasPermission('evac:run'));
+
+  List<RowData> get myPermissionGrants => rows('myPermissionGrants');
+  List<RowData> get pendingAdminActions => rows('pendingAdminActions');
+  List<RowData> get permissionRegistry => rows('permissionRegistry');
+  List<RowData> get registrationReviews => rows('registrationReviews');
+  List<RowData> get studentRosters => rows('studentRosters');
+  List<RowData> get profileChangeRequests => rows('profileChangeRequests');
+
+  bool hasGlobalGrant(String perm) {
+    if (admin) return true;
+    final p = perm.trim().toLowerCase();
+    return myPermissionGrants.any(
+      (g) =>
+          g['active'] == true &&
+          g['deny'] != true &&
+          safeStr(g['permission']).toLowerCase() == p &&
+          safeStr(g['scopeType']).toLowerCase() == 'global',
+    );
+  }
+
+  /// 单一事实来源：从服务端下发的有效授权行派生该权限可操作的院系集合（fail-closed：空集表示无任何院系范围）。
+  Set<String> grantedDepartmentIdsFor(String perm) {
+    if (hasGlobalGrant(perm)) {
+      return {
+        for (final d in assignableDepartments) safeStr(d['id']).toLowerCase(),
+      };
+    }
+    final p = perm.trim().toLowerCase();
+    return {
+      for (final g in myPermissionGrants)
+        if (g['active'] == true &&
+            g['deny'] != true &&
+            safeStr(g['permission']).toLowerCase() == p &&
+            safeStr(g['scopeType']).toLowerCase() == 'department')
+          safeStr(g['scopeId']).toLowerCase(),
+    };
+  }
+
+  bool canWriteCourseForClassId(String cid) {
+    if (!canWriteCourses) return false;
+    if (hasGlobalGrant('course:write')) return true;
+    final key = cid.trim().toLowerCase();
+    if (key.isEmpty) return false;
+    final cl = _classById[key];
+    if (cl == null || safeInt(cl['active'], 1) != 1) return false;
+    final deptId = safeStr(cl['departmentId']).toLowerCase();
+    if (deptId.isNotEmpty &&
+        grantedDepartmentIdsFor('course:write').contains(deptId)) {
+      return true;
+    }
+    return myPermissionGrants.any(
+      (g) =>
+          g['active'] == true &&
+          g['deny'] != true &&
+          safeStr(g['permission']).toLowerCase() == 'course:write' &&
+          safeStr(g['scopeType']).toLowerCase() == 'class' &&
+          safeStr(g['scopeId']).toLowerCase() == key,
+    );
+  }
+
+  bool canWriteCourseRow(RowData c) =>
+      canWriteCourseForClassId(safeStr(c['classId']));
   int get unreadNotifications => safeInt(data?['unreadNotifications']);
 
   DateTime get campusNow => timeSync.campusNow;
@@ -954,6 +1032,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   String get displayName {
     if (!signed) return '访客 · 点击登录';
+    if (isPendingAccount) return '待核验 · $userRealOrAccount';
     return '${roleLabel(currentRole)} · $userRealOrAccount';
   }
 
@@ -1121,11 +1200,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       );
       if (!mounted) return;
     } else if (accountStatus == 'pending') {
-      await _showAccountStatusGateDialog(
-        title: '账号审核中',
-        body: '您的注册申请正在等待审核，审核通过后即可使用完整功能。',
-      );
-      if (!mounted) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && isPendingAccount) {
+          unawaited(openPendingRegistrationStatusModal());
+        }
+      });
     } else if (expiredDetected) {
       message('登录状态已过期或已在其他设备失效，请重新登录');
     }
@@ -1497,7 +1576,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               date = campusToday;
             }
             // Allow visitors to view guided sign-in pages for Timetable (2) & Bookings (4); reset Repair (5) or Admin Workbench (7) when unauthorized
-            if ((page == 5 && fresh['user'] == null) ||
+            if ((page == 5 && (fresh['user'] == null || safeStr(fresh['accountStatus']) == 'pending')) ||
                 (page == 7 && !canOpenWorkbench)) {
               page = 0;
               _targetPage = 0;
@@ -1547,7 +1626,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     _purposeDraft = '';
     lastUserImportSummary = '';
     lastUserImportExportToken = '';
-    lastUserImportCsvCache = '';
     lastCourseImportSummary = '';
     lastClassRoomImportSummary = '';
     lastUserImportRows = const [];
@@ -1617,7 +1695,17 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       'role': '',
       'accountStatus': 'guest',
       'departmentIds': const [],
+      'unassignedDeptAdmin': false,
       'stage1MigrationReport': null,
+      'stage2MigrationReport': null,
+      'pendingAdminActions': const [],
+      'permissionRegistry': const [],
+      'myPermissionGrants': const [],
+      'registrationReviews': const [],
+      'studentRosters': const [],
+      'profileChangeRequests': const [],
+      'pendingRegistration': null,
+      'myPendingNameChange': null,
       'realName': '',
       'classId': '',
       'code': '',
@@ -1685,8 +1773,26 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
   }
 
-  /// 最近一次 submit 失败的原因，弹窗里提交失败时据此回填错误提示。
+  /// 最近一次 submit 失败的原因与成功响应，供双人确认待办与表单提示共用。
   String lastSubmitError = '';
+  RowData? lastSubmitResponse;
+  bool get lastSubmitPendingConfirmation =>
+      lastSubmitResponse?['pendingConfirmation'] == true;
+
+  void messageAfterSubmit(String immediateOkText) {
+    final pendingMsg = safeStr(lastSubmitResponse?['message']);
+    if (lastSubmitPendingConfirmation) {
+      message(pendingMsg.isNotEmpty ? pendingMsg : '已提交双管理员复核申请，待第二名管理员确认后生效');
+      return;
+    }
+    final singleWarn = safeStr(lastSubmitResponse?['warning']);
+    if (lastSubmitResponse?['singleAdminSelfConfirmed'] == true &&
+        singleWarn.isNotEmpty) {
+      message('$immediateOkText（$singleWarn）');
+      return;
+    }
+    message(immediateOkText);
+  }
 
   Future<bool> submit(String path, RowData body) async =>
       await submitForResult(path, body) != null;
@@ -1694,7 +1800,15 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   /// 与 submit 同样走强制改密门和防重复锁，成功时返回服务端应答，失败返回 null。
   Future<RowData?> submitForResult(String path, RowData body) async {
     lastSubmitError = '';
+    lastSubmitResponse = null;
     final normalizedPath = path.trim().replaceFirst(RegExp(r'^/+'), '');
+    if (isPendingAccount &&
+        !ApiPaths.pendingAccountExempt.contains(normalizedPath)) {
+      lastSubmitError = '当前账号注册申请正在等待身份核验审核，审核通过前仅可查看审核状态';
+      message(lastSubmitError);
+      unawaited(openPendingRegistrationStatusModal());
+      return null;
+    }
     if (mustChangePassword &&
         !ApiPaths.passwordGateExempt.contains(normalizedPath)) {
       lastSubmitError = '请先修改初始密码';
@@ -1728,6 +1842,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     } finally {
       _inFlightSubmits.remove(lockKey);
     }
+    lastSubmitResponse = res;
     final synced = await refresh();
     if (!synced) message('操作已写入服务器，但同步最新数据失败，请稍后手动刷新');
     return res;
@@ -3962,7 +4077,23 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           ),
           Divider(height: 12, color: pal.line),
         ],
-        if (mustChangePassword)
+        if (isPendingAccount)
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: pal.warnColor.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(HigTokens.rBadge),
+              border: Border.all(color: pal.warnColor.withValues(alpha: 0.4)),
+            ),
+            child: label(
+              '身份核验审核中：核验通过前仅可查看审核进度与公开地图，不可预约或报修',
+              size: 13,
+              color: pal.warnColor,
+              weight: FontWeight.w700,
+            ),
+          )
+        else if (mustChangePassword)
           Container(
             margin: const EdgeInsets.only(bottom: 8),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
@@ -3978,8 +4109,31 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               weight: FontWeight.w700,
             ),
           ),
+        if (!isPendingAccount && data?['myPendingNameChange'] is Map) ...[
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: pal.accentSoft,
+              borderRadius: BorderRadius.circular(HigTokens.rBadge),
+            ),
+            child: label(
+              '改名申请待审核：拟更正为「${safeStr((data!['myPendingNameChange'] as Map)['requestedRealName'])}」',
+              size: 12.5,
+              color: pal.accent,
+              weight: FontWeight.w600,
+            ),
+          ),
+        ],
         infoRow('姓名', realName.isNotEmpty ? realName : user),
-        if (currentRole == 'student') ...[
+        if (isPendingAccount) ...[
+          infoRow('账号', user),
+          if (data?['pendingRegistration'] is Map) ...[
+            infoRow('申报学号', safeStr((data!['pendingRegistration'] as Map)['declaredCode'], '--')),
+            infoRow('申报班级', safeStr((data!['pendingRegistration'] as Map)['declaredClassName'], '--')),
+          ],
+          infoRow('手机号', phone),
+        ] else if (currentRole == 'student') ...[
           infoRow('学号', code),
           infoRow('班级', className(cid)),
           infoRow(
@@ -4025,25 +4179,47 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           spacing: 6,
           runSpacing: 6,
           children: [
-            GlassButton(
-              compact: true,
-              icon: Icons.edit_outlined,
-              text: '编辑资料',
-              onPressed: () {
-                if (inPopover) closeProfilePopover();
-                editProfile();
-              },
-            ),
-            GlassButton(
-              compact: true,
-              primary: mustChangePassword,
-              icon: Icons.lock_outline_rounded,
-              text: '修改密码',
-              onPressed: () {
-                if (inPopover) closeProfilePopover();
-                changePassword();
-              },
-            ),
+            if (isPendingAccount)
+              GlassButton(
+                compact: true,
+                primary: true,
+                icon: Icons.verified_user_outlined,
+                text: '查看审核进度',
+                onPressed: () {
+                  if (inPopover) closeProfilePopover();
+                  openPendingRegistrationStatusModal();
+                },
+              )
+            else ...[
+              GlassButton(
+                compact: true,
+                icon: Icons.edit_outlined,
+                text: '编辑资料',
+                onPressed: () {
+                  if (inPopover) closeProfilePopover();
+                  editProfile();
+                },
+              ),
+              GlassButton(
+                compact: true,
+                primary: mustChangePassword,
+                icon: Icons.lock_outline_rounded,
+                text: '修改密码',
+                onPressed: () {
+                  if (inPopover) closeProfilePopover();
+                  changePassword();
+                },
+              ),
+              GlassButton(
+                compact: true,
+                icon: Icons.devices_rounded,
+                text: '在线设备',
+                onPressed: () {
+                  if (inPopover) closeProfilePopover();
+                  openActiveDevicesModal();
+                },
+              ),
+            ],
             if (myHeadTeacherClasses.isNotEmpty)
               GlassButton(
                 compact: true,

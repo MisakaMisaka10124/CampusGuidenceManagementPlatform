@@ -81,11 +81,12 @@ public sealed class Stage1OrgAndStatusTests : IDisposable {
         var cfg = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
         using var store = new Store(dir, cfg);
 
-        // Assign teacher01 custom permission, multiple departments, and ensure teacher01 has courses + head teacher class
+        // Assign teacher01 custom permission via PermissionGrants (Single Source of Truth), multiple departments, and ensure teacher01 has courses + head teacher class
         store.Change(s => {
             var idx = s.Users.FindIndex(u => u.Name == "teacher01");
-            s.Users[idx] = s.Users[idx] with { Permissions = "booking:approve" };
+            s.UpsertManualPermissionGrant("teacher01", "booking:approve", "global", "", "", false, "admin", "测试授权", Now);
             s.SetStaffDepartments("teacher01", ["dept-cs", "dept-se"]);
+            s.SyncPresetPermissionGrants(s.Users[idx], Now);
             Assert.Contains(s.Courses, c => c.TeacherId == "teacher01");
             Assert.True(s.IsHeadTeacherOf(s.Users[idx], "cs2301"));
         });
@@ -103,8 +104,9 @@ public sealed class Stage1OrgAndStatusTests : IDisposable {
             Assert.False(u.IsActive);
             Assert.Equal("teacher", u.Role);
             Assert.Equal("disabled", u.EffectiveStatus);
-            Assert.Equal("booking:approve", u.Permissions);
-            Assert.Empty(State.EffectivePermissions(u));
+            Assert.Equal("", u.Permissions);
+            Assert.Contains(s.PermissionGrants, g => g.AccountId == "teacher01" && g.Permission == "booking:approve" && g.Source == "manual");
+            Assert.Empty(s.EffectivePermissionSummary(u, Now));
             Assert.False(s.IsHeadTeacherOf(u, "cs2301"));
             Assert.Equal(["dept-cs", "dept-se"], s.GetAccountDepartmentIds(u));
             // Courses and HeadTeacherId remain intact
@@ -113,7 +115,7 @@ public sealed class Stage1OrgAndStatusTests : IDisposable {
             return true;
         });
 
-        // Re-enable teacher01 -> Role, Permissions, Departments, and HeadTeacher capability immediately restored
+        // Re-enable teacher01 -> Role, PermissionGrants, Departments, and HeadTeacher capability immediately restored
         store.Change(s => {
             var idx = s.Users.FindIndex(u => u.Name == "teacher01");
             s.Users[idx] = s.Users[idx] with { Status = "active", DisableReason = "", DisabledAt = "" };
@@ -123,7 +125,7 @@ public sealed class Stage1OrgAndStatusTests : IDisposable {
             var u = s.FindUser("teacher01")!;
             Assert.True(u.IsActive);
             Assert.Equal("teacher", u.Role);
-            Assert.Contains("booking:approve", State.EffectivePermissions(u));
+            Assert.Contains("booking:approve", s.EffectivePermissionSummary(u, Now));
             Assert.True(s.IsHeadTeacherOf(u, "cs2301"));
             return true;
         });

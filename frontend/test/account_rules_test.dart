@@ -26,4 +26,30 @@ void main() {
     expect(passwordRuleError('12345678'), isNotNull);
     expect(passwordRuleError(''), isNotNull);
   });
+
+  test('C3 强口令校验：普通账号>=8位、管理员>=10位、禁止等于账号或学工号及常见弱口令', () {
+    expect(strongPasswordRuleError('Abc1234'), isNotNull);
+    expect(
+      strongPasswordRuleError('Abcd12345', accountName: 'stu01', userCode: '202401'),
+      isNull,
+    );
+    expect(
+      strongPasswordRuleError('Abcd12345', isAdmin: true, accountName: 'admin'),
+      isNotNull,
+    );
+    expect(
+      strongPasswordRuleError('Abcd123456', isAdmin: true, accountName: 'admin'),
+      isNull,
+    );
+    expect(
+      strongPasswordRuleError('stu202401', accountName: 'stu202401'),
+      isNotNull,
+    );
+    expect(
+      strongPasswordRuleError('S20240001', userCode: 'S20240001'),
+      isNotNull,
+    );
+    expect(strongPasswordRuleError('password123'), isNotNull);
+    expect(strongPasswordRuleError('12345678a'), isNotNull);
+  });
 }

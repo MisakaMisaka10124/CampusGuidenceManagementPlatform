@@ -156,10 +156,13 @@ static class ApiRoutes {
     public const string AdminCalendar = Admin + "/calendar";
     public const string AdminCalendarDelete = Admin + "/calendar/delete";
     public const string AdminUser = Admin + "/user";
+    public const string AdminUserProfile = Admin + "/user/profile";
     public const string AdminUserResetPassword = Admin + "/user/reset-password";
     public const string AdminUserDelete = Admin + "/user/delete";
     public const string AdminUserPermissions = Admin + "/user/permissions";
     public const string AdminUserStatus = Admin + "/user/status";
+    public const string AdminStudentRoster = Admin + "/student-roster";
+    public const string AdminPendingAction = Admin + "/pending-action";
     public const string AdminRole = Admin + "/role";
     public const string AdminImportUsers = Admin + "/import-users";
     public const string AdminImportUsersExport = Admin + "/import-users/export/{token}";
@@ -192,4 +195,7 @@ static class ApiRoutes {
 
     /// 强制改密期间仍允许调用的接口（与前端 ApiPaths.passwordGateExempt 一致），其余任何方法一律拦截。
     public static readonly string[] PasswordGateExempt = [Password, Logout, Login, Register, Session, State, Time, Captcha, Weather, SsoStatus];
+
+    /// 注册待核验（Status=pending）账号允许调用的接口（仅可查看审核状态与退出登录，不可调用任何业务读写接口）。
+    public static readonly string[] PendingAccountExempt = [Logout, Login, Register, Session, State, Time, Captcha, Weather, SsoStatus];
 }

@@ -243,7 +243,9 @@ extension Resources on _Campus {
   }
 
   Future<void> changePassword({bool forced = false}) async {
-    if (!signed) return;
+    if (!signed || isPendingAccount) return;
+    final meName = safeStr(data?['user']);
+    final meCode = safeStr(data?['code']);
     var draft = const <String, String>{};
     while (true) {
       final f = await form(
@@ -258,12 +260,26 @@ extension Resources on _Campus {
           ),
           _Field(
             'newPassword',
-            '新密码',
+            admin ? '新密码（管理员至少 10 位字母+数字）' : '新密码（至少 8 位字母+数字）',
             initial: draft['newPassword'] ?? '',
             hidden: true,
             preserveWhitespace: true,
             maxLength: 128,
-            validate: passwordRuleError,
+            validate: (v) => strongPasswordRuleError(
+              v,
+              isAdmin: admin,
+              accountName: meName,
+              userCode: meCode,
+            ),
+          ),
+          _Field(
+            'confirmPassword',
+            '确认新密码（再次输入核对）',
+            initial: draft['confirmPassword'] ?? '',
+            hidden: true,
+            preserveWhitespace: true,
+            maxLength: 128,
+            validate: (v) => v.isEmpty ? '请再次输入新密码确认' : null,
           ),
         ],
         action: '更新密码',
@@ -284,13 +300,18 @@ extension Resources on _Campus {
         }
         return;
       }
+      if ((f['newPassword'] ?? '') != (f['confirmPassword'] ?? '')) {
+        message('两次输入的新密码不一致，请重新核对');
+        draft = f;
+        continue;
+      }
       if (await submit(ApiPaths.password, f)) {
         // 刷新失败时本地仍是「须改密」，这里直接清掉，避免改完还被反复拦截
         final cur = data;
         if (cur != null && cur['mustChangePassword'] == true) {
           updateView(() => data = {...cur, 'mustChangePassword': false});
         }
-        message('密码已修改');
+        message('密码已修改（其他已登录终端已同步下线）');
         if (_pendingLatestAppVersion.isNotEmpty) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted && !mustChangePassword) {
@@ -307,61 +328,353 @@ extension Resources on _Campus {
   }
 
   Future<void> editProfile() async {
-    if (!signed) return;
-    final f = await form('编辑个人资料', [
-      _Field(
-        'realName',
-        '姓名',
-        initial: safeStr(data?['realName']),
-        maxLength: 64,
-        validate: personNameError,
-      ),
-      _Field(
-        'phone',
-        '手机号',
-        initial: safeStr(data?['phone']),
-        optional: true,
-        maxLength: 11,
-        validate: (v) => mainlandMobileError(v, optional: true),
-      ),
-    ]);
-    if (f != null && await submit(ApiPaths.profile, f)) {
-      message('个人资料已更新');
+    if (!signed || isPendingAccount) return;
+    final curReal = safeStr(data?['realName']);
+    final curPhone = safeStr(data?['phone']);
+    final f = await form(
+      '编辑个人资料',
+      [
+        _Field(
+          'realName',
+          admin ? '真实姓名' : '真实姓名（修改后将提交班主任/院系审核生效）',
+          initial: curReal,
+          maxLength: 64,
+          validate: personNameError,
+        ),
+        _Field(
+          'reason',
+          '改名原因说明（修改姓名时选填）',
+          initial: '',
+          optional: true,
+          maxLength: 200,
+        ),
+        _Field(
+          'phone',
+          '手机号',
+          initial: curPhone,
+          optional: true,
+          maxLength: 11,
+          validate: (v) => mainlandMobileError(v, optional: true),
+        ),
+        _Field(
+          'currentPassword',
+          '当前登录密码（修改绑定手机号时必填核验）',
+          initial: '',
+          optional: true,
+          hidden: true,
+          preserveWhitespace: true,
+        ),
+      ],
+    );
+    if (f == null) return;
+    final nextPhone = safeStr(f['phone']).trim();
+    if (nextPhone != curPhone && safeStr(f['currentPassword']).isEmpty) {
+      message('修改绑定手机号须填写当前登录密码完成身份核验');
+      return;
+    }
+    final res = await submitForResult(ApiPaths.profile, f);
+    if (res != null) {
+      final serverMsg = safeStr(res['message']);
+      message(serverMsg.isNotEmpty ? serverMsg : '个人资料已更新');
     }
   }
 
+  /// C1: 待核验学生（Status=pending）专属审核状态页弹窗。
+  Future<void> openPendingRegistrationStatusModal() async {
+    if (!mounted || !isPendingAccount) return;
+    final rawRev = data?['pendingRegistration'];
+    final rev = rawRev is Map ? Map<String, dynamic>.from(rawRev) : const <String, dynamic>{};
+    final isDispute = rev['isDispute'] == true;
+    await showGlassModal<void>(
+      builder: (c) => GlassDialog(
+        maxWidth: 480,
+        title: '学生注册身份核验进度',
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: pal.warnColor.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(HigTokens.rControl),
+                border: Border.all(color: pal.warnColor.withValues(alpha: 0.4)),
+              ),
+              child: label(
+                isDispute
+                    ? '学号冲突申诉核验中：系统检测到您申报的学号已被其他账号认领，已转入人工申诉核验队列（原账号正常使用不受影响）。'
+                    : '等待身份核验审核：您的自助注册申请已送达所属院系/管理员审核队列。审核通过前仅可浏览公开校园地图与本状态页。',
+                size: 13.5,
+                color: pal.warnColor,
+                weight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 12),
+            label('• 登录账号：${safeStr(data?['user'])}', size: 13.5),
+            label('• 申报姓名：${safeStr(data?['realName'])}', size: 13.5),
+            label('• 申报学号：${safeStr(rev['declaredCode'], '--')}', size: 13.5),
+            label('• 申报班级：${safeStr(rev['declaredClassName'], '--')}', size: 13.5),
+            if (safeStr(rev['created']).isNotEmpty)
+              label('• 提交时间：${formatTimestamp(rev['created'])}', size: 13.5, color: pal.muted),
+          ],
+        ),
+        actions: [
+          GlassButton(
+            text: '退出登录',
+            onPressed: () async {
+              Navigator.of(c).pop();
+              await logout();
+            },
+          ),
+          GlassButton(
+            text: '刷新审核状态',
+            onPressed: () async {
+              Navigator.of(c).pop();
+              final ok = await refresh();
+              if (!mounted) return;
+              if (!isPendingAccount && signed) {
+                message('审核已通过，完整校园功能已为您开启');
+              } else {
+                message(ok ? '已同步最新状态：仍在等待管理员核验' : '状态刷新失败，请稍后重试');
+              }
+            },
+          ),
+          GlassButton(
+            primary: true,
+            text: '知道了',
+            onPressed: () => Navigator.of(c).pop(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// C3: 多端可枚举设备会话弹窗（支持单台设备下线与退出全部设备）。
+  Future<void> openActiveDevicesModal() async {
+    if (!signed) return;
+    bool loading = true;
+    bool busy = false;
+    String errMsg = '';
+    List<RowData> sessions = const [];
+    int sessionDays = 30;
+    bool booted = false;
+
+    Future<void> loadSessions(void Function(VoidCallback) setM) async {
+      setM(() {
+        loading = true;
+        errMsg = '';
+      });
+      try {
+        final res = await api.session();
+        final raw = res['sessions'];
+        setM(() {
+          sessionDays = safeInt(res['sessionDays'], 30);
+          sessions = raw is List
+              ? [for (final s in raw.whereType<Map>()) Map<String, dynamic>.from(s)]
+              : const [];
+          loading = false;
+        });
+      } catch (e) {
+        setM(() {
+          errMsg = e.toString().replaceFirst('Exception: ', '');
+          loading = false;
+        });
+      }
+    }
+
+    await showGlassModal<void>(
+      builder: (ctx) => StatefulBuilder(
+        builder: (c, setModalState) {
+          if (!booted) {
+            booted = true;
+            WidgetsBinding.instance.addPostFrameCallback(
+              (_) => loadSessions((fn) {
+                if (c.mounted) setModalState(fn);
+              }),
+            );
+          }
+          return GlassDialog(
+            maxWidth: 540,
+            title: '在线登录设备管理',
+            content: loading
+                ? const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                  )
+                : errMsg.isNotEmpty
+                ? label(errMsg, color: pal.busyColor)
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      label(
+                        '当前会话有效期策略：$sessionDays 天${admin ? '（系统管理员强化安全策略）' : '（滑动续期）'}。踢出其他终端不会影响当前设备登录态。',
+                        size: HigTokens.footnote,
+                        color: pal.muted,
+                      ),
+                      const SizedBox(height: 10),
+                      if (sessions.isEmpty)
+                        label('当前未记录其他活跃会话', size: 13.5, color: pal.muted)
+                      else
+                        for (final s in sessions)
+                          Builder(
+                            builder: (_) {
+                              final sid = safeStr(s['id']);
+                              final isCur = s['isCurrent'] == true;
+                              return Container(
+                                margin: const EdgeInsets.only(bottom: 8),
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: isCur ? pal.cardFill : pal.inputFill,
+                                  borderRadius: BorderRadius.circular(HigTokens.rControl),
+                                  border: Border.all(
+                                    color: isCur
+                                        ? pal.accent.withValues(alpha: 0.4)
+                                        : pal.glassBorder,
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          label(
+                                            '${safeStr(s['deviceLabel'], '登录终端')}${isCur ? ' [当前设备]' : ''}',
+                                            weight: FontWeight.w700,
+                                            size: 13.5,
+                                          ),
+                                          const SizedBox(height: 2),
+                                          label(
+                                            'IP：${safeStr(s['ipAddress'], '--')} · 最近活跃：${formatTimestamp(s['lastSeenAt'])}',
+                                            size: HigTokens.footnote,
+                                            color: pal.muted,
+                                            tabularFigures: true,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (!isCur)
+                                      GlassButton(
+                                        compact: true,
+                                        text: '下线此设备',
+                                        onPressed: busy
+                                            ? null
+                                            : () async {
+                                                setModalState(() => busy = true);
+                                                try {
+                                                  await api.send(ApiPaths.logout, {
+                                                    'sessionId': sid,
+                                                  });
+                                                  message('已将该设备强制下线');
+                                                  await loadSessions((fn) {
+                                                    if (c.mounted) setModalState(fn);
+                                                  });
+                                                } catch (e) {
+                                                  message(e.toString().replaceFirst('Exception: ', ''));
+                                                } finally {
+                                                  if (c.mounted) setModalState(() => busy = false);
+                                                }
+                                              },
+                                      ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                    ],
+                  ),
+            actions: [
+              GlassButton(
+                text: '退出全部设备',
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final ok = await confirmAction(
+                          title: '确认退出全部登录设备',
+                          body: '将立即吊销包括当前设备在内的所有在线终端会话，确定继续吗？',
+                          confirmText: '退出全部设备',
+                        );
+                        if (!ok || !c.mounted) return;
+                        Navigator.of(c).pop();
+                        try {
+                          await api.send(ApiPaths.logout, {'allDevices': true});
+                        } catch (_) {}
+                        try {
+                          await api.clearLocalSession();
+                        } catch (_) {}
+                        _clearLocalAuthView();
+                        await refresh();
+                        message('已退出全部登录设备');
+                      },
+              ),
+              GlassButton(
+                primary: true,
+                text: '关闭',
+                onPressed: () => Navigator.of(c).pop(),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> createManagedUser() async {
+    final isGlobal = hasGlobalGrant('account:manage');
+    final allowedDepts = grantedDepartmentIdsFor('account:manage');
+    final allowedClasses = classes.where((c) {
+      if (safeInt(c['active'], 1) != 1) return false;
+      if (isGlobal) return true;
+      return allowedDepts.contains(safeStr(c['departmentId']).toLowerCase());
+    }).toList();
     final classOpts = {
       '': '不分配',
-      for (final c in classes) safeStr(c['id']): safeStr(c['name']),
+      for (final c in allowedClasses)
+        safeStr(c['id']): '${safeStr(c['name'])}（${classDepartmentName(c)}）',
     };
+    final deptChoices = {
+      if (isGlobal) '': '暂不指定院系',
+      for (final d in assignableDepartments)
+        if (isGlobal || allowedDepts.contains(safeStr(d['id']).toLowerCase()))
+          safeStr(d['id']): '${safeStr(d['name'])}（${safeStr(d['code'])}）',
+    };
+    final roleChoices = isGlobal
+        ? const {
+            'teacher': '教师',
+            'student': '学生',
+            'dept_admin': '院系管理员',
+            'maintainer': '维修专员',
+            'observer': '只读观察员',
+            'admin': '系统管理员',
+          }
+        : const {
+            'teacher': '教师',
+            'student': '学生',
+          };
     var draft = const <String, String>{};
     while (true) {
       final f = await form(
-        '创建校园账号',
+        isGlobal ? '创建校园账号' : '创建本院师生账号',
         [
           _Field('name', '登录账号', initial: draft['name'] ?? '', minLength: 2, maxLength: 32),
           _Field(
             'password',
-            '初始密码',
+            '初始密码（至少 8 位字母+数字，管理员至少 10 位）',
             initial: draft['password'] ?? '',
             hidden: true,
             preserveWhitespace: true,
             maxLength: 128,
-            validate: passwordRuleError,
+            validate: (v) => strongPasswordRuleError(
+              v,
+              isAdmin: (draft['role'] ?? '') == 'admin',
+            ),
           ),
           _Field(
             'role',
             '账号角色',
-            initial: draft['role'] ?? 'teacher',
-            options: const {
-              'teacher': '教师',
-              'student': '学生',
-              'dept_admin': '院系管理员',
-              'maintainer': '维修专员',
-              'observer': '只读观察员',
-              'admin': '系统管理员',
-            },
+            initial: roleChoices.containsKey(draft['role']) ? draft['role']! : 'teacher',
+            options: roleChoices,
           ),
           _Field(
             'realName',
@@ -375,20 +688,19 @@ extension Resources on _Campus {
             'classId',
             '学生所属班级（学生院系由班级自动派生）',
             initial: draft['classId'] ??
-                (classes.isNotEmpty ? safeStr(classes.first['id']) : ''),
+                (allowedClasses.isNotEmpty ? safeStr(allowedClasses.first['id']) : ''),
             options: classOpts,
             optional: true,
           ),
           _Field(
             'departmentId',
-            '教职工归属院系（非学生可选，多院系可在用户管理追加）',
-            initial: draft['departmentId'] ?? '',
-            options: {
-              '': '暂不指定院系',
-              for (final d in assignableDepartments)
-                safeStr(d['id']): '${safeStr(d['name'])}（${safeStr(d['code'])}）',
-            },
-            optional: true,
+            isGlobal
+                ? '教职工归属院系（非学生可选，多院系可在用户管理追加）'
+                : '教师归属院系（限本院管理范围）',
+            initial: draft['departmentId'] ??
+                (deptChoices.isNotEmpty ? deptChoices.keys.first : ''),
+            options: deptChoices,
+            optional: isGlobal,
           ),
           _Field(
             'phone',
@@ -420,7 +732,7 @@ extension Resources on _Campus {
           'departmentIds': [pickedDeptId],
       };
       if (await submit(ApiPaths.adminUser, payload)) {
-        message('账号已创建（首次登录将要求修改初始密码）');
+        messageAfterSubmit('账号已创建（首次登录将要求修改初始密码）');
         return;
       }
       // 失败时带着刚填的内容重开，原因已由 submit 提示
@@ -558,6 +870,13 @@ extension Resources on _Campus {
                           : (deptIds.isNotEmpty
                               ? departmentListLabel(deptIds, emptyText: '')
                               : (uRole == 'dept_admin' ? '待分配院系' : ''));
+                      final rawGrants = user['permissionGrants'];
+                      final manualCnt = rawGrants is List
+                          ? rawGrants.where((g) => g is Map && g['source'] == 'manual' && g['deny'] != true && g['active'] == true).length
+                          : 0;
+                      final denyCnt = rawGrants is List
+                          ? rawGrants.where((g) => g is Map && g['deny'] == true && g['expired'] != true).length
+                          : 0;
                       return ListTile(
                         contentPadding: EdgeInsets.zero,
                         leading: Icon(
@@ -579,8 +898,8 @@ extension Resources on _Campus {
                             if (uCid.isNotEmpty) className(uCid),
                             if (deptSummary.isNotEmpty) deptSummary,
                             if (safeStr(user['code']).isNotEmpty) safeStr(user['code']),
-                            if (safeStr(user['permissions']).isNotEmpty)
-                              '附加权限:${safeStr(user['permissions'])}',
+                            if (manualCnt > 0) '自定义授权:$manualCnt项',
+                            if (denyCnt > 0) '已禁用预设:$denyCnt项',
                           ].join(' · '),
                           size: 13.5,
                           color: uRole == 'dept_admin' && deptIds.isEmpty
@@ -602,31 +921,43 @@ extension Resources on _Campus {
           ),
         ),
         actions: [
-          GlassButton(
-            icon: Icons.account_tree_outlined,
-            text: '院系建制',
-            onPressed: () {
-              Navigator.pop(c);
-              manageDepartments();
-            },
-          ),
-          GlassButton(
-            icon: Icons.group_add_rounded,
-            text: '批量注册师生',
-            onPressed: () {
-              Navigator.pop(c);
-              openBatchUserImportModal();
-            },
-          ),
-          GlassButton(
-            primary: true,
-            icon: Icons.person_add_alt_1_rounded,
-            text: '创建单个账号',
-            onPressed: () {
-              Navigator.pop(c);
-              createManagedUser();
-            },
-          ),
+          if (admin)
+            GlassButton(
+              icon: Icons.account_tree_outlined,
+              text: '院系建制',
+              onPressed: () {
+                Navigator.pop(c);
+                manageDepartments();
+              },
+            ),
+          if (hasPermission('account:import') || hasPermission('account:review'))
+            GlassButton(
+              icon: Icons.badge_outlined,
+              text: '学籍白名单',
+              onPressed: () {
+                Navigator.pop(c);
+                openStudentRosterModal();
+              },
+            ),
+          if (hasPermission('account:import'))
+            GlassButton(
+              icon: Icons.group_add_rounded,
+              text: '批量注册师生',
+              onPressed: () {
+                Navigator.pop(c);
+                openBatchUserImportModal();
+              },
+            ),
+          if (hasPermission('account:manage'))
+            GlassButton(
+              primary: true,
+              icon: Icons.person_add_alt_1_rounded,
+              text: '创建单个账号',
+              onPressed: () {
+                Navigator.pop(c);
+                createManagedUser();
+              },
+            ),
         ],
       ),
     );
@@ -647,6 +978,8 @@ extension Resources on _Campus {
     final targetName = safeStr(chosen['name']);
     final targetReal = safeStr(chosen['realName'], targetName);
     final isSelf = targetName.toLowerCase() == safeStr(data?['user']).toLowerCase();
+    final isGlobal = hasGlobalGrant('account:manage');
+    final allowedDepts = grantedDepartmentIdsFor('account:manage');
     final curStatus = safeStr(chosen['status'], 'active');
     final isDisabled = curStatus == 'disabled';
     String pickedRole = const {
@@ -659,7 +992,24 @@ extension Resources on _Campus {
     }.contains(safeStr(chosen['role']))
         ? safeStr(chosen['role'])
         : 'student';
-    final activeClasses = classes.where((cl) => safeInt(cl['active'], 1) == 1).toList();
+    final roleChoices = isGlobal || isSelf
+        ? const {
+            'student': '学生',
+            'teacher': '教师',
+            'dept_admin': '院系管理员',
+            'maintainer': '维修专员',
+            'observer': '只读观察员',
+            'admin': '系统管理员',
+          }
+        : const {
+            'student': '学生',
+            'teacher': '教师',
+          };
+    final activeClasses = classes.where((cl) {
+      if (safeInt(cl['active'], 1) != 1) return false;
+      if (isGlobal) return true;
+      return allowedDepts.contains(safeStr(cl['departmentId']).toLowerCase());
+    }).toList();
     final classOpts = {
       for (final cl in activeClasses)
         safeStr(cl['id']): '${safeStr(cl['name'])}（${classDepartmentName(cl)}）',
@@ -677,6 +1027,9 @@ extension Resources on _Campus {
         for (final e in rawDepts)
           if (e != null && e.toString().trim().isNotEmpty) e.toString().trim(),
     };
+    final visibleDepts = assignableDepartments
+        .where((d) => isGlobal || allowedDepts.contains(safeStr(d['id']).toLowerCase()))
+        .toList();
     bool busy = false;
     String errMsg = '';
 
@@ -734,7 +1087,45 @@ extension Resources on _Campus {
                         ],
                       ),
                     ),
-                    if (!isSelf)
+                    if (!isSelf && curStatus == 'pending' && hasPermission('account:review'))
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          GlassButton(
+                            compact: true,
+                            primary: true,
+                            text: '核准开通',
+                            onPressed: busy
+                                ? null
+                                : () async {
+                                    Navigator.pop(c);
+                                    if (await submit(ApiPaths.adminUserStatus, {
+                                      'name': targetName,
+                                      'status': 'active',
+                                    })) {
+                                      messageAfterSubmit('已核准开通学生账号 $targetName');
+                                    }
+                                  },
+                          ),
+                          GlassButton(
+                            compact: true,
+                            text: '驳回',
+                            onPressed: busy
+                                ? null
+                                : () async {
+                                    Navigator.pop(c);
+                                    if (await submit(ApiPaths.adminUserStatus, {
+                                      'name': targetName,
+                                      'status': 'rejected',
+                                      'reason': '身份核验未通过',
+                                    })) {
+                                      messageAfterSubmit('已驳回注册申请 $targetName');
+                                    }
+                                  },
+                          ),
+                        ],
+                      )
+                    else if (!isSelf && curStatus != 'archived' && curStatus != 'rejected' && hasPermission('account:disable'))
                       GlassButton(
                         compact: true,
                         icon: isDisabled
@@ -751,28 +1142,87 @@ extension Resources on _Campus {
                   ],
                 ),
               ),
+              if (chosen['credentialStatus'] is Map) ...[
+                const SizedBox(height: 8),
+                Builder(
+                  builder: (_) {
+                    final cs = Map<String, dynamic>.from(chosen['credentialStatus'] as Map);
+                    final isExp = cs['expired'] == true;
+                    final activated = safeStr(cs['activatedAt']).isNotEmpty;
+                    return Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: isExp
+                            ? pal.busyColor.withValues(alpha: 0.12)
+                            : pal.inputFill,
+                        borderRadius: BorderRadius.circular(HigTokens.rControl),
+                        border: Border.all(
+                          color: isExp
+                              ? pal.busyColor.withValues(alpha: 0.4)
+                              : pal.glassBorder,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: label(
+                              activated
+                                  ? '凭证状态：已由本人改密激活（${formatTimestamp(cs['activatedAt'])}）'
+                                  : isExp
+                                      ? '凭证状态：初始/临时激活码已过期（到期 ${formatTimestamp(cs['expiresAt'])}）'
+                                      : '凭证状态：待首次改密激活（有效期至 ${formatTimestamp(cs['expiresAt'])}'
+                                          '${safeStr(cs['exportedAt']).isNotEmpty ? ' · 已导出CSV' : ''}）',
+                              size: HigTokens.footnote,
+                              color: isExp ? pal.busyColor : pal.muted,
+                            ),
+                          ),
+                          if (!activated && hasPermission('account:reset-password') && (admin || !isSelf))
+                            GlassButton(
+                              compact: true,
+                              primary: isExp,
+                              text: '重发激活码',
+                              onPressed: busy
+                                  ? null
+                                  : () async {
+                                      Navigator.pop(c);
+                                      final res = await submitForResult(
+                                        ApiPaths.adminUserResetPassword,
+                                        {
+                                          'name': targetName,
+                                          'reissueInitial': true,
+                                          'verificationMethod': '重发初始激活凭证',
+                                        },
+                                      );
+                                      if (res == null) return;
+                                      if (res['pendingConfirmation'] == true) {
+                                        messageAfterSubmit('已提交重发管理员凭证双人复核申请');
+                                        return;
+                                      }
+                                      final pwd = safeStr(res['temporaryPassword']);
+                                      await showOneTimeTemporaryPasswordModal(targetName, pwd);
+                                    },
+                            ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
               const SizedBox(height: 12),
               GlassSelectField(
-                title: isSelf ? '账号角色（当前登录管理员不可自改角色）' : '账号角色（仅6类真实身份）',
-                value: pickedRole,
+                title: isSelf ? '账号角色（当前登录账号不可自改角色）' : '账号角色',
+                value: roleChoices.containsKey(pickedRole) ? pickedRole : roleChoices.keys.first,
                 expanded: true,
                 showLabelCaption: true,
-                choices: const {
-                  'student': '学生',
-                  'teacher': '教师',
-                  'dept_admin': '院系管理员',
-                  'maintainer': '维修专员',
-                  'observer': '只读观察员',
-                  'admin': '系统管理员',
-                },
-                onChanged: isSelf
+                choices: roleChoices,
+                onChanged: isSelf || !hasPermission('account:manage')
                     ? (_) {}
                     : (v) => setModalState(() => pickedRole = v),
               ),
               if (pickedRole == 'student') ...[
                 const SizedBox(height: 10),
                 if (classOpts.isEmpty)
-                  label('暂无在用班级，请先前往班级管理创建班级', size: 13.5, color: pal.busyColor)
+                  label('暂无可分配的在用班级，请先前往班级管理创建班级', size: 13.5, color: pal.busyColor)
                 else ...[
                   GlassSelectField(
                     title: '学生所属班级',
@@ -800,26 +1250,28 @@ extension Resources on _Campus {
                   weight: FontWeight.w600,
                 ),
                 const SizedBox(height: 6),
-                if (assignableDepartments.isEmpty)
-                  label('暂无可指派的在用院系，请先在院系建制中添加', size: 13, color: pal.warnColor)
+                if (visibleDepts.isEmpty)
+                  label('暂无可指派的在用院系', size: 13, color: pal.warnColor)
                 else
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
                     children: [
-                      for (final d in assignableDepartments)
+                      for (final d in visibleDepts)
                         FilterChip(
                           label: Text('${safeStr(d['name'])}（${safeStr(d['code'])}）'),
                           selected: pickedDeptIds.any(
                             (x) => x.toLowerCase() == safeStr(d['id']).toLowerCase(),
                           ),
-                          onSelected: (sel) => setModalState(() {
-                            final id = safeStr(d['id']);
-                            pickedDeptIds.removeWhere(
-                              (x) => x.toLowerCase() == id.toLowerCase(),
-                            );
-                            if (sel) pickedDeptIds.add(id);
-                          }),
+                          onSelected: isSelf
+                              ? null
+                              : (sel) => setModalState(() {
+                                    final id = safeStr(d['id']);
+                                    pickedDeptIds.removeWhere(
+                                      (x) => x.toLowerCase() == id.toLowerCase(),
+                                    );
+                                    if (sel) pickedDeptIds.add(id);
+                                  }),
                         ),
                     ],
                   ),
@@ -829,7 +1281,19 @@ extension Resources on _Campus {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  if (!isSelf)
+                  if (hasPermission('account:manage') && curStatus != 'archived')
+                    GlassButton(
+                      compact: true,
+                      icon: Icons.badge_outlined,
+                      text: '资料纠错',
+                      onPressed: busy
+                          ? null
+                          : () {
+                              Navigator.pop(c);
+                              _correctManagedUserProfileModal(chosen);
+                            },
+                    ),
+                  if (!isSelf && hasPermission('permission:grant') && curStatus != 'archived')
                     GlassButton(
                       compact: true,
                       icon: Icons.tune_rounded,
@@ -841,37 +1305,40 @@ extension Resources on _Campus {
                               _editUserPermissionsModal(chosen);
                             },
                     ),
-                  GlassButton(
-                    compact: true,
-                    icon: Icons.key_rounded,
-                    text: '重置密码',
-                    onPressed: busy
-                        ? null
-                        : () {
-                            Navigator.pop(c);
-                            _resetManagedUserPassword(chosen);
-                          },
-                  ),
-                  if (!isSelf)
+                  if (hasPermission('account:reset-password') && (admin || !isSelf) && curStatus == 'active')
                     GlassButton(
                       compact: true,
-                      icon: Icons.delete_outline_rounded,
-                      text: '永久删除账号',
+                      icon: Icons.key_rounded,
+                      text: '重置密码',
+                      onPressed: busy
+                          ? null
+                          : () {
+                              Navigator.pop(c);
+                              _resetManagedUserPassword(chosen);
+                            },
+                    ),
+                  if (!isSelf && curStatus != 'archived' && hasPermission('account:disable'))
+                    GlassButton(
+                      compact: true,
+                      icon: Icons.archive_outlined,
+                      text: '归档注销',
                       onPressed: busy
                           ? null
                           : () async {
                               Navigator.pop(c);
-                              final ok = await confirmAction(
-                                title: '确认永久删除用户',
-                                body: '确定删除账号「$targetName（$targetReal）」吗？建议常规离校/离岗优先使用「停用账号」。',
-                                confirmText: '确认删除',
-                              );
-                              if (ok &&
-                                  await submit(ApiPaths.adminUserDelete, {
-                                    'id': targetName,
-                                  })) {
-                                message('已删除用户 $targetName');
-                              }
+                              await _archiveUserWithPreview(chosen);
+                            },
+                    ),
+                  if (admin && !isSelf)
+                    GlassButton(
+                      compact: true,
+                      icon: Icons.delete_outline_rounded,
+                      text: '物理删除测试号',
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              Navigator.pop(c);
+                              await _physicalDeleteUserWithPreview(chosen);
                             },
                     ),
                 ],
@@ -892,34 +1359,35 @@ extension Resources on _Campus {
                       manageRoles();
                     },
             ),
-            GlassButton(
-              primary: true,
-              text: busy ? '保存中…' : '保存角色与归属',
-              onPressed: busy || (pickedRole == 'student' && pickedClassId.isEmpty)
-                  ? null
-                  : () async {
-                      setModalState(() {
-                        busy = true;
-                        errMsg = '';
-                      });
-                      final ok = await submit(ApiPaths.adminRole, {
-                        'name': targetName,
-                        'role': pickedRole,
-                        if (pickedRole == 'student') 'classId': pickedClassId,
-                        if (pickedRole != 'student')
-                          'departmentIds': pickedDeptIds.toList(),
-                      });
-                      if (!c.mounted) return;
-                      setModalState(() {
-                        busy = false;
-                        if (!ok) errMsg = lastSubmitError;
-                      });
-                      if (ok) {
-                        Navigator.pop(c);
-                        message('已更新「$targetName」的角色与院系/班级归属');
-                      }
-                    },
-            ),
+            if (!isSelf && hasPermission('account:manage'))
+              GlassButton(
+                primary: true,
+                text: busy ? '保存中…' : '保存角色与归属',
+                onPressed: busy || (pickedRole == 'student' && pickedClassId.isEmpty)
+                    ? null
+                    : () async {
+                        setModalState(() {
+                          busy = true;
+                          errMsg = '';
+                        });
+                        final ok = await submit(ApiPaths.adminRole, {
+                          'name': targetName,
+                          'role': pickedRole,
+                          if (pickedRole == 'student') 'classId': pickedClassId,
+                          if (pickedRole != 'student')
+                            'departmentIds': pickedDeptIds.toList(),
+                        });
+                        if (!c.mounted) return;
+                        setModalState(() {
+                          busy = false;
+                          if (!ok) errMsg = lastSubmitError;
+                        });
+                        if (ok) {
+                          Navigator.pop(c);
+                          messageAfterSubmit('已更新「$targetName」的角色与院系/班级归属');
+                        }
+                      },
+              ),
           ],
         ),
       ),
@@ -1028,7 +1496,7 @@ extension Resources on _Campus {
                         setModalState(() => busy = false);
                         if (ok) {
                           Navigator.pop(c);
-                          message('已停用账号 $targetName（原有角色与归属已完整保留）');
+                          messageAfterSubmit('已停用账号 $targetName（原有角色与归属已完整保留）');
                         }
                       },
               ),
@@ -1041,20 +1509,11 @@ extension Resources on _Campus {
     }
   }
 
-  Future<void> _resetManagedUserPassword(RowData chosen) async {
-    final targetName = safeStr(chosen['name']);
-    final ok = await confirmAction(
-      title: '确认重置用户密码',
-      body: '确定重置「$targetName（${safeStr(chosen['realName'])}）」的密码吗？',
-      confirmText: '确认重置',
-    );
-    if (!ok) return;
-    final res = await submitForResult(ApiPaths.adminUserResetPassword, {
-      'name': targetName,
-    });
-    if (res == null) return;
-    final tempPwd = safeStr(res['temporaryPassword'], safeStr(res['tempPassword']));
-    if (!mounted) return;
+  Future<void> showOneTimeTemporaryPasswordModal(
+    String targetName,
+    String tempPwd,
+  ) async {
+    if (!mounted || tempPwd.isEmpty) return;
     await showGlassModal<void>(
       barrierDismissible: false,
       builder: (dc) => GlassDialog(
@@ -1104,17 +1563,497 @@ extension Resources on _Campus {
     );
   }
 
-  Future<void> _editUserPermissionsModal(RowData user) async {
-    const allPermLabels = <String, String>{
-      'course:write': '排课与调课管理',
-      'booking:approve': '教室预约审批',
-      'repair:manage': '报修工单接单与完工',
-      'announce:write': '校园公告发布与管理',
-      'analytics:read': '统计报表',
-      'audit:read': '系统与 AI 审计日志查看',
-      'evac:run': '应急疏散沙盘推演',
+  Future<void> _resetManagedUserPassword(RowData chosen) async {
+    final targetName = safeStr(chosen['name']);
+    final f = await form(
+      '重置密码核验 · $targetName（${safeStr(chosen['realName'])}）',
+      const [
+        _Field(
+          'verificationMethod',
+          '身份核验方式（记入安全审计）',
+          initial: '当面证件核验',
+          options: {
+            '当面证件核验': '当面证件核验（学生证/工牌/身份证）',
+            '班主任确认': '班主任核实确认',
+            '辅导员确认': '院系辅导员核实确认',
+            '其他线下核验': '其他线下渠道核验',
+          },
+        ),
+        _Field(
+          'reason',
+          '重置原因备注（选填）',
+          initial: '',
+          optional: true,
+          maxLength: 200,
+        ),
+      ],
+      action: '确认重置密码',
+    );
+    if (f == null) return;
+    final res = await submitForResult(ApiPaths.adminUserResetPassword, {
+      'name': targetName,
+      'verificationMethod': safeStr(f['verificationMethod'], '当面证件核验'),
+      'reason': safeStr(f['reason']).trim(),
+    });
+    if (res == null) return;
+    if (res['pendingConfirmation'] == true) {
+      messageAfterSubmit('已提交重置管理员密码双人复核申请');
+      return;
+    }
+    final tempPwd = safeStr(res['temporaryPassword'], safeStr(res['tempPassword']));
+    await showOneTimeTemporaryPasswordModal(targetName, tempPwd);
+  }
+
+  /// C7: 管理员/院系管理员资料纠错弹窗（姓名/学工号查重入审计/手机号/学生转班联动通知）。
+  Future<void> _correctManagedUserProfileModal(RowData chosen) async {
+    final targetName = safeStr(chosen['name']);
+    final role = safeStr(chosen['role'], 'student');
+    final isGlobal = hasGlobalGrant('account:manage');
+    final allowedDepts = grantedDepartmentIdsFor('account:manage');
+    final allowedClasses = classes.where((cl) {
+      if (safeInt(cl['active'], 1) != 1) return false;
+      if (isGlobal) return true;
+      return allowedDepts.contains(safeStr(cl['departmentId']).toLowerCase());
+    }).toList();
+    final classOpts = {
+      for (final cl in allowedClasses)
+        safeStr(cl['id']): '${safeStr(cl['name'])}（${classDepartmentName(cl)}）',
     };
+    final curCid = safeStr(chosen['classId']);
+    if (curCid.isNotEmpty && !classOpts.containsKey(curCid)) {
+      classOpts[curCid] = className(curCid);
+    }
+
+    final f = await form(
+      '资料纠错 · $targetName',
+      [
+        _Field(
+          'realName',
+          '真实姓名（纠错后自动同步任课/公告展示名）',
+          initial: safeStr(chosen['realName']),
+          maxLength: 64,
+          validate: personNameError,
+        ),
+        _Field(
+          'code',
+          role == 'student' ? '学号（唯一查重，旧→新记入审计）' : '工号（唯一查重，旧→新记入审计）',
+          initial: safeStr(chosen['code']),
+          minLength: 2,
+          maxLength: 64,
+        ),
+        if (role == 'student' && classOpts.isNotEmpty)
+          _Field(
+            'classId',
+            '学生所属班级（换班自动重算院系并通知新旧班主任）',
+            initial: classOpts.containsKey(curCid) ? curCid : classOpts.keys.first,
+            options: classOpts,
+          ),
+        _Field(
+          'phone',
+          '绑定手机号',
+          initial: safeStr(chosen['phone']),
+          optional: true,
+          maxLength: 11,
+          validate: (v) => mainlandMobileError(v, optional: true),
+        ),
+        _Field(
+          'reason',
+          '纠错说明（记入审计，选填）',
+          initial: '',
+          optional: true,
+          maxLength: 200,
+        ),
+      ],
+      action: '保存资料纠错',
+    );
+    if (f == null) return;
+    if (await submit(ApiPaths.adminUserProfile, {
+      'name': targetName,
+      'realName': safeStr(f['realName']).trim(),
+      'code': safeStr(f['code']).trim(),
+      'phone': safeStr(f['phone']).trim(),
+      if (role == 'student' && safeStr(f['classId']).isNotEmpty)
+        'classId': safeStr(f['classId']).trim(),
+      'reason': safeStr(f['reason']).trim(),
+    })) {
+      messageAfterSubmit('已完成账号「$targetName」资料纠错');
+    }
+  }
+
+  /// C6: 归档注销预览弹窗（个人信息匿名化，不可登录，历史统计完整保留）。
+  Future<void> _archiveUserWithPreview(RowData chosen) async {
+    final targetName = safeStr(chosen['name']);
+    final targetReal = safeStr(chosen['realName'], targetName);
+    RowData preview = const {};
+    try {
+      preview = await api.send(ApiPaths.adminUserStatus, {
+        'name': targetName,
+        'status': 'archived',
+        'previewOnly': true,
+      });
+    } catch (e) {
+      message(e.toString().replaceFirst('Exception: ', ''));
+      return;
+    }
+    if (!mounted) return;
+    final reasonCtrl = TextEditingController();
+    bool busy = false;
+    try {
+      await showGlassModal<void>(
+        builder: (ctx) => StatefulBuilder(
+          builder: (c, setModalState) => GlassDialog(
+            maxWidth: 480,
+            title: '归档注销账号 · $targetReal（$targetName）',
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                label(
+                  '归档注销用于离校/离职账号的正式退出：姓名匿名化为「已归档用户」，清空手机号并释放学工号，永久禁止登录，同时完整保留历史统计与业务单据引用（共 ${safeInt(preview['totalHistory'])} 条）。',
+                  size: 13.5,
+                  color: pal.warnColor,
+                ),
+                const SizedBox(height: 8),
+                label('• 将自动取消未来生效/待审预约：${safeInt(preview['futureBookings'])} 条', size: 13.5),
+                label('• 将自动取消排队中候补：${safeInt(preview['activeWaitlists'])} 条', size: 13.5),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: reasonCtrl,
+                  maxLength: 200,
+                  decoration: const InputDecoration(
+                    labelText: '归档注销原因（如：毕业注销 / 离职归档，选填）',
+                    counterText: '',
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              GlassButton(
+                text: '取消',
+                onPressed: busy ? null : () => Navigator.pop(c),
+              ),
+              GlassButton(
+                primary: true,
+                text: busy ? '归档中…' : '确认归档注销',
+                onPressed: busy
+                    ? null
+                    : () async {
+                        setModalState(() => busy = true);
+                        final ok = await submit(ApiPaths.adminUserStatus, {
+                          'name': targetName,
+                          'status': 'archived',
+                          'reason': reasonCtrl.text.trim(),
+                        });
+                        if (!c.mounted) return;
+                        setModalState(() => busy = false);
+                        if (ok) {
+                          Navigator.pop(c);
+                          messageAfterSubmit('账号 $targetName 已完成归档注销与个人信息匿名化');
+                        }
+                      },
+              ),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      disposeAfterModal([reasonCtrl]);
+    }
+  }
+
+  /// C6: 物理删除连带条数预览与输入账号名二次确认（有业务历史记录时强制引导归档注销）。
+  Future<void> _physicalDeleteUserWithPreview(RowData chosen) async {
+    final targetName = safeStr(chosen['name']);
+    final targetReal = safeStr(chosen['realName'], targetName);
+    RowData preview = const {};
+    try {
+      preview = await api.send(ApiPaths.adminUserDelete, {
+        'id': targetName,
+        'previewOnly': true,
+      });
+    } catch (e) {
+      message(e.toString().replaceFirst('Exception: ', ''));
+      return;
+    }
+    if (!mounted) return;
+    final canDelete = preview['canPhysicalDelete'] == true;
+    final confirmCtrl = TextEditingController();
+    bool busy = false;
+    try {
+      await showGlassModal<void>(
+        builder: (ctx) => StatefulBuilder(
+          builder: (c, setModalState) => GlassDialog(
+            maxWidth: 480,
+            title: '物理删除预览 · $targetReal（$targetName）',
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                label(
+                  '关联历史记录统计：课程 ${safeInt(preview['taughtCourses'])} 门 · 预约 ${safeInt(preview['totalBookings'])} 条 · 候补 ${safeInt(preview['totalWaitlists'])} 条 · 报修 ${safeInt(preview['totalRepairs'])} 条 · 公告 ${safeInt(preview['authoredAnnouncements'])} 条',
+                  size: 13.5,
+                ),
+                const SizedBox(height: 10),
+                if (!canDelete)
+                  label(
+                    '该账号已产生 ${safeInt(preview['totalBusinessRecords'])} 条业务历史记录，系统禁止物理删除以防篡改统计与审计；请点击下方「改用归档注销」。',
+                    size: 13.5,
+                    color: pal.busyColor,
+                    weight: FontWeight.w600,
+                  )
+                else ...[
+                  label(
+                    '该账号无任何历史业务记录（可作为误建测试号物理清理）。请输入登录账号名「$targetName」确认删除：',
+                    size: 13.5,
+                    color: pal.muted,
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: confirmCtrl,
+                    onChanged: (_) => setModalState(() {}),
+                    decoration: InputDecoration(
+                      labelText: '输入 $targetName 以确认物理删除',
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              GlassButton(
+                text: '取消',
+                onPressed: busy ? null : () => Navigator.pop(c),
+              ),
+              if (!canDelete)
+                GlassButton(
+                  primary: true,
+                  text: '改用归档注销',
+                  onPressed: () {
+                    Navigator.pop(c);
+                    _archiveUserWithPreview(chosen);
+                  },
+                )
+              else
+                GlassButton(
+                  primary: true,
+                  text: busy ? '提交中…' : '确认物理删除',
+                  onPressed: busy ||
+                          confirmCtrl.text.trim().toLowerCase() !=
+                              targetName.toLowerCase()
+                      ? null
+                      : () async {
+                          setModalState(() => busy = true);
+                          final ok = await submit(ApiPaths.adminUserDelete, {
+                            'id': targetName,
+                            'confirmName': confirmCtrl.text.trim(),
+                          });
+                          if (!c.mounted) return;
+                          setModalState(() => busy = false);
+                          if (ok) {
+                            Navigator.pop(c);
+                            messageAfterSubmit('已删除无业务记录测试账号 $targetName');
+                          }
+                        },
+                ),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      disposeAfterModal([confirmCtrl]);
+    }
+  }
+
+  /// C1: 学籍白名单管理弹窗（支持按 CSV 行批量录入 `学号,姓名,班级` 与单条移除；已认领账号从 `Users.Code` 单一真源派生展示）。
+  Future<void> openStudentRosterModal() async {
+    final csvCtrl = TextEditingController();
+    bool busy = false;
+    String errMsg = '';
+    const sample = '# 学号,真实姓名,班级编号或名称\n2024101,赵敏,cs2401\n2024102,周芷若,计算机2401班';
+
+    try {
+      await showGlassModal<void>(
+        builder: (ctx) => StatefulBuilder(
+          builder: (c, setModalState) {
+            final rosters = studentRosters;
+            return GlassDialog(
+              maxWidth: 620,
+              title: '官方学籍白名单（自助注册自动核验）',
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  label(
+                    '学生自助注册时，若「学号 + 姓名」与白名单完全匹配且学号未被占用，将自动开通并绑定白名单指定班级；不匹配则进入人工审核队列。',
+                    size: HigTokens.footnote,
+                    color: pal.muted,
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: csvCtrl,
+                    maxLines: 4,
+                    style: const TextStyle(fontSize: 13.5, fontFamily: 'monospace'),
+                    decoration: const InputDecoration(
+                      labelText: '批量添加/更新白名单（每行：学号,姓名,班级）',
+                      hintText: sample,
+                      alignLabelWithHint: true,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: GlassButton(
+                      compact: true,
+                      primary: true,
+                      icon: Icons.playlist_add_check_rounded,
+                      text: busy ? '导入中…' : '导入白名单',
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              final items = <RowData>[];
+                              final lines = csvCtrl.text.split(RegExp(r'\r?\n'));
+                              for (int i = 0; i < lines.length; i++) {
+                                final line = lines[i].trim();
+                                if (line.isEmpty || line.startsWith('#')) continue;
+                                final parts = line.split(',');
+                                if (parts.length < 3) {
+                                  setModalState(() => errMsg = '第 ${i + 1} 行格式有误，需包含：学号,姓名,班级');
+                                  return;
+                                }
+                                items.add({
+                                  'row': i + 1,
+                                  'code': parts[0].trim(),
+                                  'realName': parts[1].trim(),
+                                  'classId': parts.sublist(2).join(',').trim(),
+                                });
+                              }
+                              if (items.isEmpty) {
+                                setModalState(() => errMsg = '请先输入至少一行学籍记录');
+                                return;
+                              }
+                              setModalState(() {
+                                busy = true;
+                                errMsg = '';
+                              });
+                              final res = await submitForResult(
+                                ApiPaths.adminStudentRoster,
+                                {'items': items},
+                              );
+                              if (!c.mounted) return;
+                              setModalState(() {
+                                busy = false;
+                                if (res == null) {
+                                  errMsg = lastSubmitError;
+                                } else {
+                                  csvCtrl.clear();
+                                }
+                              });
+                              if (res != null) {
+                                message('已更新学籍白名单：成功 ${res['succeeded'] ?? 0} 条，失败 ${res['failed'] ?? 0} 条');
+                              }
+                            },
+                    ),
+                  ),
+                  if (errMsg.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    label(errMsg, size: 13, color: pal.busyColor),
+                  ],
+                  const SizedBox(height: 10),
+                  label('当前可见范围学籍名单（${rosters.length} 条）', size: 13.5, weight: FontWeight.w700),
+                  const SizedBox(height: 6),
+                  if (rosters.isEmpty)
+                    label('暂无已录入的学籍白名单记录', size: 13, color: pal.muted)
+                  else
+                    for (final sr in rosters.take(30))
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 3),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: label(
+                                '${safeStr(sr['code'])} · ${safeStr(sr['realName'])} · ${safeStr(sr['className'])}'
+                                '${safeStr(sr['claimedBy']).isNotEmpty ? ' [已认领：${safeStr(sr['claimedBy'])}]' : ' [待注册认领]'}',
+                                size: 13,
+                              ),
+                            ),
+                            GlassButton(
+                              compact: true,
+                              text: '移除',
+                              onPressed: busy
+                                  ? null
+                                  : () async {
+                                      setModalState(() => busy = true);
+                                      await submit(ApiPaths.adminStudentRoster, {
+                                        'deleteCode': safeStr(sr['code']),
+                                      });
+                                      if (c.mounted) setModalState(() => busy = false);
+                                    },
+                            ),
+                          ],
+                        ),
+                      ),
+                ],
+              ),
+              actions: [
+                GlassButton(
+                  primary: true,
+                  text: '关闭',
+                  onPressed: () => Navigator.pop(c),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      disposeAfterModal([csvCtrl]);
+    }
+  }
+
+  Future<void> _editUserPermissionsModal(RowData user) async {
     final targetName = safeStr(user['name']);
+    final isGlobal = hasGlobalGrant('permission:grant');
+    final allowedDepts = grantedDepartmentIdsFor('permission:grant');
+
+    final regList = permissionRegistry;
+    final permLabels = <String, String>{
+      if (regList.isNotEmpty)
+        for (final item in regList)
+          if (item['adminOnly'] != true)
+            safeStr(item['key']): safeStr(item['label'], safeStr(item['key']))
+      else ...const {
+        'course:write': '排课与调课管理',
+        'booking:approve': '教室预约审核',
+        'repair:manage': '报修工单处理',
+        'announce:write': '定向公告发布',
+        'announce:all': '全校师生广播公告',
+        'announce:public': '访客公开公告发布',
+        'announce:pin': '公告置顶管理',
+        'analytics:read': '运行统计报表',
+        'audit:read': '操作审计查阅',
+        'evac:run': '应急疏散推演',
+        'class:manage': '班级建制与班主任任命',
+        'account:manage': '账号开通与资料维护',
+        'account:review': '注册身份核验审核',
+        'account:import': '师生账号批量导入',
+        'account:reset-password': '账号密码重置',
+        'account:disable': '账号停用与恢复',
+        'permission:grant': '权限委派与禁用',
+      },
+    };
+    final allowedScopesByPerm = <String, List<String>>{
+      for (final item in regList)
+        safeStr(item['key']): [
+          for (final s in (item['allowedScopes'] is List ? item['allowedScopes'] as List : const ['global']))
+            s.toString(),
+        ],
+    };
+
+    // 非全局委派人只显示自己持有的可委派权限子集（C8/C10 委派子集原则）
+    final grantablePermChoices = <String, String>{
+      for (final entry in permLabels.entries)
+        if (admin || hasPermission(entry.key)) entry.key: entry.value,
+    };
+
     String pickedRole = const {
       'student',
       'teacher',
@@ -1125,117 +2064,460 @@ extension Resources on _Campus {
     }.contains(safeStr(user['role']))
         ? safeStr(user['role'])
         : 'student';
-    final tokens = safeStr(user['permissions'])
-        .split(',')
-        .map((e) => e.trim().toLowerCase())
-        .where((e) => e.isNotEmpty)
-        .toSet();
-    final selected = tokens.where(allPermLabels.containsKey).toSet();
-    // 后端只接受这几项权限标识，库里遗留的其他标识保存时会被移除，先在弹窗里说明
-    final unknown = tokens.difference(allPermLabels.keys.toSet());
+    final roleChoices = isGlobal
+        ? const {
+            'student': '学生',
+            'teacher': '教师',
+            'dept_admin': '院系管理员',
+            'maintainer': '维修专员',
+            'observer': '只读观察员',
+            'admin': '系统管理员',
+          }
+        : const {
+            'student': '学生',
+            'teacher': '教师',
+          };
+
     final classOpts = {
-      for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
+      for (final cl in classes)
+        if (safeInt(cl['active'], 1) == 1 &&
+            (isGlobal || allowedDepts.contains(safeStr(cl['departmentId']).toLowerCase())))
+          safeStr(cl['id']): '${safeStr(cl['name'])}（${classDepartmentName(cl)}）',
     };
     String classId = classOpts.containsKey(safeStr(user['classId']))
         ? safeStr(user['classId'])
         : (classOpts.isNotEmpty ? classOpts.keys.first : '');
-    bool busy = false;
 
-    await showGlassModal<void>(
-      builder: (ctx) => StatefulBuilder(
-        builder: (c, setModalState) => GlassDialog(
-          maxWidth: 520,
-          title: '权限配置 · $targetName',
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              GlassSelectField(
-                title: '基础角色模板',
-                value: pickedRole,
-                expanded: true,
-                showLabelCaption: true,
-                choices: const {
-                  'student': '学生',
-                  'teacher': '教师',
-                  'dept_admin': '院系管理员',
-                  'maintainer': '维修专员',
-                  'observer': '只读观察员',
-                  'admin': '系统管理员',
-                },
-                onChanged: (v) => setModalState(() => pickedRole = v),
-              ),
-              if (pickedRole == 'student') ...[
-                const SizedBox(height: 10),
-                if (classOpts.isEmpty)
-                  label('还没有班级，学生账号须先在班级管理中添加班级', size: 13.5, color: pal.busyColor)
-                else
+    final rawGrants = user['permissionGrants'] is List
+        ? [
+            for (final g in (user['permissionGrants'] as List))
+              if (g is Map) Map<String, dynamic>.from(g),
+          ]
+        : <RowData>[];
+
+    final presetRows = rawGrants
+        .where((g) => safeStr(g['source']) == 'preset' || safeStr(g['source']) == 'dynamic_head_teacher')
+        .toList();
+
+    final workingManualGrants = <RowData>[
+      for (final g in rawGrants)
+        if (safeStr(g['source']) == 'manual')
+          {
+            'permission': safeStr(g['permission']),
+            'scopeType': safeStr(g['scopeType'], 'global'),
+            'scopeId': safeStr(g['scopeId']),
+            'expiresAt': formatTimestamp(g['expiresAt']),
+            'deny': g['deny'] == true,
+            'reason': safeStr(g['reason']),
+          },
+    ];
+
+    String addPerm = grantablePermChoices.isNotEmpty
+        ? grantablePermChoices.keys.first
+        : 'course:write';
+    String addScopeType = isGlobal ? 'global' : 'department';
+    final deptChoices = {
+      for (final d in assignableDepartments)
+        if (isGlobal || allowedDepts.contains(safeStr(d['id']).toLowerCase()))
+          safeStr(d['id']): '${safeStr(d['name'])}（${safeStr(d['code'])}）',
+    };
+    final buildingChoices = {
+      for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
+    };
+    String addDeptId = deptChoices.isNotEmpty ? deptChoices.keys.first : '';
+    String addClassId = classOpts.isNotEmpty ? classOpts.keys.first : '';
+    String addBuildingId = buildingChoices.isNotEmpty ? buildingChoices.keys.first : '';
+    bool addAsDeny = false;
+    final expCtrl = TextEditingController();
+    final reasonCtrl = TextEditingController();
+    bool busy = false;
+    String errMsg = '';
+
+    bool isExplicitlyDenied(String perm, String scopeType, String scopeId) {
+      return workingManualGrants.any(
+        (m) =>
+            m['deny'] == true &&
+            safeStr(m['permission']).toLowerCase() == perm.toLowerCase() &&
+            (safeStr(m['scopeType']).toLowerCase() == 'global' ||
+                (safeStr(m['scopeType']).toLowerCase() == scopeType.toLowerCase() &&
+                    safeStr(m['scopeId']).toLowerCase() == scopeId.toLowerCase())),
+      );
+    }
+
+    String describeManualScope(String st, String sid) => switch (st.toLowerCase()) {
+      'global' => '全校范围',
+      'department' => '院系：${departmentName(sid)}',
+      'class' => '班级：${className(sid)}',
+      'building' => '建筑：${buildingName(sid)}',
+      _ => '$st:$sid',
+    };
+
+    try {
+      await showGlassModal<void>(
+        builder: (ctx) => StatefulBuilder(
+          builder: (c, setModalState) {
+            final supportedScopes = allowedScopesByPerm[addPerm] ??
+                const ['global', 'department', 'class'];
+            final scopeTypeChoices = <String, String>{
+              if (isGlobal && supportedScopes.contains('global'))
+                'global': '全校范围（global）',
+              if (supportedScopes.contains('department') && deptChoices.isNotEmpty)
+                'department': '指定院系（department）',
+              if (supportedScopes.contains('class') && classOpts.isNotEmpty)
+                'class': '指定班级（class）',
+              if (isGlobal && supportedScopes.contains('building') && buildingChoices.isNotEmpty)
+                'building': '指定建筑（building）',
+            };
+            if (scopeTypeChoices.isNotEmpty && !scopeTypeChoices.containsKey(addScopeType)) {
+              addScopeType = scopeTypeChoices.keys.first;
+            }
+
+            return GlassDialog(
+              maxWidth: 580,
+              title: '细粒度权限授权 · $targetName',
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   GlassSelectField(
-                    title: '学生所属班级',
-                    value: classId,
-                    choices: classOpts,
+                    title: '基础角色模板（改角色仅重算角色预设行）',
+                    value: roleChoices.containsKey(pickedRole)
+                        ? pickedRole
+                        : roleChoices.keys.first,
                     expanded: true,
                     showLabelCaption: true,
-                    onChanged: (v) => setModalState(() => classId = v),
+                    choices: roleChoices,
+                    onChanged: (v) => setModalState(() => pickedRole = v),
                   ),
-              ],
-              if (unknown.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                label(
-                  '以下权限标识无法识别，保存后将移除：${unknown.join('、')}',
-                  size: 13.5,
-                  color: pal.warnColor,
+                  if (pickedRole == 'student') ...[
+                    const SizedBox(height: 10),
+                    if (classOpts.isEmpty)
+                      label('暂无可分配班级', size: 13.5, color: pal.busyColor)
+                    else
+                      GlassSelectField(
+                        title: '学生所属班级',
+                        value: classId,
+                        choices: classOpts,
+                        expanded: true,
+                        showLabelCaption: true,
+                        onChanged: (v) => setModalState(() => classId = v),
+                      ),
+                  ],
+                  const SizedBox(height: 12),
+                  label('角色预设与动态能力（可单独显式禁用 Deny）', size: 13.5, weight: FontWeight.w700),
+                  const SizedBox(height: 6),
+                  if (presetRows.isEmpty)
+                    label('当前角色暂无预设管理授权行', size: 13, color: pal.muted)
+                  else
+                    for (final pr in presetRows)
+                      Builder(
+                        builder: (_) {
+                          final pKey = safeStr(pr['permission']);
+                          final pSt = safeStr(pr['scopeType'], 'global');
+                          final pSid = safeStr(pr['scopeId']);
+                          final denied = isExplicitlyDenied(pKey, pSt, pSid);
+                          final canToggle = admin || hasPermission(pKey);
+                          return SwitchListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            value: !denied,
+                            onChanged: !canToggle
+                                ? null
+                                : (enabled) => setModalState(() {
+                                      workingManualGrants.removeWhere(
+                                        (m) =>
+                                            m['deny'] == true &&
+                                            safeStr(m['permission']).toLowerCase() == pKey.toLowerCase() &&
+                                            safeStr(m['scopeType']).toLowerCase() == pSt.toLowerCase() &&
+                                            safeStr(m['scopeId']).toLowerCase() == pSid.toLowerCase(),
+                                      );
+                                      if (!enabled) {
+                                        workingManualGrants.add({
+                                          'permission': pKey,
+                                          'scopeType': pSt,
+                                          'scopeId': pSid,
+                                          'expiresAt': '',
+                                          'deny': true,
+                                          'reason': reasonCtrl.text.trim(),
+                                        });
+                                      }
+                                    }),
+                            title: label(
+                              '${safeStr(pr['permissionLabel'], permLabels[pKey] ?? pKey)}${denied ? '  [已显式禁用]' : ''}',
+                              size: 13.5,
+                              weight: FontWeight.w600,
+                              color: denied ? pal.busyColor : pal.ink,
+                            ),
+                            subtitle: label(
+                              '${safeStr(pr['scopeLabel'])} · ${safeStr(pr['source']) == 'dynamic_head_teacher' ? '班主任动态能力' : '角色预设'}',
+                              size: 12.5,
+                              color: pal.muted,
+                            ),
+                          );
+                        },
+                      ),
+                  const SizedBox(height: 10),
+                  Divider(color: pal.line),
+                  label('自定义授权与禁用清单（唯一真源 PermissionGrants）', size: 13.5, weight: FontWeight.w700),
+                  const SizedBox(height: 6),
+                  if (workingManualGrants.isEmpty)
+                    label('暂无自定义附加授权或显式禁用项', size: 13, color: pal.muted)
+                  else
+                    for (int idx = 0; idx < workingManualGrants.length; idx++)
+                      Builder(
+                        builder: (_) {
+                          final g = workingManualGrants[idx];
+                          final isDeny = g['deny'] == true;
+                          final pKey = safeStr(g['permission']);
+                          final expStr = safeStr(g['expiresAt']);
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: isDeny
+                                  ? pal.busyColor.withValues(alpha: 0.10)
+                                  : pal.inputFill,
+                              borderRadius: BorderRadius.circular(HigTokens.rControl),
+                              border: Border.all(
+                                color: isDeny
+                                    ? pal.busyColor.withValues(alpha: 0.35)
+                                    : pal.glassBorder,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      label(
+                                        '${isDeny ? '[显式禁用 Deny] ' : '[附加授权] '}${permLabels[pKey] ?? pKey}',
+                                        size: 13.5,
+                                        weight: FontWeight.w600,
+                                        color: isDeny ? pal.busyColor : pal.ink,
+                                      ),
+                                      label(
+                                        '${describeManualScope(safeStr(g['scopeType']), safeStr(g['scopeId']))}'
+                                        '${expStr.isNotEmpty ? ' · 到期：$expStr' : ' · 长期有效'}',
+                                        size: 12.5,
+                                        color: pal.muted,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '移除此条配置',
+                                  icon: Icon(Icons.close_rounded, size: 18, color: pal.muted),
+                                  onPressed: () => setModalState(() {
+                                    workingManualGrants.removeAt(idx);
+                                  }),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                  if (grantablePermChoices.isNotEmpty && scopeTypeChoices.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(11),
+                      decoration: BoxDecoration(
+                        color: pal.cardFill,
+                        borderRadius: BorderRadius.circular(HigTokens.rControl),
+                        border: Border.all(color: pal.glassBorder),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          label('新增范围 / 临时权限或显式禁用项', size: 13, weight: FontWeight.w700),
+                          const SizedBox(height: 8),
+                          GlassSelectField(
+                            title: '权限项',
+                            value: addPerm,
+                            choices: grantablePermChoices,
+                            expanded: true,
+                            showLabelCaption: true,
+                            onChanged: (v) => setModalState(() => addPerm = v),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: GlassSelectField(
+                                  title: '作用范围类型',
+                                  value: addScopeType,
+                                  choices: scopeTypeChoices,
+                                  expanded: true,
+                                  showLabelCaption: true,
+                                  onChanged: (v) => setModalState(() => addScopeType = v),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: GlassSelectField(
+                                  title: '授权性质',
+                                  value: addAsDeny ? '1' : '0',
+                                  choices: const {
+                                    '0': '允许（Allow）',
+                                    '1': '显式禁用（Deny）',
+                                  },
+                                  expanded: true,
+                                  showLabelCaption: true,
+                                  onChanged: (v) => setModalState(() => addAsDeny = v == '1'),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (addScopeType == 'department' && deptChoices.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            GlassSelectField(
+                              title: '目标院系',
+                              value: addDeptId,
+                              choices: deptChoices,
+                              expanded: true,
+                              showLabelCaption: true,
+                              onChanged: (v) => setModalState(() => addDeptId = v),
+                            ),
+                          ] else if (addScopeType == 'class' && classOpts.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            GlassSelectField(
+                              title: '目标班级',
+                              value: addClassId,
+                              choices: classOpts,
+                              expanded: true,
+                              showLabelCaption: true,
+                              onChanged: (v) => setModalState(() => addClassId = v),
+                            ),
+                          ] else if (addScopeType == 'building' && buildingChoices.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            GlassSelectField(
+                              title: '目标建筑',
+                              value: addBuildingId,
+                              choices: buildingChoices,
+                              expanded: true,
+                              showLabelCaption: true,
+                              onChanged: (v) => setModalState(() => addBuildingId = v),
+                            ),
+                          ],
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: expCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: '到期时间（留空长期，YYYY-MM-DD HH:mm）',
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              GlassButton(
+                                compact: true,
+                                icon: Icons.add_rounded,
+                                text: '加入清单',
+                                onPressed: () {
+                                  final sid = switch (addScopeType) {
+                                    'department' => addDeptId,
+                                    'class' => addClassId,
+                                    'building' => addBuildingId,
+                                    _ => '',
+                                  };
+                                  setModalState(() {
+                                    workingManualGrants.removeWhere(
+                                      (m) =>
+                                          safeStr(m['permission']).toLowerCase() == addPerm.toLowerCase() &&
+                                          safeStr(m['scopeType']).toLowerCase() == addScopeType.toLowerCase() &&
+                                          safeStr(m['scopeId']).toLowerCase() == sid.toLowerCase(),
+                                    );
+                                    workingManualGrants.add({
+                                      'permission': addPerm,
+                                      'scopeType': addScopeType,
+                                      'scopeId': sid,
+                                      'expiresAt': expCtrl.text.trim(),
+                                      'deny': addAsDeny,
+                                      'reason': reasonCtrl.text.trim(),
+                                    });
+                                    expCtrl.clear();
+                                    errMsg = '';
+                                  });
+                                },
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: reasonCtrl,
+                    maxLength: 300,
+                    decoration: const InputDecoration(
+                      labelText: '授权或变更原因（新增/禁用权限时必填，记入安全审计）',
+                      counterText: '',
+                    ),
+                  ),
+                  if (errMsg.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    label(errMsg, size: 13.5, color: pal.busyColor),
+                  ],
+                ],
+              ),
+              actions: [
+                GlassButton(
+                  text: '取消',
+                  onPressed: busy ? null : () => Navigator.pop(c),
                 ),
-              ],
-              const SizedBox(height: 10),
-              for (final entry in allPermLabels.entries)
-                CheckboxListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  value: pickedRole == 'admin' || selected.contains(entry.key),
-                  onChanged: pickedRole == 'admin'
+                GlassButton(
+                  primary: true,
+                  text: busy ? '保存中…' : '保存权限配置',
+                  onPressed: busy || (pickedRole == 'student' && classId.isEmpty)
                       ? null
-                      : (v) => setModalState(() {
-                            if (v == true) {
-                              selected.add(entry.key);
-                            } else {
-                              selected.remove(entry.key);
-                            }
-                          }),
-                  title: label(entry.value, size: 13.5),
+                      : () async {
+                          final reason = reasonCtrl.text.trim();
+                          final payloadGrants = [
+                            for (final g in workingManualGrants)
+                              {
+                                'permission': g['permission'],
+                                'scopeType': g['scopeType'],
+                                'scopeId': g['scopeId'],
+                                'expiresAt': g['expiresAt'],
+                                'deny': g['deny'] == true,
+                                'reason': safeStr(g['reason']).isNotEmpty
+                                    ? safeStr(g['reason'])
+                                    : reason,
+                              },
+                          ];
+                          setModalState(() {
+                            busy = true;
+                            errMsg = '';
+                          });
+                          final ok = await submit(ApiPaths.adminUserPermissions, {
+                            'name': targetName,
+                            'role': pickedRole,
+                            if (pickedRole == 'student') 'classId': classId,
+                            'grants': payloadGrants,
+                            'reason': reason,
+                          });
+                          if (!c.mounted) return;
+                          setModalState(() {
+                            busy = false;
+                            if (!ok) errMsg = lastSubmitError;
+                          });
+                          if (ok) {
+                            Navigator.pop(c);
+                            messageAfterSubmit('已更新「$targetName」的角色与细粒度授权');
+                          }
+                        },
                 ),
-            ],
-          ),
-          actions: [
-            GlassButton(
-              text: '取消',
-              onPressed: () => Navigator.pop(c),
-            ),
-            GlassButton(
-              primary: true,
-              text: busy ? '保存中…' : '保存权限配置',
-              onPressed: busy || (pickedRole == 'student' && classId.isEmpty)
-                  ? null
-                  : () async {
-                      setModalState(() => busy = true);
-                      final ok = await submit(ApiPaths.adminUserPermissions, {
-                        'name': targetName,
-                        'role': pickedRole,
-                        'permissions': selected.join(','),
-                        if (pickedRole == 'student') 'classId': classId,
-                      });
-                      if (!c.mounted) return;
-                      setModalState(() => busy = false);
-                      if (ok) {
-                        Navigator.pop(c);
-                        message('已更新「$targetName」的角色与细粒度权限');
-                      }
-                    },
-            ),
-          ],
+              ],
+            );
+          },
         ),
-      ),
-    );
+      );
+    } finally {
+      disposeAfterModal([expCtrl, reasonCtrl]);
+    }
   }
 
   /// 年级统一存成不带「级」的写法，显示时再补，避免出现「2023级级」。
@@ -1410,15 +2692,20 @@ extension Resources on _Campus {
   }
 
   Future<void> manageClasses() async {
+    final isGlobal = hasGlobalGrant('class:manage');
+    final allowedDepts = grantedDepartmentIdsFor('class:manage');
     final action = await showGlassModal<({bool add, String id})>(
       builder: (c) => GlassDialog(
-        title: '班级管理',
+        title: isGlobal ? '班级管理' : '本院班级与班主任管理',
         maxWidth: 560,
         content: ValueListenableBuilder<int>(
           valueListenable: dataRevision,
           builder: (_, __, ___) {
-            final unassignedCnt = classes.where(isClassDepartmentUnassigned).length;
-            final missingHtCnt = classes
+            final shownClasses = classes
+                .where((cl) => isGlobal || cl['canManage'] == true)
+                .toList();
+            final unassignedCnt = shownClasses.where(isClassDepartmentUnassigned).length;
+            final missingHtCnt = shownClasses
                 .where((cl) => safeStr(cl['headTeacherId']).isEmpty || cl['headTeacherDisabled'] == true)
                 .length;
             return Column(
@@ -1444,12 +2731,12 @@ extension Resources on _Campus {
                       weight: FontWeight.w600,
                     ),
                   ),
-                if (classes.isEmpty)
+                if (shownClasses.isEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 20),
-                    child: label('还没有班级', color: pal.muted, align: TextAlign.center),
+                    child: label('当前范围内还没有班级', color: pal.muted, align: TextAlign.center),
                   ),
-                for (final k in classes) ...[
+                for (final k in shownClasses) ...[
                   Builder(
                     builder: (_) {
                       final unassigned = isClassDepartmentUnassigned(k);
@@ -1486,22 +2773,24 @@ extension Resources on _Campus {
           },
         ),
         actions: [
-          GlassButton(
-            icon: Icons.account_tree_outlined,
-            text: '院系建制',
-            onPressed: () {
-              Navigator.pop(c);
-              manageDepartments();
-            },
-          ),
-          GlassButton(
-            icon: Icons.domain_add_rounded,
-            text: '批量导入',
-            onPressed: () {
-              Navigator.pop(c);
-              openBatchClassRoomImportModal();
-            },
-          ),
+          if (admin)
+            GlassButton(
+              icon: Icons.account_tree_outlined,
+              text: '院系建制',
+              onPressed: () {
+                Navigator.pop(c);
+                manageDepartments();
+              },
+            ),
+          if (admin)
+            GlassButton(
+              icon: Icons.domain_add_rounded,
+              text: '批量导入',
+              onPressed: () {
+                Navigator.pop(c);
+                openBatchClassRoomImportModal();
+              },
+            ),
           GlassButton(
             primary: true,
             icon: Icons.add_rounded,
@@ -1515,18 +2804,23 @@ extension Resources on _Campus {
 
     final deptOpts = {
       for (final d in assignableDepartments)
-        safeStr(d['id']): '${safeStr(d['name'])}（${safeStr(d['code'])}）',
+        if (isGlobal || allowedDepts.contains(safeStr(d['id']).toLowerCase()))
+          safeStr(d['id']): '${safeStr(d['name'])}（${safeStr(d['code'])}）',
     };
     if (deptOpts.isEmpty) {
-      message('请先在「院系建制管理」中至少创建一个启用中的院系');
+      message('当前账号暂无可管理的在用院系');
       return;
     }
     final teacherOpts = {
       '': '暂不指派班主任',
       for (final t in rows('teachers'))
-        safeStr(t['id']): safeStr(t['code']).isEmpty
-            ? '${safeStr(t['name'])}（${safeStr(t['id'])}）'
-            : '${safeStr(t['name'])}（${safeStr(t['code'])}）',
+        if (isGlobal ||
+            (t['departmentIds'] is List &&
+                (t['departmentIds'] as List)
+                    .any((x) => allowedDepts.contains(x.toString().toLowerCase()))))
+          safeStr(t['id']): safeStr(t['code']).isEmpty
+              ? '${safeStr(t['name'])}（${safeStr(t['id'])}）'
+              : '${safeStr(t['name'])}（${safeStr(t['code'])}）',
     };
 
     if (action.add) {
@@ -1786,6 +3080,93 @@ extension Resources on _Campus {
                                 ],
                               ),
                               const SizedBox(height: 10),
+                              if (cls['pendingRegistrations'] is List &&
+                                  (cls['pendingRegistrations'] as List).isNotEmpty) ...[
+                                Container(
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: pal.warnColor.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: pal.warnColor.withValues(alpha: 0.35)),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      label('本班新生注册待院系核验提醒', size: 13, weight: FontWeight.w700, color: pal.warnColor),
+                                      for (final rawReg in (cls['pendingRegistrations'] as List))
+                                        if (rawReg is Map)
+                                          label(
+                                            '• ${safeStr(rawReg['realName'])}（账号 ${safeStr(rawReg['accountId'])} · 申报学号 ${safeStr(rawReg['declaredCode'])}'
+                                            '${rawReg['isDispute'] == true ? ' · 学号冲突申诉' : ''}）',
+                                            size: 12.5,
+                                          ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                              if (cls['pendingNameChanges'] is List &&
+                                  (cls['pendingNameChanges'] as List).isNotEmpty) ...[
+                                Container(
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: pal.accentSoft,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      label('本班学生姓名更正待确认', size: 13, weight: FontWeight.w700, color: pal.accent),
+                                      const SizedBox(height: 4),
+                                      for (final rawPr in (cls['pendingNameChanges'] as List))
+                                        if (rawPr is Map)
+                                          Padding(
+                                            padding: const EdgeInsets.symmetric(vertical: 3),
+                                            child: Row(
+                                              children: [
+                                                Expanded(
+                                                  child: label(
+                                                    '${safeStr(rawPr['currentRealName'])}（${safeStr(rawPr['code'])}）→「${safeStr(rawPr['requestedRealName'])}」'
+                                                    '${safeStr(rawPr['reason']).isNotEmpty ? '（${safeStr(rawPr['reason'])}）' : ''}',
+                                                    size: 13,
+                                                  ),
+                                                ),
+                                                GlassButton(
+                                                  compact: true,
+                                                  primary: true,
+                                                  text: '确认改名',
+                                                  onPressed: () async {
+                                                    if (await submit(ApiPaths.adminUserProfile, {
+                                                      'requestId': rawPr['id'],
+                                                      'approve': true,
+                                                    })) {
+                                                      if (c.mounted) Navigator.pop(c);
+                                                      message('已确认本班学生姓名更正');
+                                                    }
+                                                  },
+                                                ),
+                                                const SizedBox(width: 6),
+                                                GlassButton(
+                                                  compact: true,
+                                                  text: '驳回',
+                                                  onPressed: () async {
+                                                    if (await submit(ApiPaths.adminUserProfile, {
+                                                      'requestId': rawPr['id'],
+                                                      'approve': false,
+                                                    })) {
+                                                      if (c.mounted) Navigator.pop(c);
+                                                      message('已驳回该改名申请');
+                                                    }
+                                                  },
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                               if (cls['students'] is List &&
                                   (cls['students'] as List).isNotEmpty)
                                 for (final rawStu in (cls['students'] as List))
@@ -2208,17 +3589,30 @@ extension Resources on _Campus {
                 final publishAt = safeStr(a['publishAt']);
                 final expiresAt = safeStr(a['expiresAt']);
                 final schedStatus = safeStr(a['scheduleStatus'], '已发布');
-                final scopeText = targetScope == 'grade'
-                    ? '仅 ${gradeText(targetValue)}'
-                    : (targetScope == 'class'
-                        ? '仅 ${className(targetValue)}'
-                        : '');
-                final canEdit =
-                    admin ||
-                    (canWriteAnnouncements &&
-                        me.isNotEmpty &&
-                        authorId.isNotEmpty &&
-                        authorId == me);
+                final scopeText = switch (targetScope) {
+                  'public' => '公开访客可见',
+                  'department' => '仅 ${departmentName(targetValue)}',
+                  'grade' => '仅 ${gradeText(targetValue)}',
+                  'class' => '仅 ${className(targetValue)}',
+                  _ => '',
+                };
+                final isMine =
+                    a['mine'] == true ||
+                    (me.isNotEmpty && authorId.isNotEmpty && authorId == me);
+                final deptScopes = grantedDepartmentIdsFor('announce:write');
+                final canManageScopedAnn =
+                    !admin &&
+                    ((targetScope == 'department' &&
+                            deptScopes.contains(targetValue.toLowerCase())) ||
+                        (targetScope == 'class' &&
+                            _classById.containsKey(targetValue.toLowerCase()) &&
+                            deptScopes.contains(
+                              safeStr(
+                                _classById[targetValue.toLowerCase()]!['departmentId'],
+                              ).toLowerCase(),
+                            )));
+                // C11: 原作者保留对已发公告的内容更正、取消置顶与删除权
+                final canEdit = admin || isMine || canManageScopedAnn;
                 final focused =
                     _focusAnnouncementId != null &&
                     safeStr(a['id']) == _focusAnnouncementId;
@@ -2366,15 +3760,16 @@ extension Resources on _Campus {
                                   Wrap(
                                     spacing: 6,
                                     children: [
-                                      GlassButton(
-                                        compact: true,
-                                        text: isPinned ? '取消置顶' : '置顶',
-                                        onPressed: () =>
-                                            submit(ApiPaths.announceUpdate, {
-                                              'id': a['id'],
-                                              'pinned': isPinned ? 0 : 1,
-                                            }),
-                                      ),
+                                      if (isPinned || hasPermission('announce:pin'))
+                                        GlassButton(
+                                          compact: true,
+                                          text: isPinned ? '取消置顶' : '置顶',
+                                          onPressed: () =>
+                                              submit(ApiPaths.announceUpdate, {
+                                                'id': a['id'],
+                                                'pinned': isPinned ? 0 : 1,
+                                              }),
+                                        ),
                                       GlassButton(
                                         compact: true,
                                         text: '编辑',
@@ -2446,42 +3841,89 @@ extension Resources on _Campus {
         ? safeInt(ops['announcementMaxChars'], 2000).clamp(1, 100000)
         : 2000;
     int pinned = safeInt(existing?['pinned']);
-    final teacherOnly = currentRole == 'teacher';
+    final canPin = hasPermission('announce:pin');
+    final canAll = hasPermission('announce:all');
+    final canPublic = hasPermission('announce:public');
+    final announceDepts = grantedDepartmentIdsFor('announce:write');
+    final deptMap = <String, String>{
+      for (final d in assignableDepartments)
+        if (admin || announceDepts.contains(safeStr(d['id']).toLowerCase()))
+          safeStr(d['id']): safeStr(d['name']),
+    };
     final me = safeStr(data?['user']).toLowerCase();
-    // 授课关系与班主任关系并集：不排课的班主任同样可向本班发布公告（§8.5）
+    // 授课关系、班主任关系与显式班级/院系授权并集
     final myClassIds = {
       for (final c in rows('courses'))
         if (safeStr(c['teacherId']).toLowerCase() == me)
           safeStr(c['classId']).toLowerCase(),
       for (final cl in myHeadTeacherClasses)
         safeStr(cl['id']).toLowerCase(),
+      for (final g in myPermissionGrants)
+        if (g['active'] == true &&
+            g['deny'] != true &&
+            safeStr(g['permission']).toLowerCase() == 'announce:write' &&
+            safeStr(g['scopeType']).toLowerCase() == 'class')
+          safeStr(g['scopeId']).toLowerCase(),
     };
+    final allowedClassChoices = <String, String>{
+      for (final cl in classes)
+        if (safeInt(cl['active'], 1) == 1 &&
+            (admin ||
+                hasGlobalGrant('announce:write') ||
+                announceDepts.contains(safeStr(cl['departmentId']).toLowerCase()) ||
+                myClassIds.contains(safeStr(cl['id']).toLowerCase())))
+          safeStr(cl['id']): safeStr(cl['name']),
+    };
+    final scopeChoices = <String, String>{
+      if (canAll) 'all': '全校登录师生',
+      if (canPublic) 'public': '公开访客与全校可见',
+      if (deptMap.isNotEmpty) 'department': '按所属院系定向投放',
+      if (canAll || hasGlobalGrant('announce:write')) 'grade': '按年级定向投放',
+      if (allowedClassChoices.isNotEmpty) 'class': '按班级定向投放',
+    };
+    final existingScope = safeStr(existing?['targetScope']);
+    final existingVal = safeStr(existing?['targetValue']);
+    if (isEdit && existingScope.isNotEmpty && !scopeChoices.containsKey(existingScope)) {
+      scopeChoices[existingScope] = switch (existingScope) {
+        'all' => '全校登录师生（保持原范围）',
+        'public' => '公开访客可见（保持原范围）',
+        'department' => '原定向院系（保持原范围）',
+        'grade' => '原定向年级（保持原范围）',
+        'class' => '原定向班级（保持原范围）',
+        _ => existingScope,
+      };
+    }
+    if (isEdit && existingScope == 'department' && existingVal.isNotEmpty && !deptMap.containsKey(existingVal)) {
+      deptMap[existingVal] = departmentName(existingVal);
+    }
+
     final initial = announcementEditorInitial(
-      teacherOnly: teacherOnly,
+      teacherOnly: !canAll && deptMap.isEmpty,
       isEdit: isEdit,
       existingScope: presetClassId.isNotEmpty && !isEdit
           ? 'class'
-          : safeStr(existing?['targetScope']),
+          : existingScope,
       existingValue: presetClassId.isNotEmpty && !isEdit
           ? presetClassId
-          : safeStr(existing?['targetValue']),
-      classChoices: {
-        for (final cl in classes)
-          if (!teacherOnly ||
-              myClassIds.contains(safeStr(cl['id']).toLowerCase()))
-            safeStr(cl['id']): safeStr(cl['name']),
-      },
+          : existingVal,
+      classChoices: allowedClassChoices,
       allClasses: {
         for (final cl in classes) safeStr(cl['id']): safeStr(cl['name']),
       },
     );
     String scope = presetClassId.isNotEmpty && !isEdit ? 'class' : initial.scope;
+    if (scopeChoices.isNotEmpty && !scopeChoices.containsKey(scope)) {
+      scope = scopeChoices.keys.first;
+    }
     final classMap = initial.classChoices;
     String selectedClassId = presetClassId.isNotEmpty &&
             !isEdit &&
             classMap.containsKey(presetClassId)
         ? presetClassId
         : initial.classId;
+    String selectedDeptId = existingScope == 'department' && deptMap.containsKey(existingVal)
+        ? existingVal
+        : (deptMap.isNotEmpty ? deptMap.keys.first : '');
     String errMsg = '';
     bool busy = false;
 
@@ -2511,32 +3953,43 @@ extension Resources on _Campus {
                   minLines: 3,
                   decoration: const InputDecoration(labelText: '公告正文'),
                 ),
-                const SizedBox(height: 10),
-                GlassSelectField(
-                  title: '重要程度',
-                  value: '$pinned',
-                  choices: const {'0': '普通校园公告', '1': '重要置顶公告'},
-                  expanded: true,
-                  showLabelCaption: true,
-                  onChanged: (v) =>
-                      setModalState(() => pinned = int.tryParse(v) ?? 0),
-                ),
-                if (!teacherOnly) ...[
-                const SizedBox(height: 10),
-                GlassSelectField(
-                  title: '投放范围',
-                  value: scope,
-                  choices: const {
-                    'all': '全校师生',
-                    'grade': '按年级定向投放',
-                    'class': '按班级定向投放',
-                  },
-                  expanded: true,
-                  showLabelCaption: true,
-                  onChanged: (v) => setModalState(() => scope = v),
-                ),
+                if (canPin || pinned == 1) ...[
+                  const SizedBox(height: 10),
+                  GlassSelectField(
+                    title: '重要程度',
+                    value: '$pinned',
+                    choices: {
+                      '0': '普通校园公告',
+                      if (canPin || pinned == 1) '1': '重要置顶公告',
+                    },
+                    expanded: true,
+                    showLabelCaption: true,
+                    onChanged: (v) =>
+                        setModalState(() => pinned = int.tryParse(v) ?? 0),
+                  ),
                 ],
-                if (scope == 'grade') ...[
+                if (scopeChoices.length > 1) ...[
+                  const SizedBox(height: 10),
+                  GlassSelectField(
+                    title: '投放范围',
+                    value: scope,
+                    choices: scopeChoices,
+                    expanded: true,
+                    showLabelCaption: true,
+                    onChanged: (v) => setModalState(() => scope = v),
+                  ),
+                ],
+                if (scope == 'department' && deptMap.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  GlassSelectField(
+                    title: '目标院系',
+                    value: selectedDeptId,
+                    choices: deptMap,
+                    expanded: true,
+                    showLabelCaption: true,
+                    onChanged: (v) => setModalState(() => selectedDeptId = v),
+                  ),
+                ] else if (scope == 'grade') ...[
                   const SizedBox(height: 10),
                   TextField(
                     controller: gradeCtrl,
@@ -2605,11 +4058,18 @@ extension Resources on _Campus {
                           setModalState(() => errMsg = '请填写公告标题与正文');
                           return;
                         }
-                        final tv = scope == 'grade'
-                            ? normalizeGrade(gradeCtrl.text)
-                            : (scope == 'class' ? selectedClassId : '');
+                        final tv = switch (scope) {
+                          'grade' => normalizeGrade(gradeCtrl.text),
+                          'department' => selectedDeptId,
+                          'class' => selectedClassId,
+                          _ => '',
+                        };
+                        if (scope == 'department' && tv.isEmpty) {
+                          setModalState(() => errMsg = '请选择要投放的目标院系');
+                          return;
+                        }
                         if (scope == 'class' && tv.isEmpty) {
-                          setModalState(() => errMsg = '暂无可投放的授课班级');
+                          setModalState(() => errMsg = '暂无可投放的班级');
                           return;
                         }
                         if (scope == 'grade' && tv.length < 2) {
@@ -2901,11 +4361,17 @@ extension Resources on _Campus {
   };
 
   Future<void> editCourse(RowData r, [RowData? course]) async {
+    if (course != null && !canWriteCourseRow(course)) {
+      message('无权跨院系修改该课程');
+      return;
+    }
     final classOptions = {
-      for (final c in classes) safeStr(c['id']): safeStr(c['name']),
+      for (final c in classes)
+        if (canWriteCourseForClassId(safeStr(c['id'])))
+          safeStr(c['id']): safeStr(c['name']),
     };
     if (classOptions.isEmpty) {
-      message('请先在班级管理中添加至少一个班级');
+      message('当前院系范围内暂无可排课的在用班级，请先在班级管理中添加班级');
       return;
     }
     final teacherOptions = {
@@ -3148,6 +4614,10 @@ extension Resources on _Campus {
   }
 
   Future<void> reserve(RowData r, {String initialPurpose = ''}) async {
+    if (isReadOnlyObserver) {
+      message('只读观察员账号仅限浏览与统计查阅，不可提交教室预约');
+      return;
+    }
     if (!isBookableRoom(r)) {
       message('只有教室、自习室、研讨室和图书馆可以预约');
       return;
@@ -3306,6 +4776,10 @@ extension Resources on _Campus {
   }
 
   Future<void> joinWaitlist(RowData r, {String initialPurpose = ''}) async {
+    if (isReadOnlyObserver) {
+      message('只读观察员账号仅限浏览与统计查阅，不可加入教室候补队列');
+      return;
+    }
     if (!isBookableRoom(r)) {
       message('只有教室、自习室、研讨室和图书馆可以预约');
       return;
@@ -3437,10 +4911,18 @@ extension Resources on _Campus {
             final curSt = status(liveR, date, start, end);
             final ruleOk = bookingRuleBlock(liveR, date) == null;
             final canBookNow =
-                curSt == '空闲' && !isSelectedSlotInPast && isBookableRoom(liveR) && ruleOk;
+                !isReadOnlyObserver &&
+                curSt == '空闲' &&
+                !isSelectedSlotInPast &&
+                isBookableRoom(liveR) &&
+                ruleOk;
             // Only allow waitlist when room is occupied by a cancellable booking (NOT class or maintenance, F-32)
             final canWaitlistNow =
-                curSt == '已预约' && !isSelectedSlotInPast && isBookableRoom(liveR) && ruleOk;
+                !isReadOnlyObserver &&
+                curSt == '已预约' &&
+                !isSelectedSlotInPast &&
+                isBookableRoom(liveR) &&
+                ruleOk;
             return GlassDialog(
               maxWidth: 530,
               title: roomName(rid),
@@ -3501,7 +4983,7 @@ extension Resources on _Campus {
                             color: pal.muted,
                             tabularFigures: true,
                           ),
-                          trailing: canWriteCourses
+                          trailing: canWriteCourseRow(x)
                               ? Wrap(
                                   spacing: 2,
                                   children: [
@@ -3626,7 +5108,8 @@ extension Resources on _Campus {
                   },
                 ),
               ],
-              if (canWriteCourses)
+              if (canWriteCourses &&
+                  classes.any((cl) => canWriteCourseForClassId(safeStr(cl['id']))))
                 GlassButton(
                   text: '添加课程',
                   onPressed: () {
@@ -4136,12 +5619,16 @@ extension Resources on _Campus {
     final waitlists = rows('waitlists');
     final bookings = rows('bookings');
     final myAccount = safeStr(data?['user']).toLowerCase();
-    final pendingIds = canApproveBookings
-        ? bookings
-              .where((b) => safeStr(b['status']) == '待审核')
-              .map((b) => safeStr(b['id']))
-              .toSet()
-        : <String>{};
+    bool canReviewRow(RowData b) =>
+        canApproveBookings &&
+        safeStr(b['status']) == '待审核' &&
+        (b['canReview'] == true ||
+            (b['canReview'] == null &&
+                safeStr(b['owner']).toLowerCase() != myAccount));
+    final pendingIds = bookings
+        .where(canReviewRow)
+        .map((b) => safeStr(b['id']))
+        .toSet();
     _bookingSelection.retainWhere(pendingIds.contains);
     final allSelected =
         pendingIds.isNotEmpty && _bookingSelection.length == pendingIds.length;
@@ -4149,7 +5636,7 @@ extension Resources on _Campus {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (signed && bookingTemplates.isNotEmpty) ...[
+        if (signed && !isReadOnlyObserver && bookingTemplates.isNotEmpty) ...[
           section(
             '常用预约模板',
             Column(
@@ -4365,7 +5852,7 @@ extension Resources on _Campus {
                         (st == '待审核' || st == '已通过') &&
                         (isMine || admin) &&
                         !bookingEnded(b);
-                    final selectable = canApproveBookings && st == '待审核';
+                    final selectable = canReviewRow(b);
                     final bid = safeStr(b['id']);
                     return Container(
                       padding: const EdgeInsets.symmetric(vertical: 8),
@@ -4430,7 +5917,7 @@ extension Resources on _Campus {
                                   spacing: 6,
                                   runSpacing: 6,
                                   children: [
-                                    if (canApproveBookings && st == '待审核') ...[
+                                    if (selectable) ...[
                                       GlassButton(
                                         compact: true,
                                         primary: true,
@@ -4685,6 +6172,10 @@ extension Resources on _Campus {
 
   Future<void> newRepair() async {
     if (!await signedIn()) return;
+    if (isReadOnlyObserver) {
+      message('只读观察员账号仅限浏览与统计查阅，不可提交设施报修工单');
+      return;
+    }
     final bChoices = {
       for (final b in buildings) safeStr(b['id']): safeStr(b['name']),
     };
@@ -5089,10 +6580,10 @@ extension Resources on _Campus {
           else if (rows('repairs').isEmpty)
             GlassEmptyState(
               icon: Icons.verified_rounded,
-              title: '当前暂无报修工单',
-              actionText: '新建设施报修',
-              actionIcon: Icons.add_rounded,
-              onAction: newRepair,
+              title: isReadOnlyObserver ? '当前账号为只读观察员模式' : '当前暂无报修工单',
+              actionText: isReadOnlyObserver ? null : '新建设施报修',
+              actionIcon: isReadOnlyObserver ? null : Icons.add_rounded,
+              onAction: isReadOnlyObserver ? null : newRepair,
             ),
           for (final r in rows('repairs').reversed)
             Builder(
@@ -5255,7 +6746,7 @@ extension Resources on _Campus {
             ),
         ],
       ),
-      action: signed
+      action: signed && !isReadOnlyObserver
           ? GlassButton(
               primary: true,
               compact: true,
@@ -5369,6 +6860,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
       errorText = '';
     });
     try {
+      RowData? regRes;
       if (!submitReg) {
         await widget.campus.api.send(ApiPaths.login, {
           'name': name,
@@ -5377,7 +6869,7 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
           'captchaCode': _captchaCtrl.text.trim(),
         });
       } else {
-        await widget.campus.api.send(ApiPaths.register, {
+        regRes = await widget.campus.api.send(ApiPaths.register, {
           'name': name,
           'password': password,
           'role': 'student',
@@ -5415,13 +6907,24 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
       if (!synced) {
         widget.campus.message(
           submitReg
-              ? '学生账号已注册，但加载校园数据失败，请手动刷新'
+              ? '学生注册申请已提交，但加载校园数据失败，请手动刷新'
               : '账号验证已通过，但加载校园数据失败，请手动刷新',
         );
+      } else if (widget.campus.isPendingAccount) {
+        final regMsg = safeStr(regRes?['message']);
+        widget.campus.message(
+          regMsg.isNotEmpty ? regMsg : '注册申请已提交，待身份核验通过后开通完整功能',
+        );
+        unawaited(widget.campus.openPendingRegistrationStatusModal());
       } else if (widget.campus.api.sessionNotPersisted) {
         widget.campus.message('登录成功，但本机安全存储写入失败，重启应用后需重新登录');
       } else {
-        widget.campus.message(submitReg ? '学生账户注册并登录成功' : '登录成功');
+        final regMsg = safeStr(regRes?['message']);
+        widget.campus.message(
+          submitReg
+              ? (regMsg.isNotEmpty ? regMsg : '学生账户注册并自动核验开通成功')
+              : '登录成功',
+        );
       }
     } catch (e) {
       if (!mounted || seq != _submitSeq) return;
@@ -5510,7 +7013,13 @@ class _AuthCaptchaDialogState extends State<_AuthCaptchaDialog> {
                 onChanged: (v) => password = v,
                 validator: (v) {
                   if (v == null || v.isEmpty) return '请输入密码';
-                  if (isRegister) return passwordRuleError(v);
+                  if (isRegister) {
+                    return strongPasswordRuleError(
+                      v,
+                      accountName: name,
+                      userCode: code,
+                    );
+                  }
                   return null;
                 },
               ),

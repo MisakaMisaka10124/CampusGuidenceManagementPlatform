@@ -80,7 +80,9 @@ sealed class MySqlDatabase : ICampusDatabase {
     }
 
     static readonly string[] OrderedTables = [
-        "Departments", "Users", "AccountDepartments", "Buildings", "Rooms", "Classes", "Courses", "Bookings", "Repairs", "Announcements",
+        "Departments", "Users", "AccountDepartments", "PermissionGrants", "PendingAdminActions",
+        "StudentRosters", "RegistrationReviews", "CredentialIssues", "UserSessions", "ProfileChangeRequests",
+        "Buildings", "Rooms", "Classes", "Courses", "Bookings", "Repairs", "Announcements",
         "EvacuationPlans", "CalendarEvents", "Waitlists", "Notifications", "AuditLogs", "SemesterArchives", "ApiKeys", "Meta"
     ];
 
@@ -105,6 +107,104 @@ sealed class MySqlDatabase : ICampusDatabase {
                     AccountId VARCHAR(64) NOT NULL,
                     DepartmentId VARCHAR(64) NOT NULL,
                     KEY IDX_AccountDepartments_Account (AccountId)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS PermissionGrants (
+                    Id VARCHAR(160) PRIMARY KEY,
+                    AccountId VARCHAR(64) NOT NULL,
+                    Permission VARCHAR(64) NOT NULL,
+                    ScopeType VARCHAR(32) NOT NULL DEFAULT 'global',
+                    ScopeId VARCHAR(64) NOT NULL DEFAULT '',
+                    ExpiresAt VARCHAR(64) NOT NULL DEFAULT '',
+                    Deny INT NOT NULL DEFAULT 0,
+                    Source VARCHAR(32) NOT NULL DEFAULT 'preset',
+                    GrantedBy VARCHAR(64) NOT NULL DEFAULT 'system',
+                    Reason VARCHAR(300) NOT NULL DEFAULT '',
+                    Created VARCHAR(64) NOT NULL,
+                    KEY IDX_PermissionGrants_Account (AccountId, Permission)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS PendingAdminActions (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    ActionKind VARCHAR(64) NOT NULL,
+                    TargetId VARCHAR(128) NOT NULL,
+                    PayloadJson MEDIUMTEXT,
+                    Summary VARCHAR(500) NOT NULL,
+                    RequestedBy VARCHAR(64) NOT NULL,
+                    Created VARCHAR(64) NOT NULL,
+                    ExpiresAt VARCHAR(64) NOT NULL,
+                    Status VARCHAR(32) NOT NULL DEFAULT 'pending',
+                    ConfirmedBy VARCHAR(64) NOT NULL DEFAULT '',
+                    ResolvedAt VARCHAR(64) NOT NULL DEFAULT ''
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS StudentRosters (
+                    Code VARCHAR(64) PRIMARY KEY,
+                    RealName VARCHAR(300) NOT NULL,
+                    ClassId VARCHAR(64) NOT NULL,
+                    ImportedBy VARCHAR(64) NOT NULL,
+                    Created VARCHAR(64) NOT NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS RegistrationReviews (
+                    AccountId VARCHAR(64) PRIMARY KEY,
+                    DeclaredCode VARCHAR(64) NOT NULL,
+                    DeclaredClassId VARCHAR(64) NOT NULL,
+                    RegisterSource VARCHAR(32) NOT NULL DEFAULT 'self',
+                    IsDispute INT NOT NULL DEFAULT 0,
+                    DisputedAccountId VARCHAR(64) NOT NULL DEFAULT '',
+                    Status VARCHAR(32) NOT NULL DEFAULT 'pending',
+                    ReviewedBy VARCHAR(64) NOT NULL DEFAULT '',
+                    ReviewedAt VARCHAR(64) NOT NULL DEFAULT '',
+                    ReviewReason VARCHAR(300) NOT NULL DEFAULT '',
+                    Created VARCHAR(64) NOT NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS CredentialIssues (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    AccountId VARCHAR(64) NOT NULL,
+                    Kind VARCHAR(32) NOT NULL,
+                    IssuedBy VARCHAR(64) NOT NULL,
+                    IssuedAt VARCHAR(64) NOT NULL,
+                    ExpiresAt VARCHAR(64) NOT NULL,
+                    ExportedAt VARCHAR(64) NOT NULL DEFAULT '',
+                    ActivatedAt VARCHAR(64) NOT NULL DEFAULT '',
+                    RevokedAt VARCHAR(64) NOT NULL DEFAULT '',
+                    VerificationMethod VARCHAR(100) NOT NULL DEFAULT '',
+                    Reason VARCHAR(300) NOT NULL DEFAULT '',
+                    KEY IDX_CredentialIssues_Account (AccountId)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS UserSessions (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    AccountId VARCHAR(64) NOT NULL,
+                    DeviceLabel VARCHAR(200) NOT NULL,
+                    IpAddress VARCHAR(64) NOT NULL,
+                    CreatedAt VARCHAR(64) NOT NULL,
+                    LastSeenAt VARCHAR(64) NOT NULL,
+                    ExpiresAt VARCHAR(64) NOT NULL,
+                    RevokedAt VARCHAR(64) NOT NULL DEFAULT '',
+                    KEY IDX_UserSessions_Account (AccountId)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS ProfileChangeRequests (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    AccountId VARCHAR(64) NOT NULL,
+                    RequestedRealName VARCHAR(300) NOT NULL,
+                    Reason VARCHAR(300) NOT NULL DEFAULT '',
+                    Status VARCHAR(32) NOT NULL DEFAULT 'pending',
+                    ReviewedBy VARCHAR(64) NOT NULL DEFAULT '',
+                    ReviewedAt VARCHAR(64) NOT NULL DEFAULT '',
+                    ReviewNote VARCHAR(300) NOT NULL DEFAULT '',
+                    Created VARCHAR(64) NOT NULL,
+                    KEY IDX_ProfileChangeRequests_Account (AccountId)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             Execute("""

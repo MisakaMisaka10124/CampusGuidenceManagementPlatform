@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Reflection;
 
 sealed class ConflictDataException(string message) : Exception(message);
+sealed class ForbiddenAccessException(string message) : Exception(message);
 
 interface ICampusDatabase : IDisposable {
     void EnsureSchema();

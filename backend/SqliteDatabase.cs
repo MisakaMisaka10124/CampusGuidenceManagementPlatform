@@ -117,6 +117,104 @@ sealed class SqliteDatabase : ICampusDatabase {
                 )
                 """);
             Execute("CREATE INDEX IF NOT EXISTS IDX_AccountDepartments_Account ON AccountDepartments(AccountId)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS PermissionGrants (
+                    Id TEXT PRIMARY KEY,
+                    AccountId TEXT NOT NULL,
+                    Permission TEXT NOT NULL,
+                    ScopeType TEXT NOT NULL DEFAULT 'global',
+                    ScopeId TEXT NOT NULL DEFAULT '',
+                    ExpiresAt TEXT NOT NULL DEFAULT '',
+                    Deny INTEGER NOT NULL DEFAULT 0,
+                    Source TEXT NOT NULL DEFAULT 'preset',
+                    GrantedBy TEXT NOT NULL DEFAULT 'system',
+                    Reason TEXT NOT NULL DEFAULT '',
+                    Created TEXT NOT NULL
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_PermissionGrants_Account ON PermissionGrants(AccountId, Permission)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS PendingAdminActions (
+                    Id TEXT PRIMARY KEY,
+                    ActionKind TEXT NOT NULL,
+                    TargetId TEXT NOT NULL,
+                    PayloadJson TEXT NOT NULL DEFAULT '',
+                    Summary TEXT NOT NULL,
+                    RequestedBy TEXT NOT NULL,
+                    Created TEXT NOT NULL,
+                    ExpiresAt TEXT NOT NULL,
+                    Status TEXT NOT NULL DEFAULT 'pending',
+                    ConfirmedBy TEXT NOT NULL DEFAULT '',
+                    ResolvedAt TEXT NOT NULL DEFAULT ''
+                )
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS StudentRosters (
+                    Code TEXT PRIMARY KEY COLLATE NOCASE,
+                    RealName TEXT NOT NULL,
+                    ClassId TEXT NOT NULL,
+                    ImportedBy TEXT NOT NULL,
+                    Created TEXT NOT NULL
+                )
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS RegistrationReviews (
+                    AccountId TEXT PRIMARY KEY COLLATE NOCASE,
+                    DeclaredCode TEXT NOT NULL,
+                    DeclaredClassId TEXT NOT NULL,
+                    RegisterSource TEXT NOT NULL DEFAULT 'self',
+                    IsDispute INTEGER NOT NULL DEFAULT 0,
+                    DisputedAccountId TEXT NOT NULL DEFAULT '',
+                    Status TEXT NOT NULL DEFAULT 'pending',
+                    ReviewedBy TEXT NOT NULL DEFAULT '',
+                    ReviewedAt TEXT NOT NULL DEFAULT '',
+                    ReviewReason TEXT NOT NULL DEFAULT '',
+                    Created TEXT NOT NULL
+                )
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS CredentialIssues (
+                    Id TEXT PRIMARY KEY,
+                    AccountId TEXT NOT NULL,
+                    Kind TEXT NOT NULL,
+                    IssuedBy TEXT NOT NULL,
+                    IssuedAt TEXT NOT NULL,
+                    ExpiresAt TEXT NOT NULL,
+                    ExportedAt TEXT NOT NULL DEFAULT '',
+                    ActivatedAt TEXT NOT NULL DEFAULT '',
+                    RevokedAt TEXT NOT NULL DEFAULT '',
+                    VerificationMethod TEXT NOT NULL DEFAULT '',
+                    Reason TEXT NOT NULL DEFAULT ''
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_CredentialIssues_Account ON CredentialIssues(AccountId)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS UserSessions (
+                    Id TEXT PRIMARY KEY,
+                    AccountId TEXT NOT NULL,
+                    DeviceLabel TEXT NOT NULL,
+                    IpAddress TEXT NOT NULL,
+                    CreatedAt TEXT NOT NULL,
+                    LastSeenAt TEXT NOT NULL,
+                    ExpiresAt TEXT NOT NULL,
+                    RevokedAt TEXT NOT NULL DEFAULT ''
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_UserSessions_Account ON UserSessions(AccountId)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS ProfileChangeRequests (
+                    Id TEXT PRIMARY KEY,
+                    AccountId TEXT NOT NULL,
+                    RequestedRealName TEXT NOT NULL,
+                    Reason TEXT NOT NULL DEFAULT '',
+                    Status TEXT NOT NULL DEFAULT 'pending',
+                    ReviewedBy TEXT NOT NULL DEFAULT '',
+                    ReviewedAt TEXT NOT NULL DEFAULT '',
+                    ReviewNote TEXT NOT NULL DEFAULT '',
+                    Created TEXT NOT NULL
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_ProfileChangeRequests_Account ON ProfileChangeRequests(AccountId)");
             Execute("CREATE TABLE IF NOT EXISTS Buildings (Id TEXT PRIMARY KEY, Name TEXT NOT NULL, Kind TEXT NOT NULL, Floors INTEGER NOT NULL, X REAL NOT NULL, Z REAL NOT NULL)");
             Execute("CREATE TABLE IF NOT EXISTS Rooms (Id TEXT PRIMARY KEY, Building TEXT NOT NULL REFERENCES Buildings(Id), Floor INTEGER NOT NULL, Name TEXT NOT NULL, Capacity INTEGER NOT NULL, Kind TEXT NOT NULL, Equipment TEXT NOT NULL, UNIQUE(Building, Name))");
             Execute("""
