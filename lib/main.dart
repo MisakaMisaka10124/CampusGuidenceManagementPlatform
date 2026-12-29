@@ -348,7 +348,12 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       evacActive = false;
   String dayPhaseOverride = 'auto',
       weatherOverride = 'auto',
-      _promptedUpdateVersion = '',
+      globalSearchCategory = '全部';
+  bool globalSearchShowAll = false;
+  bool navAccessibleOnly = false;
+  DateTime? _weatherOverrideUntil;
+  Timer? _weatherOverrideTimer;
+  String _promptedUpdateVersion = '',
       _pendingLatestAppVersion = '',
       evacIncidentId = '',
       evacIncidentType = '火情演练',
@@ -1391,6 +1396,23 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     }
   }
 
+  void _scheduleWeatherOverrideExpiry() {
+    _weatherOverrideTimer?.cancel();
+    if (dayPhaseOverride == 'auto' && weatherOverride == 'auto') {
+      _weatherOverrideUntil = null;
+      return;
+    }
+    _weatherOverrideUntil = DateTime.now().add(const Duration(minutes: 30));
+    _weatherOverrideTimer = Timer(const Duration(minutes: 30), () {
+      if (!mounted) return;
+      setState(() {
+        dayPhaseOverride = 'auto';
+        weatherOverride = 'auto';
+        _weatherOverrideUntil = null;
+      });
+    });
+  }
+
   String get effectiveDayPhase {
     if (dayPhaseOverride != 'auto') return dayPhaseOverride;
     final fromApi = safeStr(weatherInfo?['dayPhase']);
@@ -1505,6 +1527,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   void dispose() {
     syncTimer?.cancel();
     weatherTimer?.cancel();
+    _weatherOverrideTimer?.cancel();
     timeSync.removeListener(_onTimeTick);
     timeSync.dispose();
     globalSearchCtrl.dispose();
@@ -2036,7 +2059,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         ));
       }
     }
-    hits.addAll(_topHits(bucket, 6));
+    hits.addAll(_topHits(bucket, 20));
     bucket.clear();
 
     for (final r in rooms) {
@@ -2075,7 +2098,42 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         ));
       }
     }
-    hits.addAll(_topHits(bucket, 8));
+    hits.addAll(_topHits(bucket, 30));
+    bucket.clear();
+
+    // 班级入口（C23）
+    for (final cl in classes) {
+      if (safeInt(cl['active'], 1) == 0) continue;
+      final cid = safeStr(cl['id']);
+      final cName = safeStr(cl['name']);
+      final grade = safeStr(cl['grade']);
+      final deptName = departmentName(safeStr(cl['departmentId']));
+      final rank = _searchRank(q, cName, [cid, grade, deptName]);
+      if (rank >= 0) {
+        final clsCourses = rows('courses')
+            .where((c) => safeStr(c['classId']).toLowerCase() == cid.toLowerCase())
+            .length;
+        bucket.add((
+          rank,
+          _GlobalSearchHit(
+            category: '班级',
+            icon: Icons.groups_rounded,
+            title: '$cName（${gradeText(grade)}）',
+            subtitle: '$deptName · 本学期共 $clsCourses 门课程',
+            onSelect: () {
+              collapseGlobalSearch();
+              setState(() {
+                adminTimetableMode = 'class';
+                adminSelectedClassId = cid;
+                viewingWeek = curW;
+              });
+              go(2);
+            },
+          ),
+        ));
+      }
+    }
+    hits.addAll(_topHits(bucket, 20));
     bucket.clear();
 
     // 教师：本周节数只算本周真正上课的（F-37）
@@ -2143,7 +2201,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         ));
       }
     }
-    hits.addAll(_topHits(bucket, 6));
+    hits.addAll(_topHits(bucket, 20));
     bucket.clear();
 
     // 课程：跳到最近一次真正上课的日期与时段（F-25），本学期已上完的排在后面
@@ -2178,7 +2236,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         ));
       }
     }
-    hits.addAll(_topHits(bucket, 8));
+    hits.addAll(_topHits(bucket, 30));
     bucket.clear();
 
     // 公告：同等匹配程度时新的在前，点开后定位到那一条
@@ -2209,7 +2267,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
         ));
       }
     }
-    hits.addAll(_topHits(bucket, 6));
+    hits.addAll(_topHits(bucket, 20));
 
     return hits;
   }
@@ -2895,7 +2953,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     ('night', '夜间', null),
                   ],
                   onChanged: (v) {
-                    setState(() => dayPhaseOverride = v);
+                    setState(() {
+                      dayPhaseOverride = v;
+                      _scheduleWeatherOverrideExpiry();
+                    });
                     setModalState(() {});
                   },
                 ),
@@ -2912,10 +2973,53 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     ('fog', '轻雾', null),
                   ],
                   onChanged: (v) {
-                    setState(() => weatherOverride = v);
+                    setState(() {
+                      weatherOverride = v;
+                      _scheduleWeatherOverrideExpiry();
+                    });
                     setModalState(() {});
                   },
                 ),
+                if (dayPhaseOverride != 'auto' || weatherOverride != 'auto') ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: pal.warnColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: pal.warnColor.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: label(
+                            '手动演示覆盖生效中（${_weatherOverrideUntil != null ? '剩余约 ${math.max(1, _weatherOverrideUntil!.difference(DateTime.now()).inMinutes)} 分钟后自动恢复实时气象' : '30 分钟后自动恢复'}）',
+                            size: HigTokens.footnote,
+                            color: pal.warnColor,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                        GlassButton(
+                          compact: true,
+                          text: '立即恢复',
+                          onPressed: () {
+                            setState(() {
+                              dayPhaseOverride = 'auto';
+                              weatherOverride = 'auto';
+                              _scheduleWeatherOverrideExpiry();
+                            });
+                            setModalState(() {});
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
             actions: [
@@ -3471,41 +3575,92 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   });
                 },
               )
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: label(
-                            '全局检索结果',
-                            size: HigTokens.footnote,
-                            color: pal.muted,
-                            weight: FontWeight.w600,
+            : Builder(
+                builder: (_) {
+                  final cats = <String>[
+                    '全部',
+                    ...{for (final h in hits) h.category},
+                  ];
+                  final activeCat = cats.contains(globalSearchCategory)
+                      ? globalSearchCategory
+                      : '全部';
+                  final filtered = activeCat == '全部'
+                      ? hits
+                      : hits.where((h) => h.category == activeCat).toList();
+                  final visible = globalSearchShowAll
+                      ? filtered
+                      : filtered.take(12).toList();
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: label(
+                                '全局检索 · 共 ${filtered.length} 条结果${activeCat != '全部' ? '（$activeCat）' : ''}',
+                                size: HigTokens.footnote,
+                                color: pal.muted,
+                                weight: FontWeight.w600,
+                                tabularFigures: true,
+                              ),
+                            ),
+                            GestureDetector(
+                              onTap: () => collapseGlobalSearch(),
+                              child: label(
+                                '关闭',
+                                size: HigTokens.footnote,
+                                weight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (cats.length > 2)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Wrap(
+                            spacing: 5,
+                            runSpacing: 5,
+                            children: [
+                              for (final cat in cats)
+                                GlassButton(
+                                  compact: true,
+                                  primary: activeCat == cat,
+                                  text: cat,
+                                  onPressed: () => setState(() {
+                                    globalSearchCategory = cat;
+                                    globalSearchShowAll = false;
+                                  }),
+                                ),
+                            ],
                           ),
                         ),
-                        GestureDetector(
-                          onTap: () => collapseGlobalSearch(),
-                          child: label(
-                            '关闭',
-                            size: HigTokens.footnote,
-                            weight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Flexible(
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      itemCount: hits.length,
-                      separatorBuilder: (_, __) =>
-                          Divider(height: 1, color: pal.line),
-                      itemBuilder: (_, idx) {
-                        final h = hits[idx];
+                      Flexible(
+                        child: ListView.separated(
+                          shrinkWrap: true,
+                          itemCount: visible.length +
+                              (filtered.length > visible.length ? 1 : 0),
+                          separatorBuilder: (_, __) =>
+                              Divider(height: 1, color: pal.line),
+                          itemBuilder: (_, idx) {
+                            if (idx >= visible.length) {
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 8),
+                                child: Center(
+                                  child: GlassButton(
+                                    compact: true,
+                                    text: '展开剩余 ${filtered.length - visible.length} 条结果',
+                                    onPressed: () => setState(
+                                      () => globalSearchShowAll = true,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }
+                            final h = visible[idx];
                         return Material(
                           color: Colors.transparent,
                           child: InkWell(
@@ -3616,6 +3771,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                     ),
                   ),
                 ],
+              );
+                },
               ),
       ),
     );
@@ -4806,7 +4963,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                         ? '请选择不同的起点与终点'
                         : unreachable
                         ? '当前起终点之间暂无可达校内步行道路'
-                        : '约 $meters 米 · 步行约 $minutes 分钟',
+                        : '约 $meters 米 · ${navAccessibleOnly ? '无障碍平稳步行' : '步行'}约 ${navAccessibleOnly ? math.max(1, (meters / 60).round()) : minutes} 分钟',
                     size: 14.5,
                     color: (samePoint || unreachable) ? pal.warnColor : pal.ink,
                   ),
@@ -4814,6 +4971,66 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
               ],
             ),
           ),
+          const SizedBox(height: 8),
+          InkWell(
+            onTap: () => setState(() => navAccessibleOnly = !navAccessibleOnly),
+            child: Row(
+              children: [
+                Checkbox(
+                  value: navAccessibleOnly,
+                  onChanged: (v) =>
+                      setState(() => navAccessibleOnly = v ?? false),
+                ),
+                Expanded(
+                  child: label(
+                    '无障碍优先（坡道与电梯入口提示）',
+                    size: 13,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (!samePoint && !unreachable) ...[
+            Builder(
+              builder: (_) {
+                final dstName = choices[routeB] ?? routeB;
+                final dstBlockingRepair = rows('repairs').any(
+                  (r) =>
+                      safeStr(r['building']) == routeB &&
+                      safeStr(r['impactScope']) == 'building' &&
+                      (safeStr(r['status']) == '处理中' ||
+                          safeStr(r['status']) == '已接单' ||
+                          safeStr(r['status']) == '已挂起' ||
+                          safeStr(r['status']) == '已重开'),
+                );
+                return Padding(
+                  padding: const EdgeInsets.only(top: 2, bottom: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      label(
+                        navAccessibleOnly
+                            ? '室内引导：步行抵达「$dstName」主入口无障碍坡道后，请由一层大厅无障碍电梯前往目标楼层。'
+                            : '室内引导：路线导航至「$dstName」室外主入口，进楼后按楼层指示牌前往对应教室。',
+                        size: HigTokens.footnote,
+                        color: pal.muted,
+                      ),
+                      if (dstBlockingRepair) ...[
+                        const SizedBox(height: 4),
+                        label(
+                          '⚠ 封控提醒：「$dstName」当前有整栋级设施维修正在进行，部分出入口可能临时围挡，请注意绕行。',
+                          size: HigTokens.footnote,
+                          color: pal.warnColor,
+                          weight: FontWeight.w700,
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
           const SizedBox(height: 14),
           Wrap(
             spacing: 8,
@@ -6104,10 +6321,32 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
                   text: '删除建筑',
                   onPressed: () async {
                     Navigator.pop(c);
+                    String detail = '确定删除「${safeStr(liveB['name'])}」吗？';
+                    bool blocked = false;
+                    try {
+                      final prev = await api.send(ApiPaths.adminBuildingDelete, {
+                        'id': bid,
+                        'previewOnly': true,
+                      });
+                      final blockers = (prev['blockers'] as List? ?? const [])
+                          .map((e) => e.toString())
+                          .toList();
+                      final imp = prev['impacts'] is Map ? prev['impacts'] as Map : const {};
+                      if (blockers.isNotEmpty) {
+                        blocked = true;
+                        detail = '无法删除「${safeStr(liveB['name'])}」：${blockers.join('；')}。';
+                      } else {
+                        detail =
+                            '删除影响预览：关联历史报修 ${imp['totalRepairs'] ?? 0} 条、疏散预案 ${imp['evacuationPlans'] ?? 0} 份将同步清理。\n确定永久删除「${safeStr(liveB['name'])}」吗？';
+                      }
+                    } catch (_) {}
+                    if (blocked) {
+                      message(detail);
+                      return;
+                    }
                     if (await confirmAction(
-                      title: '确认删除建筑',
-                      body:
-                          '确定删除「${safeStr(liveB['name'])}」吗？',
+                      title: '确认删除建筑（影响预览）',
+                      body: detail,
                       confirmText: '确认删除',
                     )) {
                       if (await submit(ApiPaths.adminBuildingDelete, {'id': bid})) {
