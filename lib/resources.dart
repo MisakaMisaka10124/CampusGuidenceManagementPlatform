@@ -2920,9 +2920,33 @@ extension Resources on _Campus {
       return;
     }
     if (f['op'] == 'delete') {
+      String detail = '确定要删除「${safeStr(k['name'])}（${safeStr(k['id'])}）」吗？';
+      bool blocked = false;
+      try {
+        final prev = await api.send(ApiPaths.adminClassDelete, {
+          'id': safeStr(k['id']),
+          'previewOnly': true,
+        });
+        final blockers = (prev['blockers'] as List? ?? const [])
+            .map((e) => e.toString())
+            .toList();
+        final imp = prev['impacts'] is Map ? prev['impacts'] as Map : const {};
+        if (blockers.isNotEmpty) {
+          blocked = true;
+          detail =
+              '当前无法直接删除「${safeStr(k['name'])}」：${blockers.join('；')}。\n${safeStr(prev['softDeactivateHint'])}';
+        } else {
+          detail =
+              '删除影响预览：在册学生 ${imp['students'] ?? 0} 人、排课 ${imp['courses'] ?? 0} 门、定向公告 ${imp['announcements'] ?? 0} 条。\n确定要永久删除该班级吗？';
+        }
+      } catch (_) {}
+      if (blocked) {
+        message(detail);
+        return;
+      }
       final ok = await confirmAction(
-        title: '确认删除班级',
-        body: '确定要删除「${safeStr(k['name'])}（${safeStr(k['id'])}）」吗？',
+        title: '确认删除班级（影响预览）',
+        body: detail,
         confirmText: '确认删除',
       );
       if (ok && await submit(ApiPaths.adminClassDelete, {'id': safeStr(k['id'])})) {
@@ -5936,10 +5960,32 @@ extension Resources on _Campus {
                   text: '删除教室',
                   onPressed: () async {
                     Navigator.pop(c);
+                    String detail = '确定删除「${roomName(safeStr(liveR['id']))}」吗？';
+                    bool blocked = false;
+                    try {
+                      final prev = await api.send(ApiPaths.adminRoomDelete, {
+                        'id': liveR['id'],
+                        'previewOnly': true,
+                      });
+                      final blockers = (prev['blockers'] as List? ?? const [])
+                          .map((e) => e.toString())
+                          .toList();
+                      final imp = prev['impacts'] is Map ? prev['impacts'] as Map : const {};
+                      if (blockers.isNotEmpty) {
+                        blocked = true;
+                        detail = '无法删除「${roomName(safeStr(liveR['id']))}」：${blockers.join('；')}。';
+                      } else {
+                        detail =
+                            '删除影响预览：将清理该教室历史预约 ${imp['historicalBookings'] ?? 0} 条及相关已完成报修记录。\n确定永久删除「${roomName(safeStr(liveR['id']))}」吗？';
+                      }
+                    } catch (_) {}
+                    if (blocked) {
+                      message(detail);
+                      return;
+                    }
                     if (await confirmAction(
-                      title: '确认删除教室空间',
-                      body:
-                          '确定删除「${roomName(safeStr(liveR['id']))}」吗？',
+                      title: '确认删除教室空间（影响预览）',
+                      body: detail,
                       confirmText: '确认删除',
                     )) {
                       if (await submit(ApiPaths.adminRoomDelete, {'id': liveR['id']})) {
