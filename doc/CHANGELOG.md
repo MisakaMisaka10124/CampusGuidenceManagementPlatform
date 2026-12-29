@@ -4,6 +4,52 @@
 
 ---
 
+## [v1.3.0 / 下一轮完整更新（Stage 0–5：更新推送、完整鉴权与全流程闭环）] 2026-12-29
+
+> 本轮更新严格遵守「**数据来源单一性（H1）**」与「**最小改动**」原则，所有阶段均同步覆盖 SQLite / MySQL 双库、后端领域与接口、前端三端（Web / Android / iOS）闭环以及自动化单元测试（代码级验证，未做真机验证）。
+
+### Stage 5：公告受众合一与统一通知中心（§8.6–§8.9 / B14–B25 / A27）
+- **双库表与迁移**：SQLite / MySQL `Announcements` 增量扩展 `TargetsJson / Status / AudienceCount / NotifiedAt / PinScope / PinExpiresAt / RequireConfirm / Version`；`Notifications` 增量扩展 `RefType / RefId / DedupKey / IsTodo / ResolvedAt / ReadAt / ExpiresAt / Priority`；新增 `AnnouncementAudiences`、`AnnouncementReads`、`NotificationPreferences` 三张表。迁移前自动生成 SQLite 快照与 JSON 逻辑备份；存量 `all` 公告迁为 `allLoggedIn`（未登录访客仅可见 `public`），补建受众快照并回填历史通知终态 `ResolvedAt`。
+- **公告可见性 = 通知受众唯一口径**：后端统一收口至 `MatchesAnnouncementTargets` / `CanViewAnnouncement` / `ResolveAnnouncementAudience`，删除“非学生一律可见定向公告”旧逻辑——维修专员、观察员、外院教师及外院管理员不再看到无关班级/院系公告（列表隐藏、直链详情返回 `404`）；班主任恒在班级/年级/院系受众集合内，保证「可见受众 = 预览人数 = 实际发送人数」。
+- **发布校验、置顶分池与已读回执**：年级目标改为严格校验在册 `SchoolClass.Grade` 去重值（禁止自由文本）；发布前强制受众预览并拦截零受众目标；定时公告到点复核受众非零（显式 `scheduled` 停机超 1 天亦不漏发）；置顶分池（`global` 上限 5 / `department` 上限 3 / `class` 上限 2，默认 7 天最长 30 天到期自动取消）；详情已读与「确认收到」独立于通知已读存储，支持按班级分组未读统计与 2 小时限频催读；编辑支持变更说明通知原受众，下架/删除同步将未读通知改文案为「该公告已撤回」并清除未读角标。
+- **统一通知入口与待办自动消红点**：新增唯一生成入口 `Notify(...)`，取消“每人 100 条截断删最旧”（150+ 条未读/未解决通知永久保留，仅清已读且已解决超 90 天历史）；普通报修新单 10 分钟窗口聚合、`critical`（紧急）立即单独到达；预约审核/取消/过期、候补确认/放弃/取消/过期、他人认领/派单/完工/确认/取消/驳回报修、公告撤回/下架均同事务自动写 `ResolvedAt` 消红点；新增个人 5 类别×渠道偏好与免打扰设置（`critical` 不可屏蔽，未接外部推送前诚实表述为「站内通知」）；`GET /api/notification/list` 严格仅返本人通知。
+- **新增接口与前端 UI**：新增 `POST /api/announce/action`、`GET /api/notification/list`、`GET/POST /api/notification/preference`；公告页升级范围徽标、详情弹窗、确认收到、已读统计与催读、下架操作、年级下拉、实时受众预览与 `public` 二次确认；通知中心弹窗升级「待办 / 全部」分页与类别筛选及偏好设置弹窗。
+- **单测**：新增 `Stage5AnnouncementAndNotificationTests.cs`（覆盖 §8.9 ①–⑩ 全部断言），后端单测总计 178/178 通过，前端单测 54/54 通过。
+
+### Stage 4：报修专员范围路由、原子认领锁单、9 态状态机与评价闭环（§8.4 / D3 / B1–B13）
+- **双库表与迁移**：`Repairs` 增量扩展 `AssigneeId / AcceptedAt / StartedAt / CompletedAt / ConfirmedAt / ConfirmedBy / ImpactScope / StatusReason / RatingSource / RatingReply / RatingReplyBy / RatingReplyAt / Version` 13 列；新增 `RepairEvents`、`RepairMessages`、`RepairFollowers`、`RepairPhotos` 四张表；迁移前自动快照与 JSON 备份，存量未完结工单不静默认领。
+- **工种 ∪ 楼栋范围隔离与原子锁单**：`CanManageRepair` 按 `repairCategory ∪ building` 判定（配置范围授权后自动撤除 `preset@global`）；`accept` 认领原子锁单，并发抢单返回 `409` 并提示当前处理人；严格禁止自报自修（B4）；支持管理员派单（`dispatch`）、转派（`transfer`）与退回工单池（`return_pool`，重新触发范围路由）；无匹配专员时升级通知系统管理员并标【未路由】。
+- **9 态状态机、影响粒度与超期升级**：落地 `待处理 / 已接单 / 处理中 / 已挂起 / 待验收 / 已完成 / 已驳回 / 已取消 / 已重开` 完整状态机与事件时间线；`ImpactScope` 支持 `none / room / building` 三档精准封锁；超预计恢复时间不静默解封，提醒处理人并在超期 4 小时后升级通知管理员；待验收满 72 小时自动确认验收。
+- **分级可见、防刷单与评价闭环**：报修人手机号在接单前隐藏、仅锁定处理人与管理员在终态 7 天内可见；支持同位置重复报修一键关注联动（B11）与 5 次/小时提交频控（B13）；评价仅限报修人本人（7 天内可改，取消默认 5 星预选，禁止管理员代评），支持处理人回应与管理员作废重评；新增 `POST /api/repair/action` 与范围校验 `GET /api/repair/photo`。
+- **前端工作台**：报修页升级维修专员三视图工作台（「待认领 / 我的工单 / 全部」）、个人维修绩效统计弹窗、全链路操作弹窗（接单/开工/延期/挂起/恢复/完工/转派/退单/验收/重开/评价与回应）以及留言板、附加现场照片与状态时间线弹窗。
+- **单测**：新增 `Stage4RepairWorkflowTests.cs`（173/173 通过）。
+
+### Stage 3：预约按座/独占容量模型、审核闭环与候补确认窗口（A1–A30 / H3 / H4）
+- **双库表与迁移**：`Rooms` 增量新增 `BookingMode`（图书馆 `west101` 200 座与全部自习室为 `seat` 按座并发，教室/多媒体教室/研讨室为 `exclusive` 独占包场）；`Bookings` 新增 `AttendeeCount / ReviewReason / ReviewedBy / ReviewedAt / CheckedInAt`；`Waitlists` 新增 `AttendeeCount / OfferedUntil / SkipReason`；新增 `BookingEvents`（统一状态机事件表，H4）与 `BookingTemplates`（服务端个人预约模板持久化，A25）。迁移前自动快照并豁免存量已通过预约的爽约追溯。
+- **统一可用性引擎（H3）**：后端 `EvaluateRoomAvailability` 与只读知识库 `ReadOnlyKnowledgeService.cs` 严格共口径；考试周收归独占教学教室作考场，同时保持按座图书馆与全部自习室开放（A21）。
+- **动态 TTL、多维配额、签到爽约与审核闭环**：待审有效期按开场距离动态计算（A1/A2）；落地未来预约数、待审单元数、周累计时长与单日房间数配额及 30 天爽约冷却阶梯（A3/A7）；新增 `POST /api/book/update` 支持原地改期、签到、提前结束释放与催审；审核拒绝/退回补充/撤销已通过均要求理由并记录审计与事件（A10–A12）；排课/校历/维修优先权自动退回冲突待审预约（A18/A19）；`.ics` 导出合并个人有效预约与候补（A30）。
+- **候补确认窗口与非阻塞顺延**：新增 `POST /api/waitlist/confirm`，空位释放进入限时「待确认递补」窗口，队首超配额或冲突时保留排位并透明顺延下一位（A14–A16），确认后自动取消同时间其他房间重叠候补。
+- **前端 UI**：预约/找房接入按座剩余座位数与独占徽标、人数填写、状态筛选胶囊、预约全生命周期事件时间线弹窗、原地改期/签到/提前结束/催审、候补确认与放弃、服务端模板管理与完整运营规则参数配置。
+- **单测**：新增 `Stage3BookingCapacityTests.cs`（169/169 通过）。
+
+### Stage 2：四参 PermissionGrant 鉴权、院系范围隔离、双人确认与账号全生命周期（§2 / §8.2–§8.3 / C1–C11 / D1）
+- **双库表与迁移**：新增 `PermissionGrants`（18 项权限注册表，支持 `global / department / class / building / repairCategory` 范围、`Deny` 优先、到期时间与提前 3 天续期提醒）、`PendingAdminActions`（高危操作双人确认单）、`StudentRosters`（新生学籍花名册）、`RegistrationReviews`（注册身份核验审核）、`CredentialIssues`（临时口令发放台账）、`UserSessions`（多设备会话台账）、`ProfileChangeRequests`（姓名更正申请）。`Users.Permissions` 彻底退役并物化迁移至 `PermissionGrants`（迁移前快照 + 逐账号有效权限比对）。
+- **四参鉴权与职责边界**：全链路切换为 `HasPermission(account, permission, scopeType, scopeId, now)`；两院系管理员在课表、预约、账号、公告、导入跨院拦截上严格隔离；无院系 `dept_admin` 强制只读待分配提示；`observer` 真只读拦截全部写接口；自助注册接入学籍比对自动通过或进入 `pending` 核验队列；支持单设备踢下线与全端登出、两级删除（先停用/归档，管理员二次确认物理删除）与姓名更正审批。
+- **单测**：新增 `Stage2PermissionGrantsTests.cs`。
+
+### Stage 1：院系建制、账号状态与角色解耦、班主任职责关系（C5 / D1 / D2 / §8.5）
+- **双库表与迁移**：新增 `Departments` 与 `AccountDepartments`；`Classes` 新增 `DepartmentId / HeadTeacherId / Active`；`Users` 新增 `Status`（`pending / active / disabled / rejected / archived`）与 `DisableReason / DisabledAt`，彻底与 `Role` 解耦（停用不再覆盖角色或清空班级）。自由文本院系执行九步归一化迁移，未确认项归入 `unassigned` 并入治理报告。
+- **班主任职责推导**：新增 `IsHeadTeacherOf(account, classId)` 与 `GET /api/teacher/my-classes`；班主任不进角色列表，由任命关系直接获得查看本班学生名单与联系方式（入审计）、发布本班公告、接收本班定向公告与协助核验权限，与任课关系解耦；改角色为非教师前拦截提示先解除任命。
+- **新增接口与前端 UI**：新增 `POST /api/admin/department`、`POST /api/admin/user/status`（带影响预览）、教师「我的班级」页、班级编辑班主任选择器与院系管理弹窗。
+- **单测**：新增 `Stage1OrgAndStatusTests.cs`。
+
+### Stage 0：快照回滚安全域隔离与 App 版本更新推送（§1 / C15）
+- **快照安全域隔离（C15）**：SQLite 快照回滚严格仅恢复业务数据表，强制保留当前运行库的安全域状态（账号密码哈希、`Status`、`SessionVersion`、`PermissionGrants`、`UserSessions`、`ApiKeys`、`AuditLogs` 与 LLM 加密密钥），并明示回滚影响说明。
+- **App 版本更新推送（§1）**：`GET /api/session` 新增 `latestAppVersion` 与账号启动状态；Android / iOS 原生壳在 `cn.campusatlas/build` 通道暴露 `appVersion`；前端新增 [app_update.dart](file:///Users/misaka/vsproject/CampusGuidenceManagementPlatform/frontend/lib/app_update.dart) 语义化版本比对、忽略本版策略与磨砂更新提示弹窗（Android 直链 Release APK、iOS 跳转 Releases 页）；修复登出后页面索引越界问题。
+- **单测**：新增 `Stage0SnapshotAndVersionTests.cs` 与前端 `app_update_test.dart`。
+
+---
+
 ## [v1.2.1 / 弹窗输入与布局修复] 2026-12-26
 
 ### 前端问题修复

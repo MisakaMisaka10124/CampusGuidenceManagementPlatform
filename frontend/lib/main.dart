@@ -5219,350 +5219,784 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     },
   );
 
+  /// B24: 个人通知偏好与免打扰设置弹窗
+  Future<void> openNotificationPreferencesModal() async {
+    if (!signed) return;
+    final cats = <(String, String)>[
+      ('announce', '校园公告'),
+      ('booking', '教室预约'),
+      ('repair', '设施报修'),
+      ('course', '课程与调课'),
+      ('system', '系统与账号'),
+    ];
+    final currentList = rows('notificationPreferences');
+    final byCat = <String, RowData>{
+      for (final p in currentList) safeStr(p['category']): Map<String, dynamic>.from(p),
+    };
+    final inApp = <String, bool>{
+      for (final (k, _) in cats) k: byCat[k]?['inAppEnabled'] != false,
+    };
+    final push = <String, bool>{
+      for (final (k, _) in cats) k: byCat[k]?['pushEnabled'] == true,
+    };
+    final email = <String, bool>{
+      for (final (k, _) in cats) k: byCat[k]?['emailEnabled'] == true,
+    };
+    final firstPref = byCat.values.isNotEmpty ? byCat.values.first : null;
+    final quietStartCtrl = TextEditingController(
+      text: safeStr(firstPref?['quietStart']),
+    );
+    final quietEndCtrl = TextEditingController(
+      text: safeStr(firstPref?['quietEnd']),
+    );
+    bool busy = false;
+    String errMsg = '';
+
+    try {
+      await showGlassModal<void>(
+        builder: (c) => StatefulBuilder(
+          builder: (c, setModalState) => GlassDialog(
+            maxWidth: 520,
+            title: '通知偏好与免打扰设置',
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(11),
+                  decoration: BoxDecoration(
+                    color: pal.cardFill,
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: pal.glassBorder),
+                  ),
+                  child: label(
+                    '重要（critical）通知不可被偏好或免打扰关闭；免打扰时段内非重要提醒仍照常落库站内通知。当前推送/邮件通道为预留扩展口，未接入前统一以站内通知送达。',
+                    size: HigTokens.footnote,
+                    color: pal.muted,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                for (final (k, title) in cats)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: pal.inputFill,
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(color: pal.glassBorder),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: label(
+                            title,
+                            size: 13.5,
+                            weight: FontWeight.w700,
+                          ),
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Checkbox(
+                              value: inApp[k],
+                              onChanged: (v) =>
+                                  setModalState(() => inApp[k] = v ?? true),
+                            ),
+                            label('站内', size: 12.5),
+                            const SizedBox(width: 6),
+                            Checkbox(
+                              value: push[k],
+                              onChanged: (v) =>
+                                  setModalState(() => push[k] = v ?? false),
+                            ),
+                            label('推送', size: 12.5, color: pal.muted),
+                            const SizedBox(width: 6),
+                            Checkbox(
+                              value: email[k],
+                              onChanged: (v) =>
+                                  setModalState(() => email[k] = v ?? false),
+                            ),
+                            label('邮件', size: 12.5, color: pal.muted),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: quietStartCtrl,
+                        decoration: const InputDecoration(
+                          labelText: '免打扰开始',
+                          hintText: '22:00（留空关闭）',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        controller: quietEndCtrl,
+                        decoration: const InputDecoration(
+                          labelText: '免打扰结束',
+                          hintText: '07:00（留空关闭）',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (errMsg.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  label(errMsg, size: 13, color: pal.busyColor),
+                ],
+              ],
+            ),
+            actions: [
+              GlassButton(
+                text: '取消',
+                onPressed: busy ? null : () => Navigator.of(c).pop(),
+              ),
+              GlassButton(
+                primary: true,
+                text: busy ? '保存中…' : '保存设置',
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final qs = quietStartCtrl.text.trim();
+                        final qe = quietEndCtrl.text.trim();
+                        final hm = RegExp(r'^\d{2}:\d{2}$');
+                        if ((qs.isNotEmpty || qe.isNotEmpty) &&
+                            (!hm.hasMatch(qs) || !hm.hasMatch(qe))) {
+                          setModalState(
+                            () => errMsg = '免打扰时段请同时按 HH:mm 格式填写（如 22:00 和 07:00）',
+                          );
+                          return;
+                        }
+                        setModalState(() {
+                          busy = true;
+                          errMsg = '';
+                        });
+                        final res = await submitForResult(
+                          ApiPaths.notificationPreference,
+                          {
+                            'preferences': [
+                              for (final (k, _) in cats)
+                                {
+                                  'category': k,
+                                  'inAppEnabled': inApp[k],
+                                  'pushEnabled': push[k],
+                                  'emailEnabled': email[k],
+                                  'quietStart': qs,
+                                  'quietEnd': qe,
+                                },
+                            ],
+                          },
+                        );
+                        if (res != null) {
+                          if (c.mounted) Navigator.of(c).pop();
+                          message(safeStr(res['message'], '通知偏好设置已保存'));
+                        } else if (c.mounted) {
+                          setModalState(() {
+                            busy = false;
+                            errMsg = lastSubmitError.isNotEmpty
+                                ? lastSubmitError
+                                : '保存失败';
+                          });
+                        }
+                      },
+              ),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      quietStartCtrl.dispose();
+      quietEndCtrl.dispose();
+    }
+  }
+
   /// Top-Right Notification Center Modal (uses exact same `showGlassModal` + `GlassDialog` frosted transition!).
   Future<void> openNotificationsModal() async {
-    bool showHistory = false;
+    String tab = 'todo'; // 'todo' | 'all'
+    String kindFilter = 'all';
     bool marking = false;
+    bool loadingPage = false;
+    bool hasMore = false;
+    int pageNum = 1;
+    int totalMatched = 0;
+    List<RowData> pagedItems = [];
+    bool initialized = false;
+
+    Future<void> loadPage(
+      void Function(VoidCallback) setModalState, {
+      required bool reset,
+    }) async {
+      if (!signed) return;
+      final targetPage = reset ? 1 : pageNum + 1;
+      setModalState(() => loadingPage = true);
+      try {
+        final res = await api.getJson(ApiPaths.notificationList, {
+          'tab': tab,
+          'kind': kindFilter == 'all' ? '' : kindFilter,
+          'page': '$targetPage',
+          'pageSize': '30',
+        });
+        final list = (res['items'] is List)
+            ? (res['items'] as List)
+                  .whereType<Map>()
+                  .map((m) => Map<String, dynamic>.from(m))
+                  .toList()
+            : <RowData>[];
+        setModalState(() {
+          pageNum = targetPage;
+          totalMatched = safeInt(res['total'], list.length);
+          hasMore = res['hasMore'] == true;
+          pagedItems = reset ? list : [...pagedItems, ...list];
+          loadingPage = false;
+        });
+      } catch (_) {
+        setModalState(() => loadingPage = false);
+      }
+    }
+
     await showGlassModal<void>(
       builder: (modalCtx) => ValueListenableBuilder<int>(
         valueListenable: dataRevision,
         builder: (modalCtx, _, __) => StatefulBuilder(
           builder: (c, setModalState) {
-            final allItems = rows('notifications');
-          bool isCurrent(RowData n) =>
-              safeInt(n['isRead']) == 0 && n['expired'] != true;
-          final currentItems = allItems.where(isCurrent).toList();
-          final historyItems = allItems.where((n) => !isCurrent(n)).toList();
-          final unreadCnt = currentItems.length;
-          final filtered = showHistory ? historyItems : currentItems;
-          DateTime announcementTime(RowData a) =>
-              DateTime.tryParse(safeStr(a['publishAt'])) ??
-              DateTime.tryParse(safeStr(a['created'])) ??
-              DateTime(1970);
-          final publicAnnouncements = [...rows('announcements')]
-            ..sort((a, b) => announcementTime(b).compareTo(announcementTime(a)));
+            if (signed && !initialized) {
+              initialized = true;
+              final initialTodos = rows('notifications')
+                  .where((n) => n['activeTodo'] == true)
+                  .toList();
+              // 若暂无待办默认落到「全部」，方便直接看到未读公告/通知
+              if (initialTodos.isEmpty) tab = 'all';
+              unawaited(loadPage(setModalState, reset: true));
+            }
+            final fallbackItems = rows('notifications');
+            final displayed = pagedItems.isNotEmpty || initialized
+                ? pagedItems
+                : fallbackItems;
+            final unreadCnt = safeInt(data?['unreadNotifications']);
+            final todoCnt = safeInt(data?['todoUnreadCount']);
 
-          IconData kindIcon(String k) => switch (k) {
-            'booking' => Icons.event_available_rounded,
-            'course' => Icons.calendar_month_rounded,
-            'repair' => Icons.handyman_rounded,
-            'announce' => Icons.campaign_rounded,
-            _ => Icons.notifications_rounded,
-          };
+            DateTime announcementTime(RowData a) =>
+                DateTime.tryParse(safeStr(a['publishAt'])) ??
+                DateTime.tryParse(safeStr(a['created'])) ??
+                DateTime(1970);
+            final publicAnnouncements = [...rows('announcements')]
+              ..sort(
+                (a, b) => announcementTime(b).compareTo(announcementTime(a)),
+              );
 
-          Color kindColor(String k) => switch (k) {
-            'booking' => pal.freeColor,
-            'repair' => pal.warnColor,
-            _ => pal.ink,
-          };
+            IconData kindIcon(String k) => switch (k) {
+              'booking' => Icons.event_available_rounded,
+              'course' => Icons.calendar_month_rounded,
+              'repair' => Icons.handyman_rounded,
+              'announce' => Icons.campaign_rounded,
+              _ => Icons.notifications_rounded,
+            };
 
-          int pageForTarget(String target) => switch (target) {
-            'buildings' => 1,
-            'timetable' => 2,
-            'rooms' => 3,
-            'bookings' => 4,
-            'repairs' => 5,
-            'announcements' => 6,
-            'workbench' => 7,
-            _ => 0,
-          };
+            Color kindColor(String k) => switch (k) {
+              'booking' => pal.freeColor,
+              'repair' => pal.warnColor,
+              _ => pal.ink,
+            };
 
-          return GlassDialog(
-            maxWidth: 490,
-            title: signed ? '通知中心' : '校园动态与通知',
-            titleTrailing: (signed && unreadCnt > 0)
-                ? GlassButton(
-                    compact: true,
-                    icon: Icons.done_all_rounded,
-                    text: '全部已读',
-                    onPressed: marking
-                        ? null
-                        : () async {
-                            setModalState(() => marking = true);
-                            await submit(ApiPaths.notificationRead, {'all': true});
-                            marking = false;
-                            if (c.mounted) setModalState(() {});
-                          },
-                  )
-                : null,
-            content: !signed
-                ? Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: pal.cardFill,
-                          borderRadius: BorderRadius.circular(HigTokens.rCard),
-                          border: Border.all(color: pal.glassBorder),
+            int pageForTarget(String target) => switch (target) {
+              'buildings' => 1,
+              'timetable' => 2,
+              'rooms' => 3,
+              'bookings' => 4,
+              'repairs' => 5,
+              'announcements' => 6,
+              'workbench' => 7,
+              _ => 0,
+            };
+
+            const kindChoices = <(String, String)>[
+              ('all', '全部'),
+              ('booking', '预约'),
+              ('repair', '报修'),
+              ('announce', '公告'),
+              ('course', '课表'),
+              ('system', '系统'),
+            ];
+
+            return GlassDialog(
+              maxWidth: 520,
+              title: signed ? '通知中心' : '校园动态与通知',
+              titleTrailing: signed
+                  ? Wrap(
+                      spacing: 6,
+                      children: [
+                        GlassButton(
+                          compact: true,
+                          icon: Icons.tune_rounded,
+                          text: '偏好',
+                          onPressed: openNotificationPreferencesModal,
                         ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.lock_person_outlined,
-                              color: pal.ink,
-                              size: 22,
+                        if (unreadCnt > 0)
+                          GlassButton(
+                            compact: true,
+                            icon: Icons.done_all_rounded,
+                            text: '全部已读',
+                            onPressed: marking
+                                ? null
+                                : () async {
+                                    setModalState(() => marking = true);
+                                    await submit(ApiPaths.notificationRead, {
+                                      'all': true,
+                                    });
+                                    marking = false;
+                                    if (c.mounted) {
+                                      await loadPage(
+                                        setModalState,
+                                        reset: true,
+                                      );
+                                    }
+                                  },
+                          ),
+                      ],
+                    )
+                  : null,
+              content: !signed
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: pal.cardFill,
+                            borderRadius: BorderRadius.circular(
+                              HigTokens.rCard,
                             ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: label(
-                                '登录校园账户即可实时接收预约审核结果、班级调课与报修进度提醒',
-                                size: 13.5,
-                                color: pal.muted,
+                            border: Border.all(color: pal.glassBorder),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.lock_person_outlined,
+                                color: pal.ink,
+                                size: 22,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: label(
+                                  '登录校园账户即可实时接收预约审核结果、班级调课与报修进度站内通知',
+                                  size: 13.5,
+                                  color: pal.muted,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              GlassButton(
+                                primary: true,
+                                compact: true,
+                                text: '登录',
+                                onPressed: () {
+                                  Navigator.of(c).pop();
+                                  account();
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        label(
+                          '最新公开公告',
+                          size: HigTokens.subhead,
+                          weight: FontWeight.w700,
+                          color: pal.muted,
+                        ),
+                        const SizedBox(height: 8),
+                        if (publicAnnouncements.isEmpty)
+                          const GlassEmptyState(
+                            icon: Icons.campaign_outlined,
+                            title: '暂无公开公告',
+                          )
+                        else
+                          for (final a in publicAnnouncements.take(6))
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.all(13),
+                              decoration: BoxDecoration(
+                                color: pal.inputFill,
+                                borderRadius: BorderRadius.circular(
+                                  HigTokens.rCard,
+                                ),
+                                border: Border.all(color: pal.glassBorder),
+                              ),
+                              child: InkWell(
+                                onTap: () {
+                                  Navigator.of(c).pop();
+                                  _openAnnouncement(safeStr(a['id']));
+                                },
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    label(
+                                      safeStr(a['title']),
+                                      size: HigTokens.body,
+                                      weight: FontWeight.w700,
+                                    ),
+                                    const SizedBox(height: 4),
+                                    label(
+                                      safeStr(a['body']),
+                                      size: 13.5,
+                                      color: pal.muted,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    const SizedBox(height: 4),
+                                    label(
+                                      formatTimestamp(a['created']),
+                                      size: HigTokens.footnote,
+                                      color: pal.muted,
+                                      tabularFigures: true,
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            GlassButton(
-                              primary: true,
-                              compact: true,
-                              text: '登录',
-                              onPressed: () {
-                                Navigator.of(c).pop();
-                                account();
-                              },
+                      ],
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        GlassSegmentedControl<String>(
+                          value: tab,
+                          segments: [
+                            (
+                              'todo',
+                              todoCnt > 0 ? '待办 ($todoCnt)' : '待办',
+                              Icons.assignment_late_outlined,
+                            ),
+                            (
+                              'all',
+                              unreadCnt > 0 ? '全部 ($unreadCnt未读)' : '全部',
+                              Icons.inbox_rounded,
                             ),
                           ],
+                          onChanged: (v) {
+                            setModalState(() => tab = v);
+                            unawaited(loadPage(setModalState, reset: true));
+                          },
                         ),
-                      ),
-                      const SizedBox(height: 14),
-                      label(
-                        '最新校园公告',
-                        size: HigTokens.subhead,
-                        weight: FontWeight.w700,
-                        color: pal.muted,
-                      ),
-                      const SizedBox(height: 8),
-                      if (publicAnnouncements.isEmpty)
-                        const GlassEmptyState(
-                          icon: Icons.campaign_outlined,
-                          title: '暂无公开公告',
-                        )
-                      else
-                        for (final a in publicAnnouncements.take(6))
-                          Container(
-                            margin: const EdgeInsets.only(bottom: 8),
-                            padding: const EdgeInsets.all(13),
-                            decoration: BoxDecoration(
-                              color: pal.inputFill,
-                              borderRadius:
-                                  BorderRadius.circular(HigTokens.rCard),
-                              border: Border.all(color: pal.glassBorder),
-                            ),
-                            child: InkWell(
-                              onTap: () {
-                                Navigator.of(c).pop();
-                                _openAnnouncement(safeStr(a['id']));
-                              },
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  label(
-                                    safeStr(a['title']),
-                                    size: HigTokens.body,
-                                    weight: FontWeight.w700,
-                                  ),
-                                  const SizedBox(height: 4),
-                                  label(
-                                    safeStr(a['body']),
-                                    size: 13.5,
-                                    color: pal.muted,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  const SizedBox(height: 4),
-                                  label(
-                                    formatTimestamp(a['created']),
-                                    size: HigTokens.footnote,
-                                    color: pal.muted,
-                                    tabularFigures: true,
-                                  ),
-                                ],
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (final (k, text) in kindChoices)
+                              GlassButton(
+                                compact: true,
+                                primary: kindFilter == k,
+                                text: text,
+                                onPressed: () {
+                                  setModalState(() => kindFilter = k);
+                                  unawaited(
+                                    loadPage(setModalState, reset: true),
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        if (loadingPage && displayed.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 24),
+                            child: Center(
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.2,
                               ),
                             ),
-                          ),
-                    ],
-                  )
-                : Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      GlassSegmentedControl<bool>(
-                        value: showHistory,
-                        segments: [
-                          (
-                            false,
-                            '当前',
-                            Icons.mark_email_unread_outlined,
-                          ),
-                          (
-                            true,
-                            '历史',
-                            Icons.inbox_rounded,
-                          ),
-                        ],
-                        onChanged: (v) => setModalState(() => showHistory = v),
-                      ),
-                      const SizedBox(height: 12),
-                      if (filtered.isEmpty)
-                        GlassEmptyState(
-                          icon: showHistory
-                              ? Icons.notifications_paused_outlined
-                              : Icons.task_alt_rounded,
-                          title: showHistory ? '暂无历史通知' : '没有新的通知',
-                          actionText: !showHistory && historyItems.isNotEmpty
-                              ? '查看历史通知'
-                              : null,
-                          onAction: !showHistory && historyItems.isNotEmpty
-                              ? () => setModalState(() => showHistory = true)
-                              : null,
-                        )
-                      else
-                        for (final n in filtered)
-                          Builder(
-                            builder: (_) {
-                              final unread = isCurrent(n);
-                              final kind = safeStr(n['kind']);
-                              final kCol = kindColor(kind);
-                              final targetP = kind == 'announce'
-                                  ? 6
-                                  : pageForTarget(safeStr(n['targetPage']));
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: Material(
-                                  color: Colors.transparent,
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(
-                                      HigTokens.rCard,
-                                    ),
-                                    onTap: () async {
-                                      if (marking) return;
-                                      if (unread) {
-                                        marking = true;
-                                        final ok = await submit(
-                                          ApiPaths.notificationRead,
-                                          {'id': n['id']},
-                                        );
-                                        marking = false;
-                                        // 标记失败时留在通知中心，submit 已提示原因
-                                        if (!ok) return;
-                                      }
-                                      if (!c.mounted) return;
-                                      Navigator.of(c).pop();
-                                      final annId = safeStr(n['targetId']);
-                                      if (kind == 'announce' && annId.isNotEmpty) {
-                                        _openAnnouncement(annId);
-                                      } else if (targetP != 0) {
-                                        go(targetP);
-                                      }
-                                    },
-                                    child: Container(
-                                      padding: const EdgeInsets.all(13),
-                                      decoration: BoxDecoration(
-                                        color: unread
-                                            ? pal.cardFill
-                                            : pal.inputFill.withValues(
-                                                alpha: 0.65,
-                                              ),
-                                        borderRadius: BorderRadius.circular(
-                                          HigTokens.rCard,
-                                        ),
-                                        border: Border.all(
-                                          color: unread
-                                              ? pal.accent.withValues(
-                                                  alpha: 0.32,
-                                                )
-                                              : pal.glassBorder,
-                                        ),
+                          )
+                        else if (displayed.isEmpty)
+                          GlassEmptyState(
+                            icon: tab == 'todo'
+                                ? Icons.task_alt_rounded
+                                : Icons.notifications_paused_outlined,
+                            title: tab == 'todo' ? '当前没有待处理事项' : '暂无该类别通知',
+                            actionText: tab == 'todo' ? '查看全部通知' : null,
+                            onAction: tab == 'todo'
+                                ? () {
+                                    setModalState(() => tab = 'all');
+                                    unawaited(
+                                      loadPage(setModalState, reset: true),
+                                    );
+                                  }
+                                : null,
+                          )
+                        else ...[
+                          for (final n in displayed)
+                            Builder(
+                              builder: (_) {
+                                final activeUnread = n['activeUnread'] == true;
+                                final activeTodo = n['activeTodo'] == true;
+                                final resolved =
+                                    safeStr(n['resolvedAt']).isNotEmpty;
+                                final isCritical =
+                                    safeStr(n['priority']) == 'critical';
+                                final kind = safeStr(n['kind']);
+                                final kCol = kindColor(kind);
+                                final targetP = kind == 'announce'
+                                    ? 6
+                                    : pageForTarget(safeStr(n['targetPage']));
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: Material(
+                                    color: Colors.transparent,
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(
+                                        HigTokens.rCard,
                                       ),
-                                      child: Row(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Container(
-                                            width: 36,
-                                            height: 36,
-                                            decoration: BoxDecoration(
-                                              color: kCol.withValues(
-                                                alpha: 0.14,
-                                              ),
-                                              borderRadius:
-                                                  BorderRadius.circular(11),
-                                            ),
-                                            alignment: Alignment.center,
-                                            child: Icon(
-                                              kindIcon(kind),
-                                              size: 19,
-                                              color: kCol,
-                                            ),
+                                      onTap: () async {
+                                        if (marking) return;
+                                        if (safeInt(n['isRead']) == 0) {
+                                          marking = true;
+                                          final ok = await submit(
+                                            ApiPaths.notificationRead,
+                                            {'id': n['id']},
+                                          );
+                                          marking = false;
+                                          if (!ok) return;
+                                        }
+                                        if (!c.mounted) return;
+                                        Navigator.of(c).pop();
+                                        final annId = safeStr(
+                                          n['refId'],
+                                          safeStr(n['targetId']),
+                                        );
+                                        if (kind == 'announce' &&
+                                            annId.isNotEmpty) {
+                                          _openAnnouncement(annId);
+                                        } else if (targetP != 0) {
+                                          go(targetP);
+                                        }
+                                      },
+                                      child: Container(
+                                        padding: const EdgeInsets.all(13),
+                                        decoration: BoxDecoration(
+                                          color: activeUnread || activeTodo
+                                              ? pal.cardFill
+                                              : pal.inputFill.withValues(
+                                                  alpha: 0.65,
+                                                ),
+                                          borderRadius: BorderRadius.circular(
+                                            HigTokens.rCard,
                                           ),
-                                          const SizedBox(width: 11),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Row(
-                                                  children: [
-                                                    if (unread) ...[
-                                                      Container(
-                                                        width: 7.5,
-                                                        height: 7.5,
-                                                        decoration:
-                                                            BoxDecoration(
+                                          border: Border.all(
+                                            color: activeUnread || activeTodo
+                                                ? pal.accent.withValues(
+                                                    alpha: 0.32,
+                                                  )
+                                                : pal.glassBorder,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Container(
+                                              width: 36,
+                                              height: 36,
+                                              decoration: BoxDecoration(
+                                                color: kCol.withValues(
+                                                  alpha: 0.14,
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(11),
+                                              ),
+                                              alignment: Alignment.center,
+                                              child: Icon(
+                                                kindIcon(kind),
+                                                size: 19,
+                                                color: kCol,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 11),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Wrap(
+                                                    spacing: 5,
+                                                    runSpacing: 4,
+                                                    crossAxisAlignment:
+                                                        WrapCrossAlignment
+                                                            .center,
+                                                    children: [
+                                                      if (activeUnread)
+                                                        Container(
+                                                          width: 7.5,
+                                                          height: 7.5,
+                                                          decoration:
+                                                              BoxDecoration(
+                                                                color: pal
+                                                                    .busyColor,
+                                                                shape: BoxShape
+                                                                    .circle,
+                                                              ),
+                                                        ),
+                                                      if (isCritical)
+                                                        Container(
+                                                          padding:
+                                                              const EdgeInsets.symmetric(
+                                                                horizontal: 5,
+                                                                vertical: 1.5,
+                                                              ),
+                                                          decoration: BoxDecoration(
+                                                            color: pal.busyColor
+                                                                .withValues(
+                                                                  alpha: 0.14,
+                                                                ),
+                                                            borderRadius:
+                                                                BorderRadius.circular(
+                                                                  5,
+                                                                ),
+                                                          ),
+                                                          child: Text(
+                                                            '重要',
+                                                            style: TextStyle(
+                                                              fontSize: 10.5,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w700,
                                                               color:
                                                                   pal.busyColor,
-                                                              shape: BoxShape
-                                                                  .circle,
                                                             ),
-                                                      ),
-                                                      const SizedBox(width: 6),
-                                                    ],
-                                                    Expanded(
-                                                      child: label(
+                                                          ),
+                                                        ),
+                                                      if (activeTodo)
+                                                        Container(
+                                                          padding:
+                                                              const EdgeInsets.symmetric(
+                                                                horizontal: 5,
+                                                                vertical: 1.5,
+                                                              ),
+                                                          decoration: BoxDecoration(
+                                                            color: pal.warnColor
+                                                                .withValues(
+                                                                  alpha: 0.16,
+                                                                ),
+                                                            borderRadius:
+                                                                BorderRadius.circular(
+                                                                  5,
+                                                                ),
+                                                          ),
+                                                          child: Text(
+                                                            '待办',
+                                                            style: TextStyle(
+                                                              fontSize: 10.5,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w700,
+                                                              color:
+                                                                  pal.warnColor,
+                                                            ),
+                                                          ),
+                                                        )
+                                                      else if (resolved)
+                                                        Container(
+                                                          padding:
+                                                              const EdgeInsets.symmetric(
+                                                                horizontal: 5,
+                                                                vertical: 1.5,
+                                                              ),
+                                                          decoration: BoxDecoration(
+                                                            color: pal.freeColor
+                                                                .withValues(
+                                                                  alpha: 0.14,
+                                                                ),
+                                                            borderRadius:
+                                                                BorderRadius.circular(
+                                                                  5,
+                                                                ),
+                                                          ),
+                                                          child: Text(
+                                                            '已处理',
+                                                            style: TextStyle(
+                                                              fontSize: 10.5,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w600,
+                                                              color:
+                                                                  pal.freeColor,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      label(
                                                         safeStr(n['title']),
                                                         size: HigTokens.body,
-                                                        weight: unread
+                                                        weight: activeUnread
                                                             ? FontWeight.w700
                                                             : FontWeight.w600,
                                                       ),
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                  label(
+                                                    safeStr(n['body']),
+                                                    size: 13.5,
+                                                    color: pal.muted,
+                                                  ),
+                                                  const SizedBox(height: 5),
+                                                  label(
+                                                    formatTimestamp(
+                                                      n['created'],
                                                     ),
-                                                  ],
-                                                ),
-                                                const SizedBox(height: 4),
-                                                label(
-                                                  safeStr(n['body']),
-                                                  size: 13.5,
-                                                  color: pal.muted,
-                                                ),
-                                                const SizedBox(height: 5),
-                                                label(
-                                                  formatTimestamp(n['created']),
-                                                  size: HigTokens.footnote,
-                                                  color: pal.muted,
-                                                  tabularFigures: true,
-                                                ),
-                                              ],
+                                                    size: HigTokens.footnote,
+                                                    color: pal.muted,
+                                                    tabularFigures: true,
+                                                  ),
+                                                ],
+                                              ),
                                             ),
-                                          ),
-                                          if (targetP != 0)
-                                            Icon(
-                                              Icons.chevron_right_rounded,
-                                              size: 18,
-                                              color: pal.muted,
-                                            ),
-                                        ],
+                                            if (targetP != 0)
+                                              Icon(
+                                                Icons.chevron_right_rounded,
+                                                size: 18,
+                                                color: pal.muted,
+                                              ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
+                                );
+                              },
+                            ),
+                          if (hasMore)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Center(
+                                child: GlassButton(
+                                  compact: true,
+                                  text: loadingPage
+                                      ? '加载中…'
+                                      : '加载更多（已显示 ${displayed.length}/$totalMatched）',
+                                  onPressed: loadingPage
+                                      ? null
+                                      : () => loadPage(
+                                          setModalState,
+                                          reset: false,
+                                        ),
                                 ),
-                              );
-                            },
-                          ),
-                    ],
-                  ),
-            actions: [
-              GlassButton(
+                              ),
+                            ),
+                        ],
+                      ],
+                    ),
+              actions: [
+                GlassButton(
                 text: '关闭',
                 onPressed: () => Navigator.of(c).pop(),
               ),

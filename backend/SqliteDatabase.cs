@@ -431,7 +431,15 @@ sealed class SqliteDatabase : ICampusDatabase {
                     TargetScope TEXT NOT NULL DEFAULT 'all',
                     TargetValue TEXT NOT NULL DEFAULT '',
                     PublishAt TEXT NOT NULL DEFAULT '',
-                    ExpiresAt TEXT NOT NULL DEFAULT ''
+                    ExpiresAt TEXT NOT NULL DEFAULT '',
+                    TargetsJson TEXT NOT NULL DEFAULT '',
+                    Status TEXT NOT NULL DEFAULT 'published',
+                    AudienceCount INTEGER NOT NULL DEFAULT 0,
+                    NotifiedAt TEXT NOT NULL DEFAULT '',
+                    PinScope TEXT NOT NULL DEFAULT 'global',
+                    PinExpiresAt TEXT NOT NULL DEFAULT '',
+                    RequireConfirm INTEGER NOT NULL DEFAULT 0,
+                    Version INTEGER NOT NULL DEFAULT 1
                 )
                 """);
             if (!HasColumn("Announcements", "Pinned")) {
@@ -452,6 +460,34 @@ sealed class SqliteDatabase : ICampusDatabase {
             if (!HasColumn("Announcements", "ExpiresAt")) {
                 Execute("ALTER TABLE Announcements ADD COLUMN ExpiresAt TEXT NOT NULL DEFAULT ''");
             }
+            if (!HasColumn("Announcements", "TargetsJson")) Execute("ALTER TABLE Announcements ADD COLUMN TargetsJson TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Announcements", "Status")) Execute("ALTER TABLE Announcements ADD COLUMN Status TEXT NOT NULL DEFAULT 'published'");
+            if (!HasColumn("Announcements", "AudienceCount")) Execute("ALTER TABLE Announcements ADD COLUMN AudienceCount INTEGER NOT NULL DEFAULT 0");
+            if (!HasColumn("Announcements", "NotifiedAt")) Execute("ALTER TABLE Announcements ADD COLUMN NotifiedAt TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Announcements", "PinScope")) Execute("ALTER TABLE Announcements ADD COLUMN PinScope TEXT NOT NULL DEFAULT 'global'");
+            if (!HasColumn("Announcements", "PinExpiresAt")) Execute("ALTER TABLE Announcements ADD COLUMN PinExpiresAt TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Announcements", "RequireConfirm")) Execute("ALTER TABLE Announcements ADD COLUMN RequireConfirm INTEGER NOT NULL DEFAULT 0");
+            if (!HasColumn("Announcements", "Version")) Execute("ALTER TABLE Announcements ADD COLUMN Version INTEGER NOT NULL DEFAULT 1");
+
+            Execute("""
+                CREATE TABLE IF NOT EXISTS AnnouncementAudiences (
+                    Id TEXT PRIMARY KEY,
+                    AnnouncementId TEXT NOT NULL,
+                    AccountId TEXT NOT NULL,
+                    Created TEXT NOT NULL
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_AnnouncementAudiences_Ann ON AnnouncementAudiences(AnnouncementId)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS AnnouncementReads (
+                    Id TEXT PRIMARY KEY,
+                    AnnouncementId TEXT NOT NULL,
+                    AccountId TEXT NOT NULL,
+                    ReadAt TEXT NOT NULL,
+                    ConfirmedAt TEXT NOT NULL DEFAULT ''
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_AnnouncementReads_Ann ON AnnouncementReads(AnnouncementId)");
             Execute("""
                 CREATE TABLE IF NOT EXISTS EvacuationPlans (
                     Id TEXT PRIMARY KEY,
@@ -539,10 +575,40 @@ sealed class SqliteDatabase : ICampusDatabase {
                     TargetPage TEXT NOT NULL DEFAULT '',
                     TargetId TEXT NOT NULL DEFAULT '',
                     IsRead INTEGER NOT NULL DEFAULT 0,
-                    Created TEXT NOT NULL
+                    Created TEXT NOT NULL,
+                    RefType TEXT NOT NULL DEFAULT '',
+                    RefId TEXT NOT NULL DEFAULT '',
+                    DedupKey TEXT NOT NULL DEFAULT '',
+                    IsTodo INTEGER NOT NULL DEFAULT 0,
+                    ResolvedAt TEXT NOT NULL DEFAULT '',
+                    ReadAt TEXT NOT NULL DEFAULT '',
+                    ExpiresAt TEXT NOT NULL DEFAULT '',
+                    Priority TEXT NOT NULL DEFAULT 'normal'
                 )
                 """);
+            if (!HasColumn("Notifications", "RefType")) Execute("ALTER TABLE Notifications ADD COLUMN RefType TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Notifications", "RefId")) Execute("ALTER TABLE Notifications ADD COLUMN RefId TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Notifications", "DedupKey")) Execute("ALTER TABLE Notifications ADD COLUMN DedupKey TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Notifications", "IsTodo")) Execute("ALTER TABLE Notifications ADD COLUMN IsTodo INTEGER NOT NULL DEFAULT 0");
+            if (!HasColumn("Notifications", "ResolvedAt")) Execute("ALTER TABLE Notifications ADD COLUMN ResolvedAt TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Notifications", "ReadAt")) Execute("ALTER TABLE Notifications ADD COLUMN ReadAt TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Notifications", "ExpiresAt")) Execute("ALTER TABLE Notifications ADD COLUMN ExpiresAt TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("Notifications", "Priority")) Execute("ALTER TABLE Notifications ADD COLUMN Priority TEXT NOT NULL DEFAULT 'normal'");
             Execute("CREATE INDEX IF NOT EXISTS IDX_Notifications_Recipient ON Notifications(Recipient, IsRead)");
+            Execute("CREATE INDEX IF NOT EXISTS IDX_Notifications_Dedup ON Notifications(Recipient, DedupKey)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS NotificationPreferences (
+                    Id TEXT PRIMARY KEY,
+                    AccountId TEXT NOT NULL,
+                    Category TEXT NOT NULL,
+                    InAppEnabled INTEGER NOT NULL DEFAULT 1,
+                    PushEnabled INTEGER NOT NULL DEFAULT 0,
+                    EmailEnabled INTEGER NOT NULL DEFAULT 0,
+                    QuietStart TEXT NOT NULL DEFAULT '',
+                    QuietEnd TEXT NOT NULL DEFAULT ''
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_NotificationPreferences_Account ON NotificationPreferences(AccountId)");
             Execute("""
                 CREATE TABLE IF NOT EXISTS AuditLogs (
                     Id TEXT PRIMARY KEY,

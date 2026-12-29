@@ -44,27 +44,45 @@ tests/Campus.Tests/           # xUnit 测试（预约审核、问答与只读命
 - **切换逻辑**：`database.props` 给出默认值 `Sqlite`，`Campus.csproj` 依 `DatabaseProvider` 定义 `DB_SQLITE` / `DB_MYSQL` 编译符号并 `Compile Remove` 另一个驱动文件，非法值直接编译失败。运行期不存在双库切换或回退。
 - **首次启动建库**：SQLite 在 `CAMPUS_DATA` 下自动创建 `campus.db`；MySQL 先用原连接串探测，若返回 `UnknownDatabase` 则以去掉 `Database` 的连接执行 `CREATE DATABASE IF NOT EXISTS ... utf8mb4_unicode_ci`（账号需有建库权限），之后两者都自动建表、迁移并写入种子数据。两库数据互不迁移；`VACUUM INTO` 热快照与回滚仅 SQLite（`SupportsFileSnapshot`）。
 
-### 2.2 核心数据表（单一数据源，SQLite / MySQL 16 表同名同结构，各自由 `EnsureSchema` 建立）
+### 2.2 核心数据表（单一数据源，SQLite / MySQL 34 表同名同结构，各自由 `EnsureSchema` 建立，遵循 H1 数据来源单一性）
 | 表名 | 主键 | 说明 |
 | :--- | :--- | :--- |
-| `Users` | `Name` | 用户账号、PBKDF2 密码哈希、`Role`（`admin`/`dept_admin`/`maintainer`/`observer`/`teacher`/`student`/`disabled`）、`RealName`、唯一 `Code`、`ClassId`、`Phone`、`SessionVersion`、`MustChangePassword`、细粒度 `Permissions` 令牌串 |
-| `Classes` | `Id` | 班级目录（`Id` 编辑时锁定只读防分裂） |
+| `Departments` | `Id` | 院系建制目录（含系统内置 `unassigned` 未分配院系、`Code`、`Name`、`Active`、`SortOrder`） |
+| `AccountDepartments` | `Id` | 账号与院系多对多归属关系（教职工与 `dept_admin` 的唯一院系归属真源；学生院系由 `Classes.DepartmentId` 推导） |
+| `PermissionGrants` | `Id` | 统一细粒度权限授权表（18 项权限注册表、`ScopeType/ScopeId`、`Deny` 优先、`ExpiresAt`、`Source=preset\|manual`，替代已退役的 `Users.Permissions`） |
+| `PendingAdminActions` | `Id` | 高危管理操作双人确认单（建管理员、升权、停用/重设管理员、物理删除、快照回滚等） |
+| `StudentRosters` | `Code` | 新生/在校生学籍花名册（供自助注册自动核验） |
+| `RegistrationReviews` | `AccountId` | 自助注册待审核与学号争议处理队列 |
+| `CredentialIssues` | `Id` | 初始激活口令/管理员重置口令发放与有效期台账 |
+| `UserSessions` | `Id` | 多设备登录会话记录（支持单设备踢下线与全端登出） |
+| `ProfileChangeRequests` | `Id` | 学生/教职工姓名更正审批申请 |
+| `Users` | `Name` | 用户账号、PBKDF2 密码哈希、`Role`（`admin`/`dept_admin`/`maintainer`/`observer`/`teacher`/`student`）、独立生命周期 `Status`（`pending`/`active`/`disabled`/`rejected`/`archived`）、`DisableReason`/`DisabledAt`、`RealName`、唯一 `Code`、`ClassId`、`Phone`、`SessionVersion`、`MustChangePassword` |
+| `Classes` | `Id` | 班级目录（含 `DepartmentId` 外键、`HeadTeacherId` 班主任任命、`Active` 启用标志，`Id` 编辑时锁定只读） |
 | `Buildings` | `Id` | 校园建筑目录与三维坐标（已规范为 `A/B/C座教学楼`、`一公寓`～`五公寓`、`艺体中心`、`学生食堂`、`小食堂`、`田径场`、`篮球场`） |
-| `Rooms` | `Id` | 教室/宿舍/场馆空间，外键关联 `Buildings(Id)`。**教学用房**（排课、利用率、考试周规则）= 教室 / 多媒体教室 / 研讨室 / 自习室；**可预约**（`State.IsBookableRoom`）= 教学楼里的教室 / 多媒体教室 / 研讨室 / 自习室 / 图书馆，笔记本实验室按教室处理，宿舍、场地、艺体中心不可预约。预约、候补、审批通过与候补递补都校验这一口径 |
+| `Rooms` | `Id` | 教室/宿舍/场馆空间，外键关联 `Buildings(Id)`，含 `BookingMode`（`seat` 按座并发 / `exclusive` 独占包场）。**教学用房** = 教室 / 多媒体教室 / 研讨室 / 自习室；**可预约** = 教学楼里的教室 / 多媒体教室 / 研讨室 / 自习室 / 图书馆（考试周仅收归独占教学教室，按座图书馆与自习室仍开放） |
 | `Courses` | `Id` | 课程表，强关联 `Room`、`ClassId`、`TeacherId`，包含 `StartWeek`、`EndWeek`、`WeekType`（`0`=每周、`1`=仅单周、`2`=仅双周） |
-| `Bookings` | `Id` | 教室预约申请（支持单次与周期批量预约，待审核超时时长按动态运营配置自动释放） |
-| `Waitlists` | `Id` | 满员候补队列（原预约取消/拒绝/过期或报修完工时按 FIFO 自动递补并推送通知） |
-| `Repairs` | `Id` | 设施报修工单（支持 `ExpectedEnd` 预计恢复时间、`Category` 故障分类、`Urgency` 紧急程度、`PhotoData` 压缩照片、`Rating`/`Feedback` 完工满意度评价） |
-| `Announcements` | `Id` | 校园公告（支持 `Pinned` 置顶、`TargetScope`/`TargetValue` 全校/年级/班级定向投放、`PublishAt`/`ExpiresAt` 定时发布与过期自动下架） |
+| `Bookings` | `Id` | 教室预约申请（含 `AttendeeCount`、`ReviewReason`、`ReviewedBy`、`ReviewedAt`、`CheckedInAt`；动态待审 TTL 与爽约自动释放） |
+| `BookingEvents` | `Id` | 预约与候补统一状态机审计事件时间线（H4） |
+| `BookingTemplates` | `Id` | 服务端持久化个人常用预约模板（A25） |
+| `Waitlists` | `Id` | 满员候补队列（含 `AttendeeCount`、`OfferedUntil` 确认窗口截止时间、`SkipReason` 透明顺延原因） |
+| `Repairs` | `Id` | 设施报修工单（9 态状态机、处理人 `AssigneeId` 锁定、`AcceptedAt/StartedAt/CompletedAt/ConfirmedAt/ConfirmedBy`、`ImpactScope` 影响粒度、`RatingSource/RatingReply*` 评价闭环、`Version` 乐观锁） |
+| `RepairEvents` | `Id` | 报修工单全生命周期事件时间线 |
+| `RepairMessages` | `Id` | 报修工单报修人/处理人/关注者沟通过程留言 |
+| `RepairFollowers` | `Id` | 重复故障报修关注联动表 |
+| `RepairPhotos` | `Id` | 报修附加故障照与完工现场照（按范围鉴权读取） |
+| `Announcements` | `Id` | 校园公告（多目标 `TargetsJson`、`Status`、`AudienceCount`、`NotifiedAt`、分池 `PinScope/PinExpiresAt`、`RequireConfirm`、`Version`） |
+| `AnnouncementAudiences` | `Id` | 公告发布时冻结的受众快照（§8.6 唯一受众口径） |
+| `AnnouncementReads` | `Id` | 公告详情已读与「确认收到」回执（独立于通知已读） |
 | `EvacuationPlans` | `Id` | 应急疏散演练预案（事发建筑、场景类型、安全集结点、警戒封控半径、备注与创建人） |
-| `CalendarEvents` | `Id` | 校历节假日与考试周（`kind='holiday'` 自动触发当日全校停课、释放教室并通知受影响的预约人；考试日 = `kind='exam'` 事件 ∪ 学期 `examStartWeek` 至末周，前后端同一口径） |
-| `Notifications` | `Id` | 持久化站内通知中心（按收件人保留最近 100 条，支持单条/一键已读） |
+| `CalendarEvents` | `Id` | 校历节假日与考试周（`kind='holiday'` 自动触发当日停课；考试日 = `kind='exam'` ∪ 学期 `examStartWeek` 至末周） |
+| `Notifications` | `Id` | 持久化统一通知中心（含 `RefType/RefId/DedupKey/IsTodo/ResolvedAt/ReadAt/ExpiresAt/Priority`，取消 100 条截断上限，仅清已读且已解决超 90 天历史） |
+| `NotificationPreferences` | `Id` | 个人 5 类别通知渠道偏好与免打扰时段（`critical` 不可屏蔽） |
 | `AuditLogs` | `Id` | 关键写操作与智能问答审计日志（记录操作人、角色、动作、目标、摘要、变更前后 JSON 快照与 NTP 时间，保留最近 2000 条） |
 | `SemesterArchives` | `Id` | 学期只读归档记录（归档学期名、开学日、总周数、课表/预约/报修计数、JSON 汇总与前序保护快照名） |
-| `ApiKeys` | `Id` | 开放数据同步 API 密钥（仅保存前缀与 SHA-256 哈希、权限范围 `read:all`/`read:schedule`/`read:facilities`、启用状态与最近使用时间） |
-| `Meta` | `Key` | 系统元数据（`Value` 均为 `TEXT`）：`version`、`updatedAt`、学期参数、动态运营配置（`ops.*`）及 `IDataProtector` 加密后的 LLM 密钥（`ops.llmApiKeyEnc`） |
+| `ApiKeys` | `Id` | 开放数据同步 API 密钥（仅保存前缀与 SHA-256 哈希、权限范围、启用状态与最近使用时间） |
+| `Meta` | `Key` | 系统元数据（`Value` 均为 `TEXT`）：`version`、`updatedAt`、学期参数、动态运营配置（`ops.*`）、各阶段迁移标记与摘要及 `IDataProtector` 加密后的 LLM 密钥 |
 
-> **一次性迁移键（`Meta`）**：`migration.teachingRoomsV2`（三座教学楼房间表替换，先自动快照并把被删除的旧数据另存为 `snapshots/rooms-v2-removed-*.json`）、`migration.notebookLabsAsClassroom`（笔记本实验室改为教室类型，只改类型）、`migration.announcementAuthorIdBackfilled`（公告作者 id 回填）。新库初始化直接写入新数据并标记迁移已完成。
+> **一次性迁移键（`Meta`）**：`migration.teachingRoomsV2`、`migration.notebookLabsAsClassroom`、`migration.announcementAuthorIdBackfilled`、`migration.stage1OrgStatusApplied`（院系归一化与账号状态独立）、`migration.stage2GrantsApplied`（PermissionGrant 物化）、`migration.stage3BookingModelApplied`（按座/独占模型与爽约豁免）、`migration.stage4RepairWorkflowApplied`（报修 9 态与影响粒度）、`migration.stage5AnnouncementApplied`（存量 `all` 迁为 `allLoggedIn`、受众快照与通知终态回填）。每次阶段迁移前均自动执行 SQLite 快照 + JSON 逻辑备份。
 >
 > **ORM 铁律**：`ICampusDatabase.cs` 按 C# `record` 构造参数顺序与名称映射 SQL 列。新增或修改表字段时，必须同步更新 `SqliteDatabase.cs`、`MySqlDatabase.cs` 的建表/迁移语句以及 `Program.cs` 中对应 `record` 的构造参数。  
 > **外键同步顺序与大小写兼容**：`Store.Save` 采用两阶段同步——先自底向上通过 `DeleteIds<T>` 仅删除确实移除的旧主键行（字符串主键按不区分大小写规范化匹配，避免 MySQL `_ci` 排序规则下误删），再自顶向下通过 `Sync<T>` 执行父子表更新插入，避免外键报错与冗余全表覆写。
@@ -133,29 +151,33 @@ tests/Campus.Tests/           # xUnit 测试（预约审核、问答与只读命
 ### 登录用户业务接口（`RequireAuthorization`）
 | 方法 | 路径 | 角色 / 权限 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/logout` / `/api/profile` / `/api/password` | 任意已登录 | 会话吊销、个人资料维护与强口令修改 |
-| `GET` | `/api/timetable/ics` | 任意已登录 | 导出标准 RFC 5545 `.ics` 完整学期课表（自动跳过法定节假日） |
-| `POST` | `/api/book` / `/api/book/cancel` | 任意已登录 / 本人或管理员 | 单次与周期预约（受动态运营规则约束，房间须在可预约范围内，否则返回「只有教室、自习室、研讨室和图书馆可以预约」）、取消预约并自动递补候补队列；已结束的预约不能再取消 |
-| `POST` | `/api/waitlist` / `/api/waitlist/cancel` | 任意已登录 / 本人或管理员 | 满员候补登记与取消 |
-| `POST` | `/api/repair` / `/api/repair/rate` | 任意已登录 / 提交人或管理员 | 设施报修（分类/紧急度/压缩照片/重复提醒）与完工 1–5 星满意度评价 |
-| `GET` | `/api/repair/photo?id=` | 提交人 / `repair:manage` / `analytics:read` | 按需读取报修现场照片（`/api/state` 只下发 `hasPhoto`，不再携带 `PhotoData`；无权或不存在均返回 404） |
-| `POST` | `/api/notification/read` | 任意已登录 | 站内通知单条/一键已读 |
-| `POST` | `/api/announce` / `/update` / `/delete` | teacher / admin（或作者） | 校园公告分级定向投放、定时上下架、置顶编辑与删除；教师只能投放到本人授课的班级 |
-| `POST` | `/api/evacuation/plan` / `/delete` | teacher / admin | 应急疏散演练预案增改删 |
+| `GET` | `/api/session` | 公开 / 已登录 | 返回登录态、账号生命周期状态、`latestAppVersion`、活跃会话与权限摘要 |
+| `POST` | `/api/logout` / `/api/profile` / `/api/password` | 任意已登录 | 会话吊销（支持单设备踢下线与全端登出）、个人资料/姓名更正申请与强口令修改 |
+| `GET` | `/api/timetable/ics` | 任意已登录 | 导出标准 RFC 5545 `.ics` 完整学期课表（跳过法定节假日，并合并本人有效预约与候补） |
+| `GET` | `/api/teacher/my-classes` | 班主任 / 教师 | 返回本人任班主任班级清单、本班学生联系方式（查联系方式入审计）与待处理异常 |
+| `POST` | `/api/book` / `/book/update` / `/book/cancel` / `/book/template` | 任意已登录（非 `observer`） | 按座/独占统一预约、原地改期/签到/提前结束/催审、取消并释放候补、服务端个人模板管理 |
+| `POST` | `/api/waitlist` / `/waitlist/confirm` / `/waitlist/cancel` | 任意已登录（非 `observer`） | 满员候补登记、限时确认/放弃递补（自动清同时间重叠候补）与取消 |
+| `POST` | `/api/repair` / `/repair/action` / `/repair/rate` | 任意已登录（非 `observer`） | 设施报修（5次/小时限流与重复关注引导）、关注/留言/补图/取消/验收确认/重开、报修人本人评价与处理人回应/管理员作废 |
+| `GET` | `/api/repair/photo?id=&photoId=` | 报修人 / 关注者 / 范围命中专员 / `admin` | 按工单可见范围鉴权读取主图与附加照片（无权或不存在均返回 `404`） |
+| `GET` / `POST` | `/api/notification/list` / `/notification/read` / `/notification/preference` | 任意已登录 | 严格限本人的通知中心分页（「待办/全部」+ 类别筛选）、标已读、5 类别偏好与免打扰读写 |
+| `POST` | `/api/announce` / `/announce/update` / `/announce/delete` / `/announce/action` | 按四参权限（`detail` 支持访客读 `public`） | 多目标定向定时公告、分池置顶与到期、受众预览、直链详情（无权 `404`）、详情已读/确认收到、按班未读统计、限频催读与下架撤回 |
+| `POST` | `/api/evacuation/plan` / `/delete` | `evac:run`（含范围） | 应急疏散演练预案增改删 |
 
 ### 管理与企业级运维接口（`/api/admin/*`）
 | 方法 | 路径 | 权限 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/admin/time/calibrate` | `admin` | 立即触发后端 NTP 标准时间校准 |
 | `POST` | `/api/admin/semester` / `/calendar` / `/calendar/delete` | `admin` | 学期配置、节假日停课与校历事件增改删 |
-| `POST` | `/api/admin/user` / `/user/delete` / `/role` / `/user/reset-password` / `/user/permissions` | `admin` | 账号维护、引用保护删除、密码重置与 E3 细粒度 RBAC 权限配置 |
-| `POST` / `GET` | `/api/admin/import-users` / `/import-users/export/{token}` | `admin` | 批量注册师生（导入前自动创建快照、用后即焚初始密码 CSV 导出） |
-| `POST` | `/api/admin/class` / `/building` / `/room` 及对应 `/delete` | `admin` | 班级、建筑与教室全权增改删（均含引用保护） |
-| `POST` | `/api/admin/course` / `/course/delete` / `/import` | `admin` / `course:write`（导入仅 `admin`） | 排课增改删与批量导入分发（批量导入前自动生成快照） |
-| `POST` | `/api/admin/booking` / `/api/admin/booking/batch` / `/api/admin/repair` | `admin` / `booking:approve` 或 `repair:handle` | 预约审核（拒绝自动递补候补）与报修处置 |
-| `GET` | `/api/admin/analytics` / `/analytics/export` | `admin` / `analytics:read` | E1 多维统计报表 JSON 与 UTF-8 CSV 导出 |
-| `GET` | `/api/admin/audit` | `admin` / `audit:read` | E2 全链路操作与智能问答审计日志检索 |
-| `GET` / `POST` | `/api/admin/backups` / `/backup` / `/backup/download/{name}` / `/backup/restore` | `admin` | E4 SQLite 在线 WAL 安全热快照列表、创建、下载与事务级回滚（回滚前自动生成 `pre-restore` 保护快照；快照先复制为临时文件再迁移加载，原快照文件不被改动） |
+| `POST` | `/api/admin/department` | `admin` | 院系建制增改与启用停用管理 |
+| `POST` | `/api/admin/user` / `/user/profile` / `/user/status` / `/user/delete` / `/role` / `/user/reset-password` / `/user/permissions` | `admin` / 范围 `account:*` / `permission:grant` | 账号全生命周期（状态停用恢复影响预览、两级删除、强核验改密与凭证台账、四参 Grant 授权与院系委派） |
+| `POST` | `/api/admin/student-roster` / `/pending-action` | `admin` / 范围 `account:review\|import` | 新生学籍花名册导入、注册核验审批与高危操作双人确认单处理 |
+| `POST` / `GET` | `/api/admin/import-users` / `/import-users/export/{token}` | `admin` / 范围 `account:import` | 批量注册师生（导入前快照、跨院拦截、用后即焚初始密码 CSV 导出） |
+| `POST` | `/api/admin/class` / `/building` / `/room` 及对应 `/delete` | `admin` / 范围 `class:manage` | 班级（含班主任任命与院系重划预览）、建筑与教室全权增改删 |
+| `POST` | `/api/admin/course` / `/course/delete` / `/import` | `admin` / 范围 `course:write` | 排课增改删与批量导入分发（批量导入前自动生成快照） |
+| `POST` | `/api/admin/booking` / `/api/admin/booking/batch` / `/api/admin/repair` | `admin` / 范围 `booking:approve` 或 `repair:manage` | 预约范围审批/撤销/批量审核、报修原子接单/开工/延期/挂起/恢复/完工/驳回/派单/转派/退回工单池 |
+| `GET` | `/api/admin/analytics` / `/analytics/export` | `admin` / 范围 `analytics:read` | E1 多维统计报表 JSON 与 UTF-8 CSV 导出（按权限范围脱敏） |
+| `GET` | `/api/admin/audit` | `admin` / 范围 `audit:read` | E2 全链路操作与智能问答审计日志检索 |
+| `GET` / `POST` | `/api/admin/backups` / `/backup` / `/backup/download/{name}` / `/backup/restore` | `admin`（回滚需双人确认） | E4 SQLite 在线 WAL 安全热快照与 C15 安全域隔离回滚（不回滚密码/状态/授权/审计/密钥） |
 | `GET` / `POST` | `/api/admin/archives` / `/semester/archive` | `admin` | E5 历史学期归档列表与一键封存/新学期初始化 |
 | `GET` / `POST` | `/api/admin/api-keys` / `/api-key` / `/api-key/delete` | `admin` | E6 开放同步只读 API 密钥管理（明文仅签发时返回一次） |
 | `GET` / `POST` | `/api/admin/config` | `admin` | E7 动态运营规则与只读 LLM 加密配置中心 |

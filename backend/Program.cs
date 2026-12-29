@@ -963,17 +963,56 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
 
     var bookingById = s.Bookings.DistinctBy(b => b.Id).ToDictionary(b => b.Id);
     var waitlistById = s.Waitlists.DistinctBy(w => w.Id).ToDictionary(w => w.Id);
-    var userNotifications = isSigned
+    var myAllNotifs = isSigned
         ? s.Notifications
             .Where(n => string.Equals(n.Recipient, u!.Name, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(n => n.Created)
-            .Select(n => new {
-                n.Id, n.Recipient, n.Kind, n.Title, n.Body, n.TargetPage, n.TargetId, n.IsRead, n.Created,
-                expired = State.NotificationExpired(n, bookingById, waitlistById, now)
-            })
-            .ToArray()
+            .ToList()
         : [];
-    var unreadCount = userNotifications.Count(n => n.IsRead == 0 && !n.expired);
+    var unreadCount = myAllNotifs.Count(n => State.IsNotificationActiveUnread(n, bookingById, waitlistById, now));
+    var todoUnreadCount = myAllNotifs.Count(n => State.IsNotificationActiveTodo(n, bookingById, waitlistById, now));
+    var userNotifications = myAllNotifs
+        .Take(80)
+        .UnionBy(myAllNotifs.Where(n => State.IsNotificationActiveTodo(n, bookingById, waitlistById, now)), n => n.Id)
+        .OrderByDescending(n => n.Created)
+        .Select(n => {
+            var exp = State.NotificationExpired(n, bookingById, waitlistById, now);
+            return new {
+                n.Id,
+                n.Recipient,
+                n.Kind,
+                n.Title,
+                n.Body,
+                n.TargetPage,
+                n.TargetId,
+                n.IsRead,
+                n.Created,
+                n.RefType,
+                n.RefId,
+                isTodo = n.IsTodo != 0,
+                n.ResolvedAt,
+                n.ReadAt,
+                n.Priority,
+                expired = exp,
+                activeUnread = State.IsNotificationActiveUnread(n, bookingById, waitlistById, now),
+                activeTodo = State.IsNotificationActiveTodo(n, bookingById, waitlistById, now)
+            };
+        })
+        .ToArray();
+    var notificationsTotal = myAllNotifs.Count;
+    var notificationPreferencesView = isSigned
+        ? State.NotificationCategories.Select(cat => {
+            var pref = s.GetNotificationPreference(u!.Name, cat);
+            return new {
+                category = pref.Category,
+                inAppEnabled = pref.InAppEnabled != 0,
+                pushEnabled = pref.PushEnabled != 0,
+                emailEnabled = pref.EmailEnabled != 0,
+                quietStart = pref.QuietStart,
+                quietEnd = pref.QuietEnd
+            };
+        }).ToArray()
+        : [];
 
     var rawWeek = s.WeekOfDate(today);
     var activeWeek = Math.Clamp(rawWeek, 1, s.TotalWeeks);
@@ -983,13 +1022,29 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
     var todayExam = s.ExamOn(today);
     var todayEvents = s.EventsOn(today).Select(e => new { e.Id, e.Title, e.StartDate, e.EndDate, e.Kind }).ToArray();
 
-    var userGrade = isSigned && !string.IsNullOrEmpty(u!.ClassId)
-        ? (s.Classes.FirstOrDefault(cl => string.Equals(cl.Id, u.ClassId, StringComparison.OrdinalIgnoreCase))?.Grade ?? "")
-        : "";
+    var annAudCounts = s.AnnouncementAudiences
+        .GroupBy(x => x.AnnouncementId, StringComparer.OrdinalIgnoreCase)
+        .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+    var annReadsByAnn = s.AnnouncementReads
+        .GroupBy(x => x.AnnouncementId, StringComparer.OrdinalIgnoreCase)
+        .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+
     var announcementsView = s.Announcements
+        .Where(a => s.CanViewAnnouncement(isSigned ? u : null, a, now))
         .Select(a => {
             var schedStatus = State.AnnouncementScheduleStatus(a, now);
+            var effStatus = s.EffectiveAnnouncementStatus(a, now);
             var mine = isSigned && !string.IsNullOrEmpty(a.AuthorId) && string.Equals(a.AuthorId, u!.Name, StringComparison.OrdinalIgnoreCase);
+            var canManage = isSigned && (isAdmin || mine || s.CanManageExistingAnnouncementScope(u, a, now));
+            var aidStr = a.Id.ToString();
+            var targets = State.EffectiveAnnouncementTargets(a);
+            annReadsByAnn.TryGetValue(aidStr, out var rList);
+            var myRead = isSigned && rList != null
+                ? rList.FirstOrDefault(r => string.Equals(r.AccountId, u!.Name, StringComparison.OrdinalIgnoreCase))
+                : null;
+            int audTotal = annAudCounts.TryGetValue(aidStr, out var ac) ? ac : a.AudienceCount;
+            int readCnt = rList?.Count ?? 0;
+            int confirmCnt = rList?.Count(r => !string.IsNullOrEmpty(r.ConfirmedAt)) ?? 0;
             return new {
                 a.Id,
                 a.Title,
@@ -1001,17 +1056,23 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
                 AuthorId = isAdmin || mine ? a.AuthorId : "",
                 a.TargetScope,
                 a.TargetValue,
+                targets = targets.Select(t => new { targetType = t.TargetType, targetIds = t.TargetIds }).ToArray(),
+                status = effStatus,
                 a.PublishAt,
                 a.ExpiresAt,
+                pinScope = string.IsNullOrWhiteSpace(a.PinScope) ? State.DefaultPinScopeForTargets(targets) : a.PinScope,
+                pinExpiresAt = a.PinExpiresAt,
+                requireConfirm = a.RequireConfirm != 0,
+                version = a.Version,
+                audienceCount = canManage ? audTotal : 0,
+                readCount = canManage ? readCnt : 0,
+                confirmedCount = canManage ? confirmCnt : 0,
+                readByMe = myRead != null,
+                confirmedByMe = myRead != null && !string.IsNullOrEmpty(myRead.ConfirmedAt),
+                canManage,
                 scheduleStatus = schedStatus,
                 mine
             };
-        })
-        .Where(a => {
-            if (isAdmin) return true;
-            if (a.mine) return true;
-            if (a.scheduleStatus != "已发布") return false;
-            return s.AnnouncementMatchesUserScoped(a.TargetScope, a.TargetValue, isSigned ? u : null, userGrade);
         })
         .OrderByDescending(a => a.Pinned)
         .ThenByDescending(a => a.Created)
@@ -1253,7 +1314,11 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
         classId = isSigned ? u!.ClassId : "",
         phone = (isSigned || isPendingSigned) ? u!.Phone : "",
         notifications = userNotifications,
+        notificationsTotal,
         unreadNotifications = unreadCount,
+        todoUnreadCount,
+        notificationPreferences = notificationPreferencesView,
+        stage5MigrationSummary = isAdmin ? (s.GetMeta("migration.stage5Summary") ?? "") : null,
         s.Buildings,
         s.Rooms,
         courses,
@@ -2041,6 +2106,7 @@ app.MapPost(ApiRoutes.BookCancel, (CancelBookingInput f, HttpContext c) => {
                     && itemSt is "待审核" or "已通过" or "需补充说明"
                     && !State.BookingEnded(item, now)) {
                     s.Bookings[k] = item with { Status = "已取消", ReviewReason = reason };
+                    s.ResolveTodoNotifications("booking", item.Id.ToString(), now);
                     s.RecordBookingEvent("booking", item.Id, "cancel", itemSt, "已取消", callerName, caller?.Role ?? "", reason, now);
                     freedSlots.Add((item.Room, item.Date));
                     cancelledCount++;
@@ -2069,6 +2135,7 @@ app.MapPost(ApiRoutes.BookCancel, (CancelBookingInput f, HttpContext c) => {
                 endedEarly = true;
             } else {
                 s.Bookings[i] = b with { Status = "已取消", ReviewReason = reason };
+                s.ResolveTodoNotifications("booking", b.Id.ToString(), now);
                 s.RecordBookingEvent("booking", b.Id, "cancel", effStatus, "已取消", callerName, caller?.Role ?? "", reason, now);
             }
             freedSlots.Add((b.Room, b.Date));
@@ -2235,6 +2302,7 @@ app.MapPost(ApiRoutes.WaitlistCancel, (IdInput f, HttpContext c) => db.Change(s 
     var w = s.Waitlists[i];
     var prevSt = w.Status;
     s.Waitlists[i] = w with { Status = "已取消", OfferedUntil = "" };
+    s.ResolveTodoNotifications("waitlist", w.Id.ToString(), now);
     s.RecordBookingEvent("waitlist", w.Id, "waitlist_cancel", prevSt, "已取消", caller, callerAcc?.Role ?? "", "主动取消候补", now);
     s.PromoteWaitlistForRoomDate(w.Room, w.Date, now);
 })).RequireAuthorization();
@@ -2370,6 +2438,7 @@ app.MapPost(ApiRoutes.RepairAction, (RepairActionInput f, HttpContext c) => {
                 var reason = (f.Reason ?? "").Trim();
                 Store.Check(reason.Length <= 300, "取消说明不能超过 300 字");
                 s.Repairs[i] = cur with { Status = "已取消", StatusReason = reason, Version = cur.Version + 1 };
+                s.ResolveTodoNotifications("repair", cur.Id.ToString(), now);
                 s.RecordRepairEvent(cur.Id, "cancel", cur.Status, "已取消", caller.Name, caller.Role, reason.Length > 0 ? reason : "报修人主动取消", now);
                 s.NotifyRepairStakeholders(cur, $"报修工单已取消（{loc}）", $"工单「{loc} · {cur.Note}」已被取消{(reason.Length > 0 ? $"（说明：{reason}）" : "")}。", excludeUser: caller.Name);
                 s.SweepAndPromoteAllWaitlists(now);
@@ -2385,6 +2454,7 @@ app.MapPost(ApiRoutes.RepairAction, (RepairActionInput f, HttpContext c) => {
                     ConfirmedBy = caller.Name,
                     Version = cur.Version + 1
                 };
+                s.ResolveTodoNotifications("repair", cur.Id.ToString(), now);
                 s.RecordRepairEvent(cur.Id, "confirm", "待验收", "已完成", caller.Name, caller.Role, "确认修复完工验收通过", now);
                 s.NotifyRepairStakeholders(s.Repairs[i], $"报修工单已确认验收（{loc}）", $"工单「{loc} · {cur.Note}」已确认修复完成。", excludeUser: caller.Name);
                 s.RecordAudit(caller.Name, caller.Role, "repair.confirm", "repair", cur.Id.ToString(), $"确认报修工单完工验收「{loc}」");
@@ -2489,28 +2559,78 @@ app.MapPost(ApiRoutes.RepairRate, (RepairRateInput f, HttpContext c) => {
     return Results.Ok(resp ?? new { ok = true });
 }).RequireAuthorization();
 
-const int MaxPinnedAnnouncements = State.MaxPinnedAnnouncements;
-
-static (string Scope, string Value, string PubAt, string ExpAt) ValidateAnnouncementTargeting(
-    State s, string? rawScope, string? rawValue, string? rawPub, string? rawExp) {
-    var scope = string.IsNullOrWhiteSpace(rawScope) ? "all" : rawScope.Trim().ToLowerInvariant();
-    if (scope == "allloggedin") scope = "all";
-    Store.Check(
-        scope is "all" or "public" or "department" or "grade" or "class",
-        "投放范围须为 all（全校登录师生）、public（公开访客）、department（指定院系）、grade（指定年级）或 class（指定班级）");
-    var val = (rawValue ?? "").Trim();
-    if (scope is "all" or "public") {
-        val = "";
-    } else if (scope == "department") {
-        var dept = s.ResolveAssignableDepartmentStrict(val);
-        val = dept.Id;
-    } else if (scope == "grade") {
-        Store.Check(val.Length is >= 2 and <= 32, "定向年级不能为空（例如 2023 或 2024）");
-    } else if (scope == "class") {
-        var resolved = s.ResolveClass(val);
-        Store.Check(resolved != null && resolved.Active == 1, $"定向班级不存在或已停用：{val}");
-        val = resolved!.Id;
+static (AnnouncementTarget[] Targets, string PrimaryScope, string PrimaryValue, string PublishAt, string ExpiresAt) ValidateAnnouncementTargeting(
+    State s,
+    AnnouncementTarget[]? rawTargets,
+    string? rawScope,
+    string? rawValue,
+    string? rawPub,
+    string? rawExp) {
+    var inputList = new List<AnnouncementTarget>();
+    if (rawTargets != null && rawTargets.Length > 0) {
+        inputList.AddRange(rawTargets);
+    } else {
+        var sc = State.NormalizeAnnouncementTargetType(rawScope);
+        Store.Check(!string.IsNullOrEmpty(sc), "投放范围须为 allLoggedIn（全校登录师生）、public（公开访客）、department（院系）、grade（年级）、class（班级）或 role（角色）");
+        var v = (rawValue ?? "").Trim();
+        var ids = sc is "allLoggedIn" or "public" || string.IsNullOrEmpty(v)
+            ? Array.Empty<string>()
+            : v.Split([',', '，', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        inputList.Add(new AnnouncementTarget(sc, ids));
     }
+
+    var validGrades = s.Classes
+        .Where(c => c.Active == 1 && !string.IsNullOrWhiteSpace(c.Grade))
+        .Select(c => c.Grade.Trim())
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToDictionary(g => g, g => g, StringComparer.OrdinalIgnoreCase);
+
+    var merged = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+    foreach (var item in inputList) {
+        var kind = State.NormalizeAnnouncementTargetType(item.TargetType);
+        Store.Check(!string.IsNullOrEmpty(kind), $"不支持的公告投放目标类型：{item.TargetType}");
+        if (kind is "public" or "allLoggedIn") {
+            merged[kind] = [];
+            continue;
+        }
+        var rawIds = (item.TargetIds ?? []).Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        Store.Check(rawIds.Length > 0, $"投放目标「{kind}」至少需要选择一项具体对象");
+        if (!merged.TryGetValue(kind, out var bucket)) merged[kind] = bucket = [];
+        foreach (var id in rawIds) {
+            switch (kind) {
+                case "department": {
+                    var dept = s.ResolveAssignableDepartmentStrict(id);
+                    if (!bucket.Contains(dept.Id, StringComparer.OrdinalIgnoreCase)) bucket.Add(dept.Id);
+                    break;
+                }
+                case "class": {
+                    var cls = s.ResolveClass(id);
+                    Store.Check(cls != null && cls.Active == 1, $"定向班级不存在或已停用：{id}");
+                    if (!bucket.Contains(cls!.Id, StringComparer.OrdinalIgnoreCase)) bucket.Add(cls.Id);
+                    break;
+                }
+                case "grade": {
+                    // B16: 年级必须严格命中现有在册班级 Grade 去重值，禁止自由文本拼写失误
+                    var cleanGrade = id.TrimEnd('级');
+                    if (validGrades.TryGetValue(id, out var canonical) || validGrades.TryGetValue(cleanGrade, out canonical)) {
+                        if (!bucket.Contains(canonical, StringComparer.OrdinalIgnoreCase)) bucket.Add(canonical);
+                    } else {
+                        var choices = validGrades.Count > 0 ? $"（当前可选年级：{string.Join("、", validGrades.Values.OrderBy(x => x))}）" : "（当前暂无有效在册年级）";
+                        throw new InvalidDataException($"目标年级「{id}」不在在册班级年级列表中，请从下拉列表选择{choices}");
+                    }
+                    break;
+                }
+                case "role": {
+                    var normRole = id.ToLowerInvariant();
+                    Store.Check(State.ValidRoles.Contains(normRole), $"无效的目标角色：{id}");
+                    if (!bucket.Contains(normRole, StringComparer.OrdinalIgnoreCase)) bucket.Add(normRole);
+                    break;
+                }
+            }
+        }
+    }
+    Store.Check(merged.Count > 0, "请至少指定一个公告投放目标");
+    var normalized = merged.Select(kv => new AnnouncementTarget(kv.Key, kv.Value.ToArray())).ToArray();
 
     string pubStr = "";
     DateTimeOffset pubDt = default;
@@ -2529,113 +2649,252 @@ static (string Scope, string Value, string PubAt, string ExpAt) ValidateAnnounce
     if (pubStr.Length > 0 && expStr.Length > 0) {
         Store.Check(expDt > pubDt, "自动下架时间必须晚于定时发布时间");
     }
-    return (scope, val, pubStr, expStr);
+    var primaryScope = normalized.Length == 1 ? normalized[0].TargetType : "multi";
+    var primaryValue = normalized.Length == 1 && normalized[0].TargetIds.Length == 1
+        ? normalized[0].TargetIds[0]
+        : (normalized.Length == 1 ? string.Join(",", normalized[0].TargetIds) : "");
+    return (normalized, primaryScope, primaryValue, pubStr, expStr);
 }
 
-// B17 + §8.3 + §8.6: 统一通过四参数 HasPermission 校验公告投放范围与置顶权限（绝不只拦 teacher）
-static void EnsureAnnouncementPublishPermission(State s, Account? u, string scope, string targetVal, bool checkPin, DateTimeOffset now) {
+// B17 + §8.3 + §8.6: 统一通过四参数 HasPermission 校验多目标公告投放权限与置顶池权限
+static string EnsureAnnouncementTargetsPermission(
+    State s, Account? u, IReadOnlyList<AnnouncementTarget> targets, bool checkPin, string? requestedPinScope, DateTimeOffset now) {
     Store.Permit(u != null && u.IsActive, "当前账号未启用，无权发布或修改公告");
-    var (pinScopeType, pinScopeId) = scope switch {
-        "department" => ("department", targetVal),
-        "class" => ("class", targetVal),
-        _ => ("global", "")
-    };
-    switch (scope) {
-        case "public":
-            Store.Permit(s.HasPermission(u, "announce:public", "global", "", now), "无权发布公开访客可见公告（需 announce:public 全局授权）");
-            break;
-        case "all":
-            Store.Permit(s.HasPermission(u, "announce:all", "global", "", now), "无权发布全校广播公告（院系管理员与班级授权仅限本院或本班范围）");
-            break;
-        case "grade":
-            Store.Permit(
-                s.HasPermission(u, "announce:all", "global", "", now) || s.HasPermission(u, "announce:write", "global", "", now),
-                "无权发布跨院系全年级公告（请按所属院系或具体班级定向发布）");
-            break;
-        case "department":
-            Store.Permit(s.HasPermission(u, "announce:write", "department", targetVal, now), "无权向该院系发布公告");
-            break;
-        case "class":
-            Store.Permit(s.HasPermission(u, "announce:write", "class", targetVal, now), "无权向该班级发布公告（仅本院管理员、班主任或任课教师可发）");
-            break;
+    Store.Permit(u!.Role != "observer", "只读观察员不可发布或修改公告");
+    foreach (var t in targets) {
+        switch (t.TargetType) {
+            case "public":
+                Store.Permit(s.HasPermission(u, "announce:public", "global", "", now), "无权发布公开访客可见公告（需 announce:public 全局授权）");
+                break;
+            case "allLoggedIn":
+                Store.Permit(s.HasPermission(u, "announce:all", "global", "", now), "无权发布全校师生广播公告（需 announce:all 全局授权）");
+                break;
+            case "grade":
+            case "role":
+                Store.Permit(
+                    s.HasPermission(u, "announce:all", "global", "", now) || s.HasPermission(u, "announce:write", "global", "", now),
+                    "无权发布跨院系全年级或按角色定向公告（请按所属院系或具体班级定向发布）");
+                break;
+            case "department":
+                foreach (var did in t.TargetIds) {
+                    Store.Permit(s.HasPermission(u, "announce:write", "department", did, now), $"无权向院系「{s.DepartmentLabel(did)}」发布公告");
+                }
+                break;
+            case "class":
+                foreach (var cid in t.TargetIds) {
+                    Store.Permit(s.HasPermission(u, "announce:write", "class", cid, now), $"无权向班级「{s.ClassLabel(cid)}」发布公告（仅本院管理员、班主任、任课教师或被授予该班权限者可发）");
+                }
+                break;
+        }
     }
+    var pinScope = string.IsNullOrWhiteSpace(requestedPinScope) ? State.DefaultPinScopeForTargets(targets) : requestedPinScope.Trim();
     if (checkPin) {
-        Store.Permit(s.HasPermission(u, "announce:pin", pinScopeType, pinScopeId, now), "当前账号无权在该投放范围内置顶公告");
+        var (pinType, pinId) = State.ParsePinScope(pinScope);
+        Store.Permit(s.HasPermission(u, "announce:pin", pinType, pinId, now), "当前账号无权在该置顶池内设置置顶公告");
     }
+    return pinScope;
 }
 
-app.MapPost(ApiRoutes.Announce, (AnnounceInput f, HttpContext c) => db.Change(s => {
-    var now = CampusClock.Now;
-    var authorId = c.User.Identity!.Name!;
-    var authorUser = s.FindUser(authorId);
-    Store.Permit(s.HasPermission(authorUser, "announce:write", "any", "", now)
-        || s.HasPermission(authorUser, "announce:all", "global", "", now)
-        || s.HasPermission(authorUser, "announce:public", "global", "", now),
-        "当前账号无公告发布权限");
-    Store.Text(f.Title, max: 300, label: "公告标题");
-    Store.Text(f.Body, max: s.AnnouncementMaxChars, label: "公告正文");
-    var (scope, targetVal, pubStr, expStr) = ValidateAnnouncementTargeting(s, f.TargetScope, f.TargetValue, f.PublishAt, f.ExpiresAt);
-    int pinned = f.Pinned != 0 ? 1 : 0;
-    EnsureAnnouncementPublishPermission(s, authorUser, scope, targetVal, checkPin: pinned == 1, now);
-    var authorDisplay = authorUser != null && !string.IsNullOrWhiteSpace(authorUser.RealName) ? authorUser.RealName : authorId;
-    var annId = Guid.NewGuid();
-    if (pinned == 1) {
-        Store.Check(s.Announcements.Count(a => a.Pinned == 1 && State.AnnouncementScheduleStatus(a, now) != "已下架") < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
+static string ResolvePinExpiresAt(string? rawPinExpiresAt, string pubStr, DateTimeOffset now) {
+    var baseTime = CampusClock.TryParseExpectedEnd(pubStr, out var pubDt) && pubDt > now ? pubDt : now;
+    if (string.IsNullOrWhiteSpace(rawPinExpiresAt)) {
+        return baseTime.AddDays(State.DefaultPinDays).ToString("O", CultureInfo.InvariantCulture);
     }
-    var ann = new Announcement(annId, f.Title.Trim(), f.Body.Trim(), authorDisplay, now, pinned, authorId, scope, targetVal, pubStr, expStr);
-    s.Announcements.Add(ann);
-    s.RecordAudit(authorId, authorUser?.Role ?? "teacher", "announce.create", "announcement", annId.ToString(), $"发布公告《{ann.Title}》（范围：{scope}{(string.IsNullOrEmpty(targetVal) ? "" : ":" + targetVal)}）");
+    Store.Check(CampusClock.TryParseExpectedEnd(rawPinExpiresAt, out var parsed), "置顶到期时间格式无效，请使用 yyyy-MM-dd HH:mm");
+    Store.Check(parsed > baseTime, "置顶到期时间必须晚于发布时间");
+    Store.Check(parsed <= baseTime.AddDays(State.MaxPinDays), $"单次置顶最长不超过 {State.MaxPinDays} 天");
+    return parsed.ToString("O", CultureInfo.InvariantCulture);
+}
 
-    if (State.AnnouncementScheduleStatus(ann, now) == "已发布") {
-        s.NotifyAnnouncement(ann);
-    }
-})).RequireAuthorization();
+app.MapPost(ApiRoutes.Announce, (AnnounceInput f, HttpContext c) => {
+    object? resp = null;
+    db.Change(s => {
+        var now = CampusClock.Now;
+        var authorId = c.User.Identity!.Name!;
+        var authorUser = s.FindUser(authorId);
+        Store.Permit(s.HasPermission(authorUser, "announce:write", "any", "", now)
+            || s.HasPermission(authorUser, "announce:all", "global", "", now)
+            || s.HasPermission(authorUser, "announce:public", "global", "", now),
+            "当前账号无公告发布权限");
+        Store.Text(f.Title, max: 300, label: "公告标题");
+        Store.Text(f.Body, max: s.AnnouncementMaxChars, label: "公告正文");
 
-app.MapPost(ApiRoutes.AnnounceUpdate, (AnnounceUpdateInput f, HttpContext c) => db.Change(s => {
-    var now = CampusClock.Now;
-    var i = s.Announcements.FindIndex(a => a.Id == f.Id);
-    Store.Check(i >= 0, "公告不存在");
-    var cur = s.Announcements[i];
-    var caller = c.User.Identity?.Name ?? "";
-    var callerUser = s.FindUser(caller);
-    bool isAuthor = !string.IsNullOrEmpty(cur.AuthorId) && string.Equals(cur.AuthorId, caller, StringComparison.OrdinalIgnoreCase);
-    bool canManageScope = s.CanManageExistingAnnouncementScope(callerUser, cur, now);
-    Store.Permit(isAuthor || canManageScope, "仅原发布人或所属范围管理员可编辑该公告");
+        var (targets, primaryScope, primaryVal, pubStr, expStr) = ValidateAnnouncementTargeting(
+            s, f.Targets, f.TargetScope, f.TargetValue, f.PublishAt, f.ExpiresAt);
+        int pinned = f.Pinned != 0 ? 1 : 0;
+        var pinScope = EnsureAnnouncementTargetsPermission(s, authorUser, targets, checkPin: pinned == 1, f.PinScope, now);
+        bool isDraft = f.IsDraft == true;
+        bool hasPublic = targets.Any(t => string.Equals(t.TargetType, "public", StringComparison.OrdinalIgnoreCase));
 
-    var nextTitle = f.Title != null ? f.Title.Trim() : cur.Title;
-    var nextBody = f.Body != null ? f.Body.Trim() : cur.Body;
-    Store.Text(nextTitle, max: 300, label: "公告标题");
-    Store.Text(nextBody, max: s.AnnouncementMaxChars, label: "公告正文");
-    int nextPinned = f.Pinned.HasValue ? (f.Pinned.Value != 0 ? 1 : 0) : cur.Pinned;
+        // B16: 发布前强制复核目标受众非零并明确指出零受众目标
+        var preview = s.PreviewAnnouncementAudience(targets, authorId, now);
+        if (!isDraft) {
+            Store.Check(preview.ZeroTargets.Length == 0, $"存在无受众目标，已拦截发布：{string.Join("、", preview.ZeroTargets)}");
+            Store.Check(hasPublic || preview.Total > 0, "预计通知受众为 0 人，已拦截发布，请检查目标范围");
+        }
 
-    var (scope, targetVal, pubStr, expStr) = ValidateAnnouncementTargeting(
-        s,
-        f.TargetScope ?? cur.TargetScope,
-        f.TargetValue ?? cur.TargetValue,
-        f.PublishAt ?? cur.PublishAt,
-        f.ExpiresAt ?? cur.ExpiresAt);
+        string pinExpStr = "";
+        if (pinned == 1) {
+            int poolLimit = State.PinPoolLimit(pinScope);
+            Store.Check(s.CountActivePinsInPool(pinScope, now) < poolLimit, $"当前置顶池（{pinScope}）最多同时置顶 {poolLimit} 条公告，请先取消其他置顶公告");
+            pinExpStr = ResolvePinExpiresAt(f.PinExpiresAt, pubStr, now);
+        }
 
-    bool scopeChanged = scope != cur.TargetScope || !string.Equals(targetVal, cur.TargetValue, StringComparison.OrdinalIgnoreCase);
-    bool newlyPinned = nextPinned == 1 && cur.Pinned == 0;
-    // C11: 原作者在被收回 announce:write 后仍保留对本人已发公告的内容更正、取消置顶与下架权；扩大/变更范围或新设置顶才要求对应有效授权
-    if (!isAuthor || scopeChanged || newlyPinned) {
-        EnsureAnnouncementPublishPermission(s, callerUser, scope, targetVal, checkPin: newlyPinned, now);
-    }
-    if (nextPinned == 1) {
-        Store.Check(s.Announcements.Count(a => a.Id != cur.Id && a.Pinned == 1 && State.AnnouncementScheduleStatus(a, now) != "已下架") < MaxPinnedAnnouncements, $"最多同时置顶 {MaxPinnedAnnouncements} 条公告，请先取消其他置顶公告");
-    }
-    s.Announcements[i] = cur with {
-        Title = nextTitle,
-        Body = nextBody,
-        Pinned = nextPinned,
-        TargetScope = scope,
-        TargetValue = targetVal,
-        PublishAt = pubStr,
-        ExpiresAt = expStr
-    };
-    s.NotifyAnnouncementEdit(cur, s.Announcements[i], now);
-    s.RecordAudit(caller, callerUser?.Role ?? "teacher", "announce.update", "announcement", cur.Id.ToString(), $"更新公告《{nextTitle}》");
-})).RequireAuthorization();
+        var authorDisplay = authorUser != null && !string.IsNullOrWhiteSpace(authorUser.RealName) ? authorUser.RealName : authorId;
+        var annId = Guid.NewGuid();
+        string initialStatus = isDraft
+            ? "draft"
+            : (CampusClock.TryParseExpectedEnd(pubStr, out var pubDt) && pubDt > now ? "scheduled" : "published");
+        var ann = new Announcement(
+            annId,
+            f.Title.Trim(),
+            f.Body.Trim(),
+            authorDisplay,
+            now,
+            pinned,
+            authorId,
+            primaryScope,
+            primaryVal,
+            pubStr,
+            expStr,
+            State.SerializeAnnouncementTargets(targets),
+            initialStatus,
+            preview.Total,
+            "",
+            pinScope,
+            pinExpStr,
+            f.RequireConfirm == true ? 1 : 0,
+            1);
+        s.Announcements.Add(ann);
+        s.RecordAudit(authorId, authorUser?.Role ?? "teacher", "announce.create", "announcement", annId.ToString(),
+            $"发布公告《{ann.Title}》（状态：{initialStatus}，目标：{primaryScope}{(string.IsNullOrEmpty(primaryVal) ? "" : ":" + primaryVal)}，预计受众：{preview.Total}人）");
+
+        int sent = 0;
+        if (initialStatus == "published") {
+            sent = s.NotifyAnnouncement(ann, now);
+        }
+        resp = new {
+            ok = true,
+            id = annId,
+            status = initialStatus,
+            audienceCount = preview.Total,
+            sentCount = sent,
+            message = initialStatus switch {
+                "draft" => "公告草稿已保存",
+                "scheduled" => $"定时公告已创建（预计覆盖 {preview.Total} 人，到点将重新复核并发送站内通知）",
+                _ => $"公告已发布并发送站内通知（覆盖 {preview.Total} 人）"
+            }
+        };
+    });
+    return Results.Ok(resp ?? new { ok = true });
+}).RequireAuthorization();
+
+app.MapPost(ApiRoutes.AnnounceUpdate, (AnnounceUpdateInput f, HttpContext c) => {
+    object? resp = null;
+    db.Change(s => {
+        var now = CampusClock.Now;
+        var i = s.Announcements.FindIndex(a => a.Id == f.Id);
+        Store.Check(i >= 0, "公告不存在");
+        var cur = s.Announcements[i];
+        var caller = c.User.Identity?.Name ?? "";
+        var callerUser = s.FindUser(caller);
+        bool isAuthor = !string.IsNullOrEmpty(cur.AuthorId) && string.Equals(cur.AuthorId, caller, StringComparison.OrdinalIgnoreCase);
+        bool canManageScope = s.CanManageExistingAnnouncementScope(callerUser, cur, now);
+        Store.Permit(isAuthor || canManageScope, "仅原发布人或所属范围管理员可编辑该公告");
+
+        var nextTitle = f.Title != null ? f.Title.Trim() : cur.Title;
+        var nextBody = f.Body != null ? f.Body.Trim() : cur.Body;
+        Store.Text(nextTitle, max: 300, label: "公告标题");
+        Store.Text(nextBody, max: s.AnnouncementMaxChars, label: "公告正文");
+        int nextPinned = f.Pinned.HasValue ? (f.Pinned.Value != 0 ? 1 : 0) : cur.Pinned;
+        int nextRequireConfirm = f.RequireConfirm.HasValue ? (f.RequireConfirm.Value ? 1 : 0) : cur.RequireConfirm;
+
+        var curTargets = State.EffectiveAnnouncementTargets(cur);
+        AnnouncementTarget[]? reqTargets = f.Targets;
+        if (reqTargets == null && f.TargetScope == null && f.TargetValue == null) {
+            reqTargets = curTargets.ToArray();
+        }
+        var (targets, primaryScope, primaryVal, pubStr, expStr) = ValidateAnnouncementTargeting(
+            s,
+            reqTargets,
+            f.TargetScope ?? cur.TargetScope,
+            f.TargetValue ?? cur.TargetValue,
+            f.PublishAt ?? cur.PublishAt,
+            f.ExpiresAt ?? cur.ExpiresAt);
+
+        var nextTargetsJson = State.SerializeAnnouncementTargets(targets);
+        var curTargetsJson = State.SerializeAnnouncementTargets(curTargets);
+        bool scopeChanged = !string.Equals(nextTargetsJson, curTargetsJson, StringComparison.OrdinalIgnoreCase);
+        bool newlyPinned = nextPinned == 1 && cur.Pinned == 0;
+        var reqPinScope = f.PinScope ?? (scopeChanged ? null : cur.PinScope);
+        string pinScope = string.IsNullOrWhiteSpace(reqPinScope) ? State.DefaultPinScopeForTargets(targets) : reqPinScope.Trim();
+        // C11: 原作者在被收回 announce:write 后仍保留对本人已发公告的内容更正、取消置顶与下架权；扩大/变更范围或新设置顶才要求对应有效授权
+        if (!isAuthor || scopeChanged || newlyPinned) {
+            pinScope = EnsureAnnouncementTargetsPermission(s, callerUser, targets, checkPin: newlyPinned, reqPinScope, now);
+        }
+
+        string nextStatus = cur.Status;
+        if (!string.IsNullOrWhiteSpace(f.Status)) {
+            var reqSt = f.Status.Trim().ToLowerInvariant();
+            Store.Check(reqSt is "draft" or "scheduled" or "published" or "offline", "无效的公告状态");
+            nextStatus = reqSt;
+        }
+        if (nextStatus != "draft" && nextStatus != "offline") {
+            nextStatus = CampusClock.TryParseExpectedEnd(pubStr, out var pubDt) && pubDt > now ? "scheduled" : "published";
+        }
+
+        bool hasPublic = targets.Any(t => string.Equals(t.TargetType, "public", StringComparison.OrdinalIgnoreCase));
+        var preview = s.PreviewAnnouncementAudience(targets, cur.AuthorId, now);
+        if (nextStatus is "published" or "scheduled") {
+            Store.Check(preview.ZeroTargets.Length == 0, $"存在无受众目标，已拦截保存：{string.Join("、", preview.ZeroTargets)}");
+            Store.Check(hasPublic || preview.Total > 0, "预计通知受众为 0 人，已拦截保存");
+        }
+
+        string pinExpStr = cur.PinExpiresAt;
+        if (nextPinned == 1) {
+            int poolLimit = State.PinPoolLimit(pinScope);
+            Store.Check(s.CountActivePinsInPool(pinScope, now, excludeAnnId: cur.Id) < poolLimit,
+                $"当前置顶池（{pinScope}）最多同时置顶 {poolLimit} 条公告，请先取消其他置顶公告");
+            if (newlyPinned || f.PinExpiresAt != null || string.IsNullOrWhiteSpace(pinExpStr)) {
+                pinExpStr = ResolvePinExpiresAt(f.PinExpiresAt, pubStr, now);
+            }
+        } else {
+            pinExpStr = "";
+        }
+
+        bool contentChanged = nextTitle != cur.Title || nextBody != cur.Body;
+        var changeNote = (f.ChangeNote ?? "").Trim();
+        Store.Check(changeNote.Length <= 200, "变更说明不能超过 200 字");
+
+        var updated = cur with {
+            Title = nextTitle,
+            Body = nextBody,
+            Pinned = nextPinned,
+            TargetScope = primaryScope,
+            TargetValue = primaryVal,
+            PublishAt = pubStr,
+            ExpiresAt = expStr,
+            TargetsJson = nextTargetsJson,
+            Status = nextStatus,
+            AudienceCount = preview.Total,
+            PinScope = pinScope,
+            PinExpiresAt = pinExpStr,
+            RequireConfirm = nextRequireConfirm,
+            Version = cur.Version + 1
+        };
+        s.Announcements[i] = updated;
+        if (nextStatus == "offline") {
+            s.ResolveTodoNotifications("announcement", cur.Id.ToString(), now, includeNonTodo: true,
+                updateTitleTo: "该公告已撤回", updateBodyTo: $"公告《{cur.Title}》已下架撤回。");
+        } else {
+            s.NotifyAnnouncementEdit(cur, updated, now, notifyExisting: contentChanged, changeNote: changeNote, actorId: caller);
+        }
+        s.RecordAudit(caller, callerUser?.Role ?? "teacher", "announce.update", "announcement", cur.Id.ToString(),
+            $"更新公告《{nextTitle}》{(changeNote.Length > 0 ? $"（变更说明：{changeNote}）" : "")}");
+        resp = new { ok = true, id = cur.Id, version = updated.Version, status = nextStatus, audienceCount = preview.Total, message = "公告已更新" };
+    });
+    return Results.Ok(resp ?? new { ok = true });
+}).RequireAuthorization();
 
 app.MapPost(ApiRoutes.AnnounceDelete, (IdInput f, HttpContext c) => db.Change(s => {
     var now = CampusClock.Now;
@@ -2648,9 +2907,220 @@ app.MapPost(ApiRoutes.AnnounceDelete, (IdInput f, HttpContext c) => db.Change(s 
     bool canManageScope = s.CanManageExistingAnnouncementScope(callerUser, cur, now);
     // C11: 原作者保留删除本人已发公告的作者权，不因收权留下删不掉的孤儿公告
     Store.Permit(isAuthor || canManageScope, "仅原发布人或所属范围管理员可删除该公告");
+    var aidStr = cur.Id.ToString();
     s.Announcements.RemoveAt(i);
-    s.RecordAudit(caller, callerUser?.Role ?? "", "announce.delete", "announcement", cur.Id.ToString(), $"删除公告《{cur.Title}》");
+    s.AnnouncementAudiences.RemoveAll(x => string.Equals(x.AnnouncementId, aidStr, StringComparison.OrdinalIgnoreCase));
+    s.AnnouncementReads.RemoveAll(x => string.Equals(x.AnnouncementId, aidStr, StringComparison.OrdinalIgnoreCase));
+    // B19 + §8.9 ⑦: 公告删除/撤回同步清除未读通知红点并改文案
+    s.ResolveTodoNotifications("announcement", aidStr, now, includeNonTodo: true,
+        updateTitleTo: "该公告已撤回", updateBodyTo: $"公告《{cur.Title}》已删除撤回。");
+    s.RecordAudit(caller, callerUser?.Role ?? "", "announce.delete", "announcement", aidStr, $"删除公告《{cur.Title}》");
 })).RequireAuthorization();
+
+// Stage 5 (§8.6 / B16 / B18 / B19): 受众预览、直链详情（404拦截）、打开已读/确认收到、已读统计、限频催办、下架撤回
+app.MapPost(ApiRoutes.AnnounceAction, (AnnounceActionInput f, HttpContext c) => {
+    var now = CampusClock.Now;
+    var action = (f.Action ?? "").Trim().ToLowerInvariant();
+    bool isSigned = c.User.Identity?.IsAuthenticated == true && !string.IsNullOrWhiteSpace(c.User.Identity.Name);
+    string callerName = isSigned ? c.User.Identity!.Name! : "";
+
+    if (action == "detail") {
+        Store.Check(f.Id.HasValue && f.Id.Value != Guid.Empty, "缺少公告编号");
+        object? detailResp = null;
+        db.Read(s => {
+            var ann = s.Announcements.FirstOrDefault(a => a.Id == f.Id!.Value);
+            var caller = isSigned ? s.FindUser(callerName) : null;
+            if (ann == null || !s.CanViewAnnouncement(caller, ann, now)) return true;
+            var aidStr = ann.Id.ToString();
+            var targets = State.EffectiveAnnouncementTargets(ann);
+            var myRead = caller != null
+                ? s.AnnouncementReads.FirstOrDefault(r => string.Equals(r.AnnouncementId, aidStr, StringComparison.OrdinalIgnoreCase) && string.Equals(r.AccountId, caller.Name, StringComparison.OrdinalIgnoreCase))
+                : null;
+            detailResp = new {
+                ann.Id,
+                ann.Title,
+                ann.Body,
+                ann.Author,
+                ann.Created,
+                ann.Pinned,
+                ann.TargetScope,
+                ann.TargetValue,
+                targets = targets.Select(t => new { targetType = t.TargetType, targetIds = t.TargetIds }).ToArray(),
+                status = s.EffectiveAnnouncementStatus(ann, now),
+                ann.PublishAt,
+                ann.ExpiresAt,
+                ann.PinScope,
+                ann.PinExpiresAt,
+                requireConfirm = ann.RequireConfirm != 0,
+                ann.Version,
+                readByMe = myRead != null,
+                confirmedByMe = myRead != null && !string.IsNullOrEmpty(myRead.ConfirmedAt)
+            };
+            return true;
+        });
+        return detailResp == null ? Results.NotFound(new { error = "公告不存在或无权查看" }) : Results.Ok(detailResp);
+    }
+
+    if (!isSigned) return Results.Unauthorized();
+
+    if (action == "preview") {
+        object? previewResp = null;
+        db.Read(s => {
+            var caller = s.FindUser(callerName);
+            var (targets, _, _, _, _) = ValidateAnnouncementTargeting(s, f.Targets, f.TargetScope, f.TargetValue, null, null);
+            EnsureAnnouncementTargetsPermission(s, caller, targets, checkPin: false, null, now);
+            var p = s.PreviewAnnouncementAudience(targets, callerName, now);
+            bool hasPublic = targets.Any(t => string.Equals(t.TargetType, "public", StringComparison.OrdinalIgnoreCase));
+            previewResp = new {
+                total = p.Total,
+                students = p.Students,
+                headTeachers = p.HeadTeachers,
+                staff = p.Staff,
+                excludedAuthor = p.ExcludedAuthor,
+                zeroTargets = p.ZeroTargets,
+                blocked = p.ZeroTargets.Length > 0 || (!hasPublic && p.Total == 0),
+                warning = p.Warning
+            };
+            return true;
+        });
+        return Results.Ok(previewResp);
+    }
+
+    if (action == "readstats") {
+        Store.Check(f.Id.HasValue && f.Id.Value != Guid.Empty, "缺少公告编号");
+        object? statsResp = null;
+        db.Read(s => {
+            var ann = s.Announcements.FirstOrDefault(a => a.Id == f.Id!.Value);
+            Store.Check(ann != null, "公告不存在");
+            var caller = s.FindUser(callerName);
+            bool isAuthor = !string.IsNullOrEmpty(ann!.AuthorId) && string.Equals(ann.AuthorId, callerName, StringComparison.OrdinalIgnoreCase);
+            Store.Permit(caller != null && (caller.Role == "admin" || isAuthor || s.CanManageExistingAnnouncementScope(caller, ann, now)), "仅发布人、系统管理员或所属院系管理员可查看已读统计");
+            var aidStr = ann.Id.ToString();
+            var audIds = s.AnnouncementAudiences
+                .Where(x => string.Equals(x.AnnouncementId, aidStr, StringComparison.OrdinalIgnoreCase))
+                .Select(x => x.AccountId)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (audIds.Count == 0 && s.EffectiveAnnouncementStatus(ann, now) == "published") {
+                audIds = s.ResolveAnnouncementAudience(State.EffectiveAnnouncementTargets(ann), excludeAccountId: ann.AuthorId, nowOverride: now)
+                    .Select(u => u.Name).ToList();
+            }
+            var reads = s.AnnouncementReads
+                .Where(r => string.Equals(r.AnnouncementId, aidStr, StringComparison.OrdinalIgnoreCase))
+                .ToDictionary(r => r.AccountId, StringComparer.OrdinalIgnoreCase);
+            var unreadUsers = audIds
+                .Where(uid => !reads.ContainsKey(uid) || (ann.RequireConfirm != 0 && string.IsNullOrEmpty(reads[uid].ConfirmedAt)))
+                .Select(uid => s.FindUser(uid))
+                .Where(u => u != null && u.IsActive)
+                .Cast<Account>()
+                .ToList();
+            var unreadByClass = unreadUsers
+                .GroupBy(u => string.IsNullOrEmpty(u.ClassId) ? "_staff" : u.ClassId, StringComparer.OrdinalIgnoreCase)
+                .Select(g => new {
+                    classId = g.Key == "_staff" ? "" : g.Key,
+                    className = g.Key == "_staff" ? "教职工 / 非班级人员" : s.ClassLabel(g.Key),
+                    count = g.Count(),
+                    members = g.Take(50).Select(u => new { name = u.Name, realName = string.IsNullOrWhiteSpace(u.RealName) ? u.Name : u.RealName, role = u.Role }).ToArray()
+                })
+                .OrderByDescending(g => g.count)
+                .ToArray();
+            statsResp = new {
+                announcementId = ann.Id,
+                totalAudience = audIds.Count,
+                readCount = audIds.Count(uid => reads.ContainsKey(uid)),
+                confirmedCount = audIds.Count(uid => reads.TryGetValue(uid, out var rr) && !string.IsNullOrEmpty(rr.ConfirmedAt)),
+                unreadCount = unreadUsers.Count,
+                requireConfirm = ann.RequireConfirm != 0,
+                unreadByClass
+            };
+            return true;
+        });
+        return Results.Ok(statsResp);
+    }
+
+    object? mutResp = null;
+    db.Change(s => {
+        var caller = s.FindUser(callerName);
+        Store.Permit(caller != null && caller.IsActive, "当前账号不可用");
+        Store.Check(f.Id.HasValue && f.Id.Value != Guid.Empty, "缺少公告编号");
+        var idx = s.Announcements.FindIndex(a => a.Id == f.Id!.Value);
+        Store.Check(idx >= 0, "公告不存在");
+        var cur = s.Announcements[idx];
+        var aidStr = cur.Id.ToString();
+
+        switch (action) {
+            case "read":
+            case "confirm": {
+                Store.Permit(s.CanViewAnnouncement(caller, cur, now), "无权查看该公告");
+                var readId = $"{aidStr}:{caller!.Name.ToLowerInvariant()}";
+                var rIdx = s.AnnouncementReads.FindIndex(r => string.Equals(r.Id, readId, StringComparison.OrdinalIgnoreCase));
+                var confirmTs = action == "confirm" ? now.ToString("O", CultureInfo.InvariantCulture) : "";
+                if (rIdx < 0) {
+                    s.AnnouncementReads.Add(new AnnouncementRead(readId, aidStr, caller.Name, now, confirmTs));
+                } else if (action == "confirm" && string.IsNullOrEmpty(s.AnnouncementReads[rIdx].ConfirmedAt)) {
+                    s.AnnouncementReads[rIdx] = s.AnnouncementReads[rIdx] with { ConfirmedAt = confirmTs };
+                }
+                if (action == "confirm" || cur.RequireConfirm == 0) {
+                    s.ResolveTodoNotifications("announcement", aidStr, now, onlyRecipient: caller.Name);
+                }
+                mutResp = new { ok = true, action, readByMe = true, confirmedByMe = action == "confirm" || (rIdx >= 0 && !string.IsNullOrEmpty(s.AnnouncementReads[rIdx].ConfirmedAt)) };
+                break;
+            }
+            case "remind": {
+                Store.Permit(caller!.Role != "observer", "只读观察员不可发送催办提醒");
+                bool isAuthor = !string.IsNullOrEmpty(cur.AuthorId) && string.Equals(cur.AuthorId, caller.Name, StringComparison.OrdinalIgnoreCase);
+                Store.Permit(caller.Role == "admin" || isAuthor || s.CanManageExistingAnnouncementScope(caller, cur, now), "仅发布人或所属范围管理员可发送催读提醒");
+                Store.Check(s.EffectiveAnnouncementStatus(cur, now) == "published", "仅已发布的公告可发送催读提醒");
+                var metaKey = $"ann.remind.{aidStr}";
+                if (DateTimeOffset.TryParse(s.GetMeta(metaKey), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var lastRemind)
+                    && now - lastRemind < TimeSpan.FromHours(2)) {
+                    var waitMin = (int)Math.Ceiling((TimeSpan.FromHours(2) - (now - lastRemind)).TotalMinutes);
+                    throw new InvalidDataException($"催读提醒频率受限，请在 {Math.Max(1, waitMin)} 分钟后再试");
+                }
+                var audIds = s.AnnouncementAudiences
+                    .Where(x => string.Equals(x.AnnouncementId, aidStr, StringComparison.OrdinalIgnoreCase))
+                    .Select(x => x.AccountId)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                var reads = s.AnnouncementReads
+                    .Where(r => string.Equals(r.AnnouncementId, aidStr, StringComparison.OrdinalIgnoreCase))
+                    .ToDictionary(r => r.AccountId, StringComparer.OrdinalIgnoreCase);
+                var unreadTargets = audIds
+                    .Where(uid => !reads.ContainsKey(uid) || (cur.RequireConfirm != 0 && string.IsNullOrEmpty(reads[uid].ConfirmedAt)))
+                    .ToList();
+                Store.Check(unreadTargets.Count > 0, "当前全部受众均已完成阅读/确认，无需催读");
+                int reminded = 0;
+                foreach (var uid in unreadTargets) {
+                    var n = s.Notify(uid, "announce", $"【催读提醒】{cur.Title}",
+                        $"请及时查看公告《{cur.Title}》{(cur.RequireConfirm != 0 ? "并点击「确认收到」" : "")}。",
+                        "announcements", aidStr, refType: "announcement", refId: aidStr,
+                        dedupKey: $"ann-remind:{aidStr}:{now:yyyyMMddHH}:{uid.ToLowerInvariant()}",
+                        isTodo: true, priority: cur.RequireConfirm != 0 ? "high" : "normal",
+                        actorId: caller.Name, nowOverride: now);
+                    if (n != null) reminded++;
+                }
+                s.SetMeta(metaKey, now.ToString("O", CultureInfo.InvariantCulture));
+                s.RecordAudit(caller.Name, caller.Role, "announce.remind", "announcement", aidStr, $"向 {reminded} 名未读受众发送催读站内通知");
+                mutResp = new { ok = true, action = "remind", remindedCount = reminded, message = $"已向 {reminded} 名未读受众发送站内通知提醒" };
+                break;
+            }
+            case "offline": {
+                Store.Permit(caller!.Role != "observer", "只读观察员不可下架公告");
+                bool isAuthor = !string.IsNullOrEmpty(cur.AuthorId) && string.Equals(cur.AuthorId, caller.Name, StringComparison.OrdinalIgnoreCase);
+                Store.Permit(caller.Role == "admin" || isAuthor || s.CanManageExistingAnnouncementScope(caller, cur, now), "仅发布人或所属范围管理员可下架该公告");
+                s.Announcements[idx] = cur with { Status = "offline", Pinned = 0, PinExpiresAt = "", Version = cur.Version + 1 };
+                s.ResolveTodoNotifications("announcement", aidStr, now, includeNonTodo: true,
+                    updateTitleTo: "该公告已撤回", updateBodyTo: $"公告《{cur.Title}》已下架撤回。");
+                s.RecordAudit(caller.Name, caller.Role, "announce.offline", "announcement", aidStr, $"下架撤回公告《{cur.Title}》");
+                mutResp = new { ok = true, action = "offline", message = "公告已下架撤回，相关未读角标已同步清除" };
+                break;
+            }
+            default:
+                throw new InvalidDataException($"不支持的公告动作：{action}");
+        }
+    });
+    return Results.Ok(mutResp ?? new { ok = true });
+});
 
 // C6 / C9: Emergency evacuation drill plan persistence (scoped evac:run; C11 creator retains edit/delete or scoped manager)
 app.MapPost(ApiRoutes.EvacuationPlan, (EvacuationPlanInput f, HttpContext c) => db.Change(s => {
@@ -2702,21 +3172,155 @@ app.MapPost(ApiRoutes.EvacuationDelete, (IdInput f, HttpContext c) => db.Change(
     s.RecordAudit(caller, callerUser?.Role ?? "", "evac.delete", "evacuation", removedPlan.Id.ToString(), $"删除应急演练预案「{removedPlan.Name}」");
 })).RequireAuthorization();
 
+// §8.7 / §8.9 ⑧⑩: 通知中心分页下发（严格仅限本人 Recipient，任何角色含管理员不得读他人通知）
+app.MapGet(ApiRoutes.NotificationList, (string? tab, string? kind, int? page, int? pageSize, HttpContext c) => db.Read(s => {
+    var now = CampusClock.Now;
+    var user = c.User.Identity?.Name ?? "";
+    var p = Math.Max(1, page ?? 1);
+    var ps = Math.Clamp(pageSize ?? 30, 1, 100);
+    var normTab = (tab ?? "all").Trim().ToLowerInvariant();
+    var normKind = (kind ?? "").Trim().ToLowerInvariant();
+    var bookingById = s.Bookings.DistinctBy(b => b.Id).ToDictionary(b => b.Id);
+    var waitlistById = s.Waitlists.DistinctBy(w => w.Id).ToDictionary(w => w.Id);
+
+    var mine = s.Notifications
+        .Where(n => string.Equals(n.Recipient, user, StringComparison.OrdinalIgnoreCase))
+        .OrderByDescending(n => n.Created)
+        .ToList();
+    int unreadCount = mine.Count(n => State.IsNotificationActiveUnread(n, bookingById, waitlistById, now));
+    int todoUnreadCount = mine.Count(n => State.IsNotificationActiveTodo(n, bookingById, waitlistById, now));
+
+    IEnumerable<NotificationItem> filtered = mine;
+    if (normTab == "todo") {
+        filtered = filtered.Where(n => State.IsNotificationActiveTodo(n, bookingById, waitlistById, now));
+    } else if (normTab == "unread") {
+        filtered = filtered.Where(n => State.IsNotificationActiveUnread(n, bookingById, waitlistById, now));
+    }
+    if (!string.IsNullOrEmpty(normKind) && normKind != "all") {
+        filtered = filtered.Where(n => string.Equals(n.Kind, normKind, StringComparison.OrdinalIgnoreCase));
+    }
+    var list = filtered.ToList();
+    var items = list.Skip((p - 1) * ps).Take(ps).Select(n => {
+        var exp = State.NotificationExpired(n, bookingById, waitlistById, now);
+        return new {
+            n.Id,
+            n.Recipient,
+            n.Kind,
+            n.Title,
+            n.Body,
+            n.TargetPage,
+            n.TargetId,
+            n.IsRead,
+            n.Created,
+            n.RefType,
+            n.RefId,
+            isTodo = n.IsTodo != 0,
+            n.ResolvedAt,
+            n.ReadAt,
+            n.Priority,
+            expired = exp,
+            activeUnread = State.IsNotificationActiveUnread(n, bookingById, waitlistById, now),
+            activeTodo = State.IsNotificationActiveTodo(n, bookingById, waitlistById, now)
+        };
+    }).ToArray();
+
+    return new {
+        items,
+        total = list.Count,
+        page = p,
+        pageSize = ps,
+        hasMore = p * ps < list.Count,
+        unreadCount,
+        todoUnreadCount
+    };
+})).RequireAuthorization();
+
 app.MapPost(ApiRoutes.NotificationRead, (NotificationReadInput f, HttpContext c) => db.Change(s => {
+    var now = CampusClock.Now;
+    var readTs = now.ToString("O", CultureInfo.InvariantCulture);
     var user = c.User.Identity?.Name ?? "";
     if (f.All == true) {
         for (int i = 0; i < s.Notifications.Count; i++) {
             if (string.Equals(s.Notifications[i].Recipient, user, StringComparison.OrdinalIgnoreCase) && s.Notifications[i].IsRead == 0) {
-                s.Notifications[i] = s.Notifications[i] with { IsRead = 1 };
+                s.Notifications[i] = s.Notifications[i] with { IsRead = 1, ReadAt = readTs };
             }
         }
     } else if (f.Id != null) {
         var idx = s.Notifications.FindIndex(n => n.Id == f.Id.Value && string.Equals(n.Recipient, user, StringComparison.OrdinalIgnoreCase));
         if (idx >= 0 && s.Notifications[idx].IsRead == 0) {
-            s.Notifications[idx] = s.Notifications[idx] with { IsRead = 1 };
+            s.Notifications[idx] = s.Notifications[idx] with { IsRead = 1, ReadAt = readTs };
         }
     }
 }, bumpVersion: false)).RequireAuthorization();
+
+// B24: 个人通知偏好与免打扰时段读写
+app.MapGet(ApiRoutes.NotificationPreference, (HttpContext c) => db.Read(s => {
+    var user = c.User.Identity?.Name ?? "";
+    return new {
+        preferences = State.NotificationCategories.Select(cat => {
+            var p = s.GetNotificationPreference(user, cat);
+            return new {
+                category = p.Category,
+                inAppEnabled = p.InAppEnabled != 0,
+                pushEnabled = p.PushEnabled != 0,
+                emailEnabled = p.EmailEnabled != 0,
+                quietStart = p.QuietStart,
+                quietEnd = p.QuietEnd
+            };
+        }).ToArray(),
+        note = "重要(critical)通知不可被偏好或免打扰关闭；当前推送与邮件渠道预留扩展口，未接通前所有提醒均以站内通知方式送达。"
+    };
+})).RequireAuthorization();
+
+app.MapPost(ApiRoutes.NotificationPreference, (NotificationPreferencesBatchInput f, HttpContext c) => {
+    object? resp = null;
+    db.Change(s => {
+        var user = c.User.Identity!.Name!;
+        var updates = new List<NotificationPreferenceInput>();
+        if (f.Preferences != null && f.Preferences.Length > 0) {
+            updates.AddRange(f.Preferences);
+        } else if (!string.IsNullOrWhiteSpace(f.Category)) {
+            updates.Add(new NotificationPreferenceInput(f.Category, f.InAppEnabled, f.PushEnabled, f.EmailEnabled, f.QuietStart, f.QuietEnd));
+        }
+        Store.Check(updates.Count > 0, "请提供要更新的通知偏好项");
+        foreach (var item in updates) {
+            var cat = (item.Category ?? "").Trim().ToLowerInvariant();
+            Store.Check(State.NotificationCategories.Contains(cat), $"不支持的通知类别：{item.Category}");
+            var cur = s.GetNotificationPreference(user, cat);
+            var qs = item.QuietStart != null ? item.QuietStart.Trim() : cur.QuietStart;
+            var qe = item.QuietEnd != null ? item.QuietEnd.Trim() : cur.QuietEnd;
+            if (qs.Length > 0 || qe.Length > 0) {
+                Store.Check(State.TryParseClockMinute(qs, out _) && State.TryParseClockMinute(qe, out _), "免打扰时段须按 HH:mm 格式同时填写开始与结束时间（例如 22:00 和 07:00）");
+            }
+            var next = cur with {
+                InAppEnabled = item.InAppEnabled.HasValue ? (item.InAppEnabled.Value ? 1 : 0) : cur.InAppEnabled,
+                PushEnabled = item.PushEnabled.HasValue ? (item.PushEnabled.Value ? 1 : 0) : cur.PushEnabled,
+                EmailEnabled = item.EmailEnabled.HasValue ? (item.EmailEnabled.Value ? 1 : 0) : cur.EmailEnabled,
+                QuietStart = qs,
+                QuietEnd = qe
+            };
+            var idx = s.NotificationPreferences.FindIndex(p => string.Equals(p.Id, next.Id, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0) s.NotificationPreferences.Add(next);
+            else s.NotificationPreferences[idx] = next;
+        }
+        resp = new {
+            ok = true,
+            message = "通知偏好与免打扰设置已保存（重要通知仍保证必达）",
+            preferences = State.NotificationCategories.Select(cat => {
+                var p = s.GetNotificationPreference(user, cat);
+                return new {
+                    category = p.Category,
+                    inAppEnabled = p.InAppEnabled != 0,
+                    pushEnabled = p.PushEnabled != 0,
+                    emailEnabled = p.EmailEnabled != 0,
+                    quietStart = p.QuietStart,
+                    quietEnd = p.QuietEnd
+                };
+            }).ToArray()
+        };
+    }, bumpVersion: false);
+    return Results.Ok(resp ?? new { ok = true });
+}).RequireAuthorization();
 
 var management = app.MapGroup(string.Empty).RequireAuthorization(p => p.RequireRole("admin"));
 
@@ -4165,6 +4769,8 @@ app.MapPost(ApiRoutes.AdminRepair, (RepairDecision d, HttpContext c) => {
                     AcceptedAt = now.ToString("O", CultureInfo.InvariantCulture),
                     Version = cur.Version + 1
                 };
+                // §8.7 / §8.9 ⑦: 他人接单后，清除其他维修专员的待认领待办
+                s.ResolveTodoNotifications("repair", cur.Id.ToString(), now);
                 s.RecordRepairEvent(cur.Id, "accept", "待处理", "已接单", currentCaller.Name, currentCaller.Role, "认领接单锁定", now);
                 s.NotifyRepairStakeholders(s.Repairs[i], $"报修工单已被接单（{loc}）",
                     $"维修专员 {(string.IsNullOrWhiteSpace(currentCaller.RealName) ? currentCaller.Name : currentCaller.RealName)} 已认领您的报修「{loc} · {cur.Note}」，即将安排处理。", excludeUser: currentCaller.Name);
@@ -4202,6 +4808,7 @@ app.MapPost(ApiRoutes.AdminRepair, (RepairDecision d, HttpContext c) => {
                     ImpactScope = impactScope,
                     Version = cur.Version + 1
                 };
+                s.ResolveTodoNotifications("repair", cur.Id.ToString(), now);
                 s.RecordRepairEvent(cur.Id, "start", prevSt, "处理中", currentCaller.Name, currentCaller.Role,
                     $"开始维修（影响范围：{impactScope}，预计恢复：{parsedExp:yyyy-MM-dd HH:mm}）", now);
                 s.NotifyRepairStakeholders(s.Repairs[i], $"报修工单已开始处理（{loc}）",
@@ -4276,10 +4883,19 @@ app.MapPost(ApiRoutes.AdminRepair, (RepairDecision d, HttpContext c) => {
                     StatusReason = (d.Reason ?? "").Trim(),
                     Version = cur.Version + 1
                 };
+                s.ResolveTodoNotifications("repair", cur.Id.ToString(), now);
                 s.RecordRepairEvent(cur.Id, "complete", prevSt, "待验收", currentCaller.Name, currentCaller.Role,
                     string.IsNullOrWhiteSpace(d.Reason) ? "提交完工待报修人验收" : d.Reason!.Trim(), now);
-                s.NotifyRepairStakeholders(s.Repairs[i], $"报修已完工待验收（{loc}）",
-                    $"您报修的「{loc} · {cur.Note}」已修复完工，空间已恢复开放；请于 72 小时内前往报修页确认验收（超时将自动确认）。", excludeUser: currentCaller.Name);
+                s.Notify(cur.Owner, "repair", $"报修已完工待验收（{loc}）",
+                    $"您报修的「{loc} · {cur.Note}」已修复完工，空间已恢复开放；请于 72 小时内前往报修页确认验收（超时将自动确认）。",
+                    "repairs", cur.Id.ToString(), refType: "repair", refId: cur.Id.ToString(),
+                    dedupKey: $"repair-confirm:{cur.Id}", isTodo: true, priority: "high", actorId: currentCaller.Name, nowOverride: now);
+                foreach (var fl in s.RepairFollowers.Where(f => string.Equals(f.RepairId, cur.Id.ToString(), StringComparison.OrdinalIgnoreCase)).ToList()) {
+                    if (string.Equals(fl.AccountId, cur.Owner, StringComparison.OrdinalIgnoreCase)) continue;
+                    s.Notify(fl.AccountId, "repair", $"关注的报修已完工（{loc}）",
+                        $"您关注的报修「{loc} · {cur.Note}」已修复完工，空间已恢复开放。",
+                        "repairs", cur.Id.ToString(), refType: "repair", refId: cur.Id.ToString(), actorId: currentCaller.Name, nowOverride: now);
+                }
                 s.RecordAudit(currentCaller.Name, currentCaller.Role, "repair.complete", "repair", cur.Id.ToString(), $"提交报修工单完工待验收「{loc}」");
                 s.SweepAndPromoteAllWaitlists(now);
                 resp = new { ok = true, action = "complete", status = "待验收", message = "已提交完工，等待报修人确认验收（空间已恢复开放）" };
@@ -4293,6 +4909,7 @@ app.MapPost(ApiRoutes.AdminRepair, (RepairDecision d, HttpContext c) => {
                 Store.Check(reason.Length is >= 2 and <= 300, "驳回报修工单须填写 2 至 300 字驳回原因");
                 var prevSt = cur.Status;
                 s.Repairs[i] = cur with { Status = "已驳回", StatusReason = reason, Version = cur.Version + 1 };
+                s.ResolveTodoNotifications("repair", cur.Id.ToString(), now);
                 s.RecordRepairEvent(cur.Id, "reject", prevSt, "已驳回", currentCaller.Name, currentCaller.Role, reason, now);
                 s.NotifyRepairStakeholders(s.Repairs[i], $"报修工单已驳回（{loc}）", $"工单「{loc} · {cur.Note}」已被驳回，原因：{reason}。", excludeUser: currentCaller.Name);
                 s.RecordAudit(currentCaller.Name, currentCaller.Role, "repair.reject", "repair", cur.Id.ToString(), $"驳回报修工单「{loc}」：{reason}");
@@ -4313,6 +4930,7 @@ app.MapPost(ApiRoutes.AdminRepair, (RepairDecision d, HttpContext c) => {
                     AcceptedAt = now.ToString("O", CultureInfo.InvariantCulture),
                     Version = cur.Version + 1
                 };
+                s.ResolveTodoNotifications("repair", cur.Id.ToString(), now);
                 s.RecordRepairEvent(cur.Id, "dispatch", prevSt, "已接单", currentCaller.Name, currentCaller.Role, $"派单给 {target.RealName}({target.Name})", now);
                 s.TryNotifyUser(target.Name, "repair", $"收到指派报修工单（{loc}）", $"管理员已将「{loc} · {cur.Note}」指派给您处理，请及时开工或说明原因退单。", "repairs", cur.Id.ToString());
                 s.TryNotifyUser(cur.Owner, "repair", $"报修工单已指派处理人（{loc}）", $"您的报修「{loc} · {cur.Note}」已指派给 {target.RealName} 处理。", "repairs", cur.Id.ToString());
@@ -4353,6 +4971,7 @@ app.MapPost(ApiRoutes.AdminRepair, (RepairDecision d, HttpContext c) => {
                     StatusReason = reason,
                     Version = cur.Version + 1
                 };
+                s.ResolveTodoNotifications("repair", cur.Id.ToString(), now);
                 s.RecordRepairEvent(cur.Id, "return_pool", prevSt, "待处理", currentCaller.Name, currentCaller.Role, reason, now);
                 s.NotifyRepairScopedMaintainers(s.Repairs[i], $"报修工单已退回工单池待认领（{loc}）",
                     $"工单「{loc} · {cur.Note}」已退回工单池（原因：{reason}），请范围内维修专员重新认领。", now, excludeUser: currentCaller.Name);
@@ -5892,7 +6511,39 @@ record SchoolClass(string Id, string Name, string Grade, string Department, stri
 record ClassInput(string Id, string Name, string Grade, string? Department = null, bool? IsEdit = null, string? DepartmentId = null, string? HeadTeacherId = null, bool? Active = null, bool? PreviewOnly = false, string? DepartmentCode = null);
 record Course(string Id, string Room, int Day, int Start, int End, string Name, string ClassId, string TeacherId, string Teacher, int StartWeek, int EndWeek, int WeekType);
 record CourseInput(string? Id, string Room, int Day, int Start, int End, string Name, string ClassId, string? TeacherId = null, string? Teacher = null, int? StartWeek = null, int? EndWeek = null, int? WeekType = null, string? WeekParity = null, int? Row = null);
-record Announcement(Guid Id, string Title, string Body, string Author, DateTimeOffset Created, int Pinned, string AuthorId, string TargetScope = "all", string TargetValue = "", string PublishAt = "", string ExpiresAt = "");
+record AnnouncementTarget(string TargetType, string[] TargetIds);
+record Announcement(
+    Guid Id,
+    string Title,
+    string Body,
+    string Author,
+    DateTimeOffset Created,
+    int Pinned,
+    string AuthorId,
+    string TargetScope = "all",
+    string TargetValue = "",
+    string PublishAt = "",
+    string ExpiresAt = "",
+    string TargetsJson = "",
+    string Status = "published",
+    int AudienceCount = 0,
+    string NotifiedAt = "",
+    string PinScope = "global",
+    string PinExpiresAt = "",
+    int RequireConfirm = 0,
+    int Version = 1);
+record AnnouncementAudience(string Id, string AnnouncementId, string AccountId, DateTimeOffset Created);
+record AnnouncementRead(string Id, string AnnouncementId, string AccountId, DateTimeOffset ReadAt, string ConfirmedAt = "");
+record NotificationPreference(
+    string Id,
+    string AccountId,
+    string Category,
+    int InAppEnabled = 1,
+    int PushEnabled = 0,
+    int EmailEnabled = 0,
+    string QuietStart = "",
+    string QuietEnd = "");
+sealed record AnnouncementAudiencePreview(int Total, int Students, int HeadTeachers, int Staff, bool ExcludedAuthor, string[] ZeroTargets, string Warning);
 record CalendarEvent(Guid Id, string Title, DateOnly StartDate, DateOnly EndDate, string Kind);
 record CalendarEventInput(Guid? Id, string Title, DateOnly StartDate, DateOnly EndDate, string? Kind = "holiday");
 record SemesterInput(string Name, DateOnly StartDate, int TotalWeeks, int? ExamStartWeek = null);
@@ -5947,12 +6598,81 @@ record RepairDecision(Guid Id, string Status = "", string? ExpectedEnd = null, s
 record RegisterInput(string Name, string Password, string? Role, string RealName, string Code, string? ClassId, string? Phone, string? CaptchaId = null, string? CaptchaCode = null);
 record ProfileInput(string? RealName, string? Phone, string? CurrentPassword = null, string? Reason = null);
 record PasswordChange(string? OldPassword, string? NewPassword, string? ConfirmPassword = null);
-record AnnounceInput(string Title, string Body, int? Pinned = 0, string? TargetScope = "all", string? TargetValue = "", string? PublishAt = "", string? ExpiresAt = "");
-record AnnounceUpdateInput(Guid Id, string? Title = null, string? Body = null, int? Pinned = null, string? TargetScope = null, string? TargetValue = null, string? PublishAt = null, string? ExpiresAt = null);
+record AnnounceInput(
+    string Title,
+    string Body,
+    int? Pinned = 0,
+    string? TargetScope = "allLoggedIn",
+    string? TargetValue = "",
+    string? PublishAt = "",
+    string? ExpiresAt = "",
+    AnnouncementTarget[]? Targets = null,
+    string? PinScope = null,
+    string? PinExpiresAt = null,
+    bool? RequireConfirm = false,
+    bool? ConfirmPublic = false,
+    bool? ConfirmSmallAudience = false,
+    bool? IsDraft = false);
+record AnnounceUpdateInput(
+    Guid Id,
+    string? Title = null,
+    string? Body = null,
+    int? Pinned = null,
+    string? TargetScope = null,
+    string? TargetValue = null,
+    string? PublishAt = null,
+    string? ExpiresAt = null,
+    AnnouncementTarget[]? Targets = null,
+    string? PinScope = null,
+    string? PinExpiresAt = null,
+    bool? RequireConfirm = null,
+    string? ChangeNote = null,
+    bool? ConfirmPublic = false,
+    bool? ConfirmSmallAudience = false,
+    string? Status = null);
+record AnnounceActionInput(
+    string Action,
+    Guid? Id = null,
+    string? TargetScope = null,
+    string? TargetValue = null,
+    AnnouncementTarget[]? Targets = null,
+    string? Reason = null);
 record EvacuationPlan(Guid Id, string Name, string IncidentType, string BuildingId, string AssemblyPoint, double BlockRadius, string Note, string CreatedBy, DateTimeOffset Created);
 record EvacuationPlanInput(Guid? Id, string Name, string? IncidentType, string BuildingId, string AssemblyPoint, double BlockRadius, string? Note = "");
-record NotificationItem(Guid Id, string Recipient, string Kind, string Title, string Body, string TargetPage, string TargetId, int IsRead, DateTimeOffset Created);
+record NotificationItem(
+    Guid Id,
+    string Recipient,
+    string Kind,
+    string Title,
+    string Body,
+    string TargetPage,
+    string TargetId,
+    int IsRead,
+    DateTimeOffset Created,
+    string RefType = "",
+    string RefId = "",
+    string DedupKey = "",
+    int IsTodo = 0,
+    string ResolvedAt = "",
+    string ReadAt = "",
+    string ExpiresAt = "",
+    string Priority = "normal");
 record NotificationReadInput(Guid? Id = null, bool? All = null);
+record NotificationPreferenceInput(
+    string Category,
+    bool? InAppEnabled = null,
+    bool? PushEnabled = null,
+    bool? EmailEnabled = null,
+    string? QuietStart = null,
+    string? QuietEnd = null);
+record NotificationPreferencesBatchInput(
+    NotificationPreferenceInput[]? Preferences = null,
+    string? Category = null,
+    bool? InAppEnabled = null,
+    bool? PushEnabled = null,
+    bool? EmailEnabled = null,
+    string? QuietStart = null,
+    string? QuietEnd = null);
 record MetaItem(string Key, string Value);
 record AuditLogEntry(Guid Id, string Actor, string ActorRole, string Action, string TargetType, string TargetId, string Summary, string BeforeJson, string AfterJson, DateTimeOffset Created);
 record SemesterArchive(Guid Id, string SemesterName, DateOnly StartDate, int TotalWeeks, int CourseCount, int BookingCount, int RepairCount, string SummaryJson, string ArchivedBy, DateTimeOffset Created);
@@ -6686,8 +7406,11 @@ class State {
     public List<RepairPhotoItem> RepairPhotos { get; set; } = [];
     public List<SchoolClass> Classes { get; set; } = [];
     public List<Announcement> Announcements { get; set; } = [];
+    public List<AnnouncementAudience> AnnouncementAudiences { get; set; } = [];
+    public List<AnnouncementRead> AnnouncementReads { get; set; } = [];
     public List<CalendarEvent> CalendarEvents { get; set; } = [];
     public List<NotificationItem> Notifications { get; set; } = [];
+    public List<NotificationPreference> NotificationPreferences { get; set; } = [];
     public List<EvacuationPlan> EvacuationPlans { get; set; } = [];
     public List<AuditLogEntry> AuditLogs { get; set; } = [];
     public List<SemesterArchive> SemesterArchives { get; set; } = [];
@@ -7321,7 +8044,10 @@ class State {
             : deptOrBuildingTier.Count > 0 ? deptOrBuildingTier
             : globalTier;
         foreach (var r in targets) {
-            TryNotifyUser(r.Name, "booking", title, body, "bookings", b.Id.ToString());
+            Notify(r.Name, "booking", title, body, "bookings", b.Id.ToString(),
+                refType: "booking", refId: b.Id.ToString(),
+                dedupKey: $"booking-review:{b.Id}:{r.Name.ToLowerInvariant()}",
+                isTodo: true, priority: "normal", actorId: b.Owner, nowOverride: now);
         }
     }
 
@@ -7340,14 +8066,32 @@ class State {
 
     public bool CanManageExistingAnnouncementScope(Account? u, Announcement ann, DateTimeOffset now) {
         if (u == null || !u.IsActive) return false;
-        var sc = (ann.TargetScope ?? "all").Trim().ToLowerInvariant();
-        return sc switch {
-            "public" => HasPermission(u, "announce:public", "global", "", now),
-            "all" or "grade" => HasPermission(u, "announce:all", "global", "", now),
-            "department" => HasPermission(u, "announce:write", "department", ann.TargetValue, now),
-            "class" => HasPermission(u, "announce:write", "class", ann.TargetValue, now) && u.Role is "admin" or "dept_admin",
-            _ => u.Role == "admin"
-        };
+        if (u.Role == "admin") return true;
+        var targets = EffectiveAnnouncementTargets(ann);
+        if (targets.Count == 0) return false;
+        foreach (var t in targets) {
+            var kind = NormalizeAnnouncementTargetType(t.TargetType);
+            switch (kind) {
+                case "public":
+                    if (!HasPermission(u, "announce:public", "global", "", now)) return false;
+                    break;
+                case "allLoggedIn":
+                case "grade":
+                case "role":
+                    if (!HasPermission(u, "announce:all", "global", "", now)) return false;
+                    break;
+                case "department":
+                    if (t.TargetIds.Length == 0 || !t.TargetIds.All(did => HasPermission(u, "announce:write", "department", did, now))) return false;
+                    break;
+                case "class":
+                    if (t.TargetIds.Length == 0 || u.Role is not ("admin" or "dept_admin")
+                        || !t.TargetIds.All(cid => HasPermission(u, "announce:write", "class", cid, now))) return false;
+                    break;
+                default:
+                    return false;
+            }
+        }
+        return true;
     }
 
     public bool CanRunEvacuationForBuilding(Account? u, string buildingId, DateTimeOffset now) {
@@ -8860,8 +9604,8 @@ class State {
                 r.Created, r.Status, r.ExpectedEnd, r.Category, r.Urgency, r.Rating))
             .ToList();
         var roAnnouncements = Announcements
-            .Where(a => AnnouncementScheduleStatus(a, now) == "已发布"
-                && AnnouncementMatchesUserScoped(a.TargetScope, a.TargetValue, signed ? caller : null, userGrade))
+            .Where(a => EffectiveAnnouncementStatus(a, now) == "published"
+                && CanViewAnnouncement(signed ? caller : null, a, now))
             .Select(a => new RoAnnouncement(a.Id, a.Title, a.Body, a.Author, a.Created, a.Pinned, a.TargetScope, a.TargetValue))
             .ToList();
         var roCalendar = CalendarEvents.Select(e => new RoCalendarEvent(e.Id, e.Title, e.StartDate, e.EndDate, e.Kind)).ToList();
@@ -9036,6 +9780,7 @@ class State {
     }
 
     public string BuildingLabel(string id) => Buildings.FirstOrDefault(b => b.Id == id)?.Name ?? id;
+    public string DepartmentLabel(string id) => Departments.FirstOrDefault(d => string.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase))?.Name ?? id;
     public string ClassLabel(string id) => Classes.FirstOrDefault(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase))?.Name ?? id;
     public string RoomLabel(string id) {
         var r = Rooms.FirstOrDefault(x => x.Id == id);
@@ -9097,111 +9842,408 @@ class State {
         return matches[0];
     }
 
-    public void NotifyAnnouncement(Announcement ann) {
-        var prefix = ann.Pinned == 1 ? "【重要置顶】" : "校园公告：";
-        var summary = ann.Body.Length > 120 ? ann.Body[..120] + "…" : ann.Body;
-        var id = ann.Id.ToString();
-        if (ann.TargetScope == "class") {
-            TryNotifyClass(ann.TargetValue, "announce", $"{prefix}{ann.Title}", summary, "announcements", id, excludeUser: ann.AuthorId);
-        } else if (ann.TargetScope == "department") {
-            foreach (var u in AnnouncementRecipients(ann)) {
-                TryNotifyUser(u.Name, "announce", $"{prefix}{ann.Title}", summary, "announcements", id);
-            }
-        } else if (ann.TargetScope == "grade") {
-            TryNotifyGrade(ann.TargetValue, "announce", $"{prefix}{ann.Title}", summary, "announcements", id, excludeUser: ann.AuthorId);
-        } else {
-            TryNotifyAllUsers("announce", $"{prefix}{ann.Title}", summary, "announcements", id, excludeUser: ann.AuthorId);
-        }
+    // --- Stage 5 (§8.6 / B14-B20): 公告多目标受众合一、置顶分池与已读回执 ---
+    public const int MaxGlobalPinnedAnnouncements = 5;
+    public const int MaxDepartmentPinnedAnnouncements = 3;
+    public const int MaxClassPinnedAnnouncements = 2;
+    public const int DefaultPinDays = 7;
+    public const int MaxPinDays = 30;
+    public static readonly string[] NotificationCategories = ["announce", "booking", "repair", "course", "system"];
+    static readonly JsonSerializerOptions AnnJsonOpts = new() { PropertyNameCaseInsensitive = true };
+
+    public static string NormalizeAnnouncementTargetType(string? raw) {
+        var s = (raw ?? "").Trim().ToLowerInvariant();
+        return s switch {
+            "" or "all" or "allloggedin" => "allLoggedIn",
+            "public" => "public",
+            "department" => "department",
+            "grade" => "grade",
+            "class" => "class",
+            "role" => "role",
+            _ => ""
+        };
     }
 
-    // 与 NotifyAnnouncement 的投放口径一致（包含目标班级学生及该班班主任，院系公告覆盖本院学生、本院教职工及本院各班班主任）
-    List<Account> AnnouncementRecipients(Announcement ann) {
-        bool notAuthor(Account u) => !string.Equals(u.Name, ann.AuthorId, StringComparison.OrdinalIgnoreCase);
-        if (ann.TargetScope == "class") {
-            if (string.IsNullOrWhiteSpace(ann.TargetValue)) return [];
-            var cls = Classes.FirstOrDefault(c => string.Equals(c.Id, ann.TargetValue, StringComparison.OrdinalIgnoreCase));
-            var htId = cls?.HeadTeacherId ?? "";
-            return Users.Where(u => u.IsActive && notAuthor(u) && (
-                (u.Role == "student" && string.Equals(u.ClassId, ann.TargetValue, StringComparison.OrdinalIgnoreCase))
-                || (!string.IsNullOrEmpty(htId) && string.Equals(u.Name, htId, StringComparison.OrdinalIgnoreCase)))).ToList();
+    public static string SerializeAnnouncementTargets(IReadOnlyList<AnnouncementTarget> targets) =>
+        JsonSerializer.Serialize(targets, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+
+    public static IReadOnlyList<AnnouncementTarget> EffectiveAnnouncementTargets(Announcement ann) {
+        if (!string.IsNullOrWhiteSpace(ann.TargetsJson)) {
+            try {
+                var parsed = JsonSerializer.Deserialize<List<AnnouncementTarget>>(ann.TargetsJson, AnnJsonOpts);
+                if (parsed != null && parsed.Count > 0) {
+                    var normalized = new List<AnnouncementTarget>(parsed.Count);
+                    foreach (var t in parsed) {
+                        var kind = NormalizeAnnouncementTargetType(t.TargetType);
+                        if (string.IsNullOrEmpty(kind)) continue;
+                        var ids = kind is "public" or "allLoggedIn"
+                            ? Array.Empty<string>()
+                            : (t.TargetIds ?? []).Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                        normalized.Add(new AnnouncementTarget(kind, ids));
+                    }
+                    if (normalized.Count > 0) return normalized;
+                }
+            } catch { /* fall back to legacy columns */ }
         }
-        if (ann.TargetScope == "department") {
-            if (string.IsNullOrWhiteSpace(ann.TargetValue)) return [];
-            var deptHtIds = Classes
-                .Where(c => c.Active == 1 && string.Equals(c.DepartmentId, ann.TargetValue, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(c.HeadTeacherId))
-                .Select(c => c.HeadTeacherId)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return Users.Where(u => u.IsActive && notAuthor(u) && (
-                GetAccountDepartmentIds(u).Contains(ann.TargetValue, StringComparer.OrdinalIgnoreCase)
-                || deptHtIds.Contains(u.Name))).ToList();
-        }
-        if (ann.TargetScope == "grade") {
-            if (string.IsNullOrWhiteSpace(ann.TargetValue)) return [];
-            var gradeClasses = Classes.Where(c => string.Equals(c.Grade, ann.TargetValue, StringComparison.OrdinalIgnoreCase)).ToList();
-            var classIds = gradeClasses.Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var htIds = gradeClasses.Where(c => !string.IsNullOrEmpty(c.HeadTeacherId)).Select(c => c.HeadTeacherId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return Users.Where(u => u.IsActive && notAuthor(u) && (
-                (u.Role == "student" && classIds.Contains(u.ClassId))
-                || htIds.Contains(u.Name))).ToList();
-        }
-        return Users.Where(u => u.IsActive && notAuthor(u)).ToList();
+        var legacyKind = NormalizeAnnouncementTargetType(ann.TargetScope);
+        if (string.IsNullOrEmpty(legacyKind)) return [];
+        var legacyIds = legacyKind is "public" or "allLoggedIn" || string.IsNullOrWhiteSpace(ann.TargetValue)
+            ? Array.Empty<string>()
+            : [ann.TargetValue.Trim()];
+        return [new AnnouncementTarget(legacyKind, legacyIds)];
     }
 
-    /// 编辑公告后只给新增受众补发：变为已发布或范围扩大时才发，原本已收到或原本就在受众里的不重发。
-    public void NotifyAnnouncementEdit(Announcement old, Announcement next, DateTimeOffset now) {
-        if (AnnouncementScheduleStatus(next, now) != "已发布") return;
-        var id = next.Id.ToString();
-        var skip = Notifications.Where(n => n.Kind == "announce" && n.TargetId == id).Select(n => n.Recipient).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (AnnouncementScheduleStatus(old, now) == "已发布") {
-            foreach (var u in AnnouncementRecipients(old)) skip.Add(u.Name);
+    public static string DefaultPinScopeForTargets(IReadOnlyList<AnnouncementTarget> targets) {
+        if (targets.Count == 1) {
+            var t = targets[0];
+            if (t.TargetType == "department" && t.TargetIds.Length == 1) return $"department:{t.TargetIds[0]}";
+            if (t.TargetType == "class" && t.TargetIds.Length == 1) return $"class:{t.TargetIds[0]}";
         }
-        var prefix = next.Pinned == 1 ? "【重要置顶】" : "校园公告：";
-        var summary = next.Body.Length > 120 ? next.Body[..120] + "…" : next.Body;
-        foreach (var u in AnnouncementRecipients(next)) {
-            if (skip.Contains(u.Name)) continue;
-            TryNotifyUser(u.Name, "announce", $"{prefix}{next.Title}", summary, "announcements", id);
-        }
+        return "global";
     }
 
-    /// 定时公告到点后补发通知；只补最近一天内到点的，避免老库升级后把历史公告全部重发一遍。
-    public int NotifyDueScheduledAnnouncements(DateTimeOffset now) {
-        int sent = 0;
-        for (int i = 0; i < Announcements.Count; i++) {
-            var ann = Announcements[i];
-            if (!CampusClock.TryParseExpectedEnd(ann.PublishAt, out var pubDt) || pubDt > now || now - pubDt > TimeSpan.FromDays(1)) continue;
-            if (AnnouncementScheduleStatus(ann, now) != "已发布") continue;
-            var id = ann.Id.ToString();
-            if (Notifications.Any(n => n.Kind == "announce" && n.TargetId == id)) continue;
-            // 到点时置顶位已满（例如旧数据），这条按普通公告发布
-            if (ann.Pinned == 1 && Announcements.Count(a => a.Id != ann.Id && a.Pinned == 1 && AnnouncementScheduleStatus(a, now) == "已发布") >= MaxPinnedAnnouncements) {
-                ann = ann with { Pinned = 0 };
-                Announcements[i] = ann;
-                sent++;
-            }
-            int before = Notifications.Count;
-            NotifyAnnouncement(ann);
-            if (Notifications.Count > before) sent++;
-        }
-        return sent;
+    public static int PinPoolLimit(string? pinScope) {
+        var ps = (pinScope ?? "global").Trim().ToLowerInvariant();
+        if (ps.StartsWith("class:")) return MaxClassPinnedAnnouncements;
+        if (ps.StartsWith("department:")) return MaxDepartmentPinnedAnnouncements;
+        return MaxGlobalPinnedAnnouncements;
+    }
+
+    public static (string ScopeType, string ScopeId) ParsePinScope(string? pinScope) {
+        var ps = (pinScope ?? "global").Trim();
+        var idx = ps.IndexOf(':');
+        if (idx <= 0) return ("global", "");
+        var kind = ps[..idx].Trim().ToLowerInvariant();
+        var id = ps[(idx + 1)..].Trim();
+        return kind is "department" or "class" && id.Length > 0 ? (kind, id) : ("global", "");
+    }
+
+    public string EffectiveAnnouncementStatus(Announcement a, DateTimeOffset now) {
+        var st = (a.Status ?? "").Trim().ToLowerInvariant();
+        if (st is "draft" or "offline" or "deleted") return st;
+        if (CampusClock.TryParseExpectedEnd(a.PublishAt, out var pubDt) && pubDt > now) return "scheduled";
+        if (CampusClock.TryParseExpectedEnd(a.ExpiresAt, out var expDt) && expDt <= now) return "offline";
+        return "published";
     }
 
     public static string AnnouncementScheduleStatus(Announcement a, DateTimeOffset now) {
+        var st = (a.Status ?? "").Trim().ToLowerInvariant();
+        if (st == "draft") return "草稿";
+        if (st is "offline" or "deleted") return "已下架";
         if (CampusClock.TryParseExpectedEnd(a.PublishAt, out var pubDt) && pubDt > now) return "待发布";
         if (CampusClock.TryParseExpectedEnd(a.ExpiresAt, out var expDt) && expDt <= now) return "已下架";
         return "已发布";
     }
 
-    public bool AnnouncementMatchesUserScoped(string scope, string targetValue, Account? user, string userGrade) {
-        if (string.Equals(scope, "public", StringComparison.OrdinalIgnoreCase)) return true;
-        if (string.Equals(scope, "department", StringComparison.OrdinalIgnoreCase)) {
-            if (user == null || !user.IsActive || string.IsNullOrWhiteSpace(targetValue)) return false;
-            if (user.Role == "admin") return true;
-            if (GetAccountDepartmentIds(user).Contains(targetValue, StringComparer.OrdinalIgnoreCase)) return true;
-            return Classes.Any(cl => cl.Active == 1
-                && string.Equals(cl.DepartmentId, targetValue, StringComparison.OrdinalIgnoreCase)
-                && IsHeadTeacherOf(user, cl.Id));
+    /// §8.6 唯一受众目标匹配规则（供 CanViewAnnouncement 与 ResolveAnnouncementAudience 共用，禁止两套口径）。
+    public bool MatchesAnnouncementTargets(Account? account, IReadOnlyList<AnnouncementTarget> targets, DateTimeOffset? nowOverride = null) {
+        if (targets.Count == 0) return false;
+        bool hasPublic = targets.Any(t => string.Equals(t.TargetType, "public", StringComparison.OrdinalIgnoreCase));
+        if (account == null) return hasPublic;
+        if (!account.IsActive) return hasPublic;
+        if (hasPublic) return true;
+
+        foreach (var t in targets) {
+            var kind = NormalizeAnnouncementTargetType(t.TargetType);
+            switch (kind) {
+                case "allLoggedIn":
+                    return true;
+                case "role":
+                    if (t.TargetIds.Any(r => string.Equals(r, account.Role, StringComparison.OrdinalIgnoreCase))) return true;
+                    break;
+                case "class":
+                    if (account.Role == "student" && !string.IsNullOrEmpty(account.ClassId)
+                        && t.TargetIds.Any(cid => string.Equals(cid, account.ClassId, StringComparison.OrdinalIgnoreCase))) {
+                        return true;
+                    }
+                    if (t.TargetIds.Any(cid => IsHeadTeacherOf(account, cid))) return true;
+                    break;
+                case "grade": {
+                    if (t.TargetIds.Length == 0) break;
+                    if (account.Role == "student" && !string.IsNullOrEmpty(account.ClassId)) {
+                        var cls = Classes.FirstOrDefault(c => c.Active == 1 && string.Equals(c.Id, account.ClassId, StringComparison.OrdinalIgnoreCase));
+                        if (cls != null && t.TargetIds.Any(g => string.Equals(g, cls.Grade, StringComparison.OrdinalIgnoreCase))) return true;
+                    }
+                    if (Classes.Any(c => c.Active == 1
+                        && t.TargetIds.Any(g => string.Equals(g, c.Grade, StringComparison.OrdinalIgnoreCase))
+                        && IsHeadTeacherOf(account, c.Id))) {
+                        return true;
+                    }
+                    break;
+                }
+                case "department": {
+                    if (t.TargetIds.Length == 0) break;
+                    var myDepts = GetAccountDepartmentIds(account);
+                    if (myDepts.Any(d => t.TargetIds.Contains(d, StringComparer.OrdinalIgnoreCase))) return true;
+                    if (Classes.Any(c => c.Active == 1
+                        && t.TargetIds.Contains(c.DepartmentId, StringComparer.OrdinalIgnoreCase)
+                        && IsHeadTeacherOf(account, c.Id))) {
+                        return true;
+                    }
+                    break;
+                }
+            }
         }
-        return AnnouncementMatchesUser(scope, targetValue, user, userGrade);
+        return false;
+    }
+
+    /// §8.6 唯一公告可见性判定：删除「非学生一律可见」旧逻辑，未登录仅看 public，无关教职工/维修员/观察员一律拦截。
+    public bool CanViewAnnouncement(Account? account, Announcement ann, DateTimeOffset? nowOverride = null) {
+        var now = nowOverride ?? CampusClock.Now;
+        var status = EffectiveAnnouncementStatus(ann, now);
+        if (status == "deleted") return false;
+        if (account != null && account.IsActive) {
+            if (account.Role == "admin") return true;
+            if (!string.IsNullOrEmpty(ann.AuthorId) && string.Equals(ann.AuthorId, account.Name, StringComparison.OrdinalIgnoreCase)) return true;
+            if (CanManageExistingAnnouncementScope(account, ann, now)) return true;
+        }
+        if (status != "published") return false;
+        return MatchesAnnouncementTargets(account, EffectiveAnnouncementTargets(ann), now);
+    }
+
+    /// §8.6 唯一受众集合解析：与 CanViewAnnouncement 共用 MatchesAnnouncementTargets，确保预览人数 == 受众快照 == 实际发送人数。
+    public List<Account> ResolveAnnouncementAudience(IReadOnlyList<AnnouncementTarget> targets, string? excludeAccountId = null, DateTimeOffset? nowOverride = null) {
+        var now = nowOverride ?? CampusClock.Now;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<Account>();
+        foreach (var u in Users) {
+            if (!u.IsActive) continue;
+            if (!string.IsNullOrEmpty(excludeAccountId) && string.Equals(u.Name, excludeAccountId, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!MatchesAnnouncementTargets(u, targets, now)) continue;
+            if (seen.Add(u.Name)) result.Add(u);
+        }
+        return result;
+    }
+
+    public AnnouncementAudiencePreview PreviewAnnouncementAudience(IReadOnlyList<AnnouncementTarget> targets, string? authorId, DateTimeOffset now) {
+        var recipients = ResolveAnnouncementAudience(targets, excludeAccountId: authorId, nowOverride: now);
+        var headTeacherIds = Classes
+            .Where(c => c.Active == 1 && !string.IsNullOrEmpty(c.HeadTeacherId))
+            .Select(c => c.HeadTeacherId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        int students = recipients.Count(u => u.Role == "student");
+        int headTeachers = recipients.Count(u => u.Role != "student" && headTeacherIds.Contains(u.Name));
+        int staff = recipients.Count - students - headTeachers;
+        var author = FindUser(authorId);
+        bool excludedAuthor = author != null && author.IsActive && MatchesAnnouncementTargets(author, targets, now);
+
+        var zeroTargets = new List<string>();
+        foreach (var t in targets) {
+            var kind = NormalizeAnnouncementTargetType(t.TargetType);
+            if (kind == "public") continue; // 公开访客公告允许向未登录访客展示
+            if (kind == "allLoggedIn") {
+                if (ResolveAnnouncementAudience([t], excludeAccountId: null, nowOverride: now).Count == 0) {
+                    zeroTargets.Add("全校登录师生");
+                }
+                continue;
+            }
+            foreach (var id in t.TargetIds) {
+                var single = new AnnouncementTarget(kind, [id]);
+                if (ResolveAnnouncementAudience([single], excludeAccountId: null, nowOverride: now).Count == 0) {
+                    var label = kind switch {
+                        "department" => $"院系:{DepartmentLabel(id)}",
+                        "class" => $"班级:{ClassLabel(id)}",
+                        "grade" => $"年级:{id}级",
+                        "role" => $"角色:{id}",
+                        _ => $"{kind}:{id}"
+                    };
+                    zeroTargets.Add(label);
+                }
+            }
+        }
+        string warning = "";
+        if (targets.Any(t => string.Equals(t.TargetType, "public", StringComparison.OrdinalIgnoreCase))) {
+            warning = "包含公开访客目标：未登录用户也可直接浏览此公告，请确认不含校内敏感信息。";
+        } else if (recipients.Count is > 0 and <= 2) {
+            warning = $"预计通知受众仅 {recipients.Count} 人，请确认目标范围是否选择准确。";
+        }
+        return new AnnouncementAudiencePreview(recipients.Count, students, headTeachers, staff, excludedAuthor, zeroTargets.ToArray(), warning);
+    }
+
+    public int CountActivePinsInPool(string pinScope, DateTimeOffset now, Guid? excludeAnnId = null) {
+        var normPool = string.IsNullOrWhiteSpace(pinScope) ? "global" : pinScope.Trim();
+        return Announcements.Count(a =>
+            (!excludeAnnId.HasValue || a.Id != excludeAnnId.Value)
+            && a.Pinned == 1
+            && EffectiveAnnouncementStatus(a, now) is "published" or "scheduled"
+            && string.Equals(string.IsNullOrWhiteSpace(a.PinScope) ? "global" : a.PinScope, normPool, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public int NotifyAnnouncement(Announcement ann, DateTimeOffset? nowOverride = null) {
+        var now = nowOverride ?? CampusClock.Now;
+        var targets = EffectiveAnnouncementTargets(ann);
+        var recipients = ResolveAnnouncementAudience(targets, excludeAccountId: ann.AuthorId, nowOverride: now);
+        var aidStr = ann.Id.ToString();
+
+        // 写入发布时受众快照（单源持久化，不重复写）
+        var existingAud = AnnouncementAudiences
+            .Where(x => string.Equals(x.AnnouncementId, aidStr, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.AccountId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var u in recipients) {
+            if (existingAud.Add(u.Name)) {
+                AnnouncementAudiences.Add(new AnnouncementAudience($"{aidStr}:{u.Name.ToLowerInvariant()}", aidStr, u.Name, now));
+            }
+        }
+        var idx = Announcements.FindIndex(a => a.Id == ann.Id);
+        if (idx >= 0) {
+            Announcements[idx] = Announcements[idx] with {
+                AudienceCount = existingAud.Count,
+                NotifiedAt = string.IsNullOrEmpty(Announcements[idx].NotifiedAt) ? now.ToString("O", CultureInfo.InvariantCulture) : Announcements[idx].NotifiedAt
+            };
+        }
+
+        var prefix = ann.Pinned == 1 ? "【重要置顶】" : "校园公告：";
+        var summary = ann.Body.Length > 120 ? ann.Body[..120] + "…" : ann.Body;
+        var priority = ann.Pinned == 1 || ann.RequireConfirm == 1 ? "critical" : "normal";
+        int sent = 0;
+        foreach (var u in recipients) {
+            var created = Notify(
+                u.Name,
+                "announce",
+                $"{prefix}{ann.Title}",
+                summary,
+                "announcements",
+                aidStr,
+                refType: "announcement",
+                refId: aidStr,
+                dedupKey: $"ann-pub:{aidStr}:{u.Name.ToLowerInvariant()}",
+                isTodo: ann.RequireConfirm == 1,
+                priority: priority,
+                actorId: ann.AuthorId,
+                nowOverride: now);
+            if (created != null) sent++;
+        }
+        return sent;
+    }
+
+    /// B19: 编辑公告通知——3 参调用保持仅补发新增受众兼容；业务接口传入 notifyExisting=true + changeNote 时同步通知原受众并附变更说明。
+    public void NotifyAnnouncementEdit(Announcement old, Announcement next, DateTimeOffset now, bool notifyExisting = false, string changeNote = "", string? actorId = null) {
+        if (EffectiveAnnouncementStatus(next, now) != "published") return;
+        var id = next.Id.ToString();
+        var nextTargets = EffectiveAnnouncementTargets(next);
+        var nextRecipients = ResolveAnnouncementAudience(nextTargets, excludeAccountId: actorId ?? next.AuthorId, nowOverride: now);
+        var oldNotified = Notifications
+            .Where(n => n.Kind == "announce" && (n.TargetId == id || n.RefId == id))
+            .Select(n => n.Recipient)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (EffectiveAnnouncementStatus(old, now) == "published") {
+            foreach (var u in ResolveAnnouncementAudience(EffectiveAnnouncementTargets(old), excludeAccountId: old.AuthorId, nowOverride: now)) {
+                oldNotified.Add(u.Name);
+            }
+        }
+
+        // 更新受众快照并补齐新增受众
+        var existingAud = AnnouncementAudiences
+            .Where(x => string.Equals(x.AnnouncementId, id, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.AccountId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var u in nextRecipients) {
+            if (existingAud.Add(u.Name)) {
+                AnnouncementAudiences.Add(new AnnouncementAudience($"{id}:{u.Name.ToLowerInvariant()}", id, u.Name, now));
+            }
+        }
+        var idx = Announcements.FindIndex(a => a.Id == next.Id);
+        if (idx >= 0) {
+            Announcements[idx] = Announcements[idx] with { AudienceCount = existingAud.Count };
+        }
+
+        var prefix = next.Pinned == 1 ? "【重要置顶】" : "校园公告：";
+        var summary = next.Body.Length > 120 ? next.Body[..120] + "…" : next.Body;
+        var priority = next.Pinned == 1 || next.RequireConfirm == 1 ? "critical" : "normal";
+        var cleanNote = (changeNote ?? "").Trim();
+        var ver = Math.Max(1, next.Version);
+
+        foreach (var u in nextRecipients) {
+            bool isExistingAudience = oldNotified.Contains(u.Name);
+            if (!isExistingAudience) {
+                Notify(u.Name, "announce", $"{prefix}{next.Title}", summary, "announcements", id,
+                    refType: "announcement", refId: id,
+                    dedupKey: $"ann-pub:{id}:{u.Name.ToLowerInvariant()}",
+                    isTodo: next.RequireConfirm == 1, priority: priority, actorId: actorId ?? next.AuthorId, nowOverride: now);
+            } else if (notifyExisting) {
+                var editBody = cleanNote.Length > 0 ? $"变更说明：{cleanNote}｜{summary}" : summary;
+                Notify(u.Name, "announce", $"【公告更新】{next.Title}", editBody, "announcements", id,
+                    refType: "announcement", refId: id,
+                    dedupKey: $"ann-edit:{id}:v{ver}:{u.Name.ToLowerInvariant()}",
+                    isTodo: next.RequireConfirm == 1, priority: priority, actorId: actorId ?? next.AuthorId, nowOverride: now);
+            }
+        }
+    }
+
+    /// B20: 定时公告到点重新解析受众并复核非零；显式 Status="scheduled" 的新定时公告即使停机超 1 天也不漏发，旧无状态老数据仍保持 1 天防洪保护。
+    public int NotifyDueScheduledAnnouncements(DateTimeOffset now) {
+        int sent = 0;
+        for (int i = 0; i < Announcements.Count; i++) {
+            var ann = Announcements[i];
+            if (!string.IsNullOrEmpty(ann.NotifiedAt)) continue;
+            if (!CampusClock.TryParseExpectedEnd(ann.PublishAt, out var pubDt) || pubDt > now) continue;
+            bool isExplicitScheduled = string.Equals(ann.Status, "scheduled", StringComparison.OrdinalIgnoreCase);
+            if (!isExplicitScheduled && now - pubDt > TimeSpan.FromDays(1)) continue;
+            if (EffectiveAnnouncementStatus(ann, now) != "published") continue;
+            var id = ann.Id.ToString();
+            if (Notifications.Any(n => n.Kind == "announce" && (n.TargetId == id || n.RefId == id))) continue;
+
+            var targets = EffectiveAnnouncementTargets(ann);
+            bool hasPublic = targets.Any(t => string.Equals(t.TargetType, "public", StringComparison.OrdinalIgnoreCase));
+            var audience = ResolveAnnouncementAudience(targets, excludeAccountId: ann.AuthorId, nowOverride: now);
+            if (!hasPublic && audience.Count == 0 && isExplicitScheduled) {
+                Announcements[i] = ann with {
+                    Status = "offline",
+                    Pinned = 0,
+                    NotifiedAt = now.ToString("O", CultureInfo.InvariantCulture),
+                    AudienceCount = 0
+                };
+                if (!string.IsNullOrEmpty(ann.AuthorId)) {
+                    Notify(ann.AuthorId, "system", "定时公告因受众为空未发布",
+                        $"您设定的定时公告《{ann.Title}》到点复核目标受众为 0 人，系统已拦截发布并转为下架状态，请调整受众后重新发布。",
+                        "announcements", id, refType: "announcement", refId: id,
+                        dedupKey: $"ann-sched-zero:{id}", isTodo: true, priority: "high", nowOverride: now);
+                }
+                sent++;
+                continue;
+            }
+
+            // 到点时对应置顶池已满，按普通公告发布并通知作者
+            var pinPool = string.IsNullOrWhiteSpace(ann.PinScope) ? DefaultPinScopeForTargets(targets) : ann.PinScope;
+            if (ann.Pinned == 1 && CountActivePinsInPool(pinPool, now, excludeAnnId: ann.Id) >= PinPoolLimit(pinPool)) {
+                ann = ann with { Pinned = 0, PinExpiresAt = "" };
+                Announcements[i] = ann;
+                sent++;
+            }
+            if (isExplicitScheduled) {
+                ann = ann with { Status = "published" };
+                Announcements[i] = ann;
+            }
+            int before = Notifications.Count;
+            NotifyAnnouncement(ann, now);
+            if (Notifications.Count > before) sent++;
+        }
+        return sent;
+    }
+
+    public int SweepExpiredAnnouncementPins(DateTimeOffset now) {
+        int cleared = 0;
+        for (int i = 0; i < Announcements.Count; i++) {
+            var a = Announcements[i];
+            if (a.Pinned != 1 || string.IsNullOrWhiteSpace(a.PinExpiresAt)) continue;
+            if (CampusClock.TryParseExpectedEnd(a.PinExpiresAt, out var expDt) && expDt <= now) {
+                Announcements[i] = a with { Pinned = 0, PinExpiresAt = "" };
+                cleared++;
+                if (!string.IsNullOrEmpty(a.AuthorId)) {
+                    Notify(a.AuthorId, "announce", "公告置顶已到期自动取消",
+                        $"您发布的公告《{a.Title}》置顶有效期已满，系统已自动取消置顶并转为普通展示。",
+                        "announcements", a.Id.ToString(), refType: "announcement", refId: a.Id.ToString(),
+                        dedupKey: $"ann-pin-exp:{a.Id}", priority: "normal", nowOverride: now);
+                }
+            }
+        }
+        return cleared;
+    }
+
+    public bool AnnouncementMatchesUserScoped(string scope, string targetValue, Account? user, string userGrade) {
+        var targets = EffectiveAnnouncementTargets(new Announcement(Guid.Empty, "", "", "", default, 0, "", scope, targetValue));
+        return MatchesAnnouncementTargets(user, targets);
     }
 
     public static bool AnnouncementMatchesUser(string scope, string targetValue, Account? user, string userGrade) {
@@ -9340,6 +10382,225 @@ class State {
         return warnings;
     }
 
+    // --- Stage 5 (§8.7 / B21-B25): 统一通知生成入口 Notify(...)、偏好与免打扰、去重聚合、待办自动消红点与90天清理 ---
+    public NotificationPreference GetNotificationPreference(string accountId, string category) {
+        var cat = (category ?? "system").Trim().ToLowerInvariant();
+        if (!NotificationCategories.Contains(cat)) cat = "system";
+        var existing = NotificationPreferences.FirstOrDefault(p =>
+            string.Equals(p.AccountId, accountId, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(p.Category, cat, StringComparison.OrdinalIgnoreCase));
+        return existing ?? new NotificationPreference(
+            $"{accountId.ToLowerInvariant()}:{cat}",
+            accountId,
+            cat,
+            InAppEnabled: 1,
+            PushEnabled: 0,
+            EmailEnabled: 0,
+            QuietStart: "",
+            QuietEnd: "");
+    }
+
+    public static bool TryParseClockMinute(string? hhmm, out int minutes) {
+        minutes = 0;
+        if (string.IsNullOrWhiteSpace(hhmm)) return false;
+        var parts = hhmm.Trim().Split(':');
+        if (parts.Length != 2) return false;
+        if (!int.TryParse(parts[0], out var h) || !int.TryParse(parts[1], out var m)) return false;
+        if (h is < 0 or > 23 || m is < 0 or > 59) return false;
+        minutes = h * 60 + m;
+        return true;
+    }
+
+    public static bool IsInQuietHours(NotificationPreference pref, DateTimeOffset now) {
+        if (!TryParseClockMinute(pref.QuietStart, out var start) || !TryParseClockMinute(pref.QuietEnd, out var end) || start == end) {
+            return false;
+        }
+        var local = now.ToOffset(CampusClock.ZoneOffset);
+        int cur = local.Hour * 60 + local.Minute;
+        return start < end ? (cur >= start && cur < end) : (cur >= start || cur < end);
+    }
+
+    /// §8.7 + B24: 评估站内落库与推送通道；critical 不可被偏好或免打扰屏蔽，免打扰内站内照常落库。
+    public (bool StoreInApp, bool WouldPush, bool DelayedByQuietHours) EvaluateNotificationChannels(
+        string accountId, string category, string priority, DateTimeOffset now) {
+        bool isCritical = string.Equals(priority, "critical", StringComparison.OrdinalIgnoreCase);
+        var pref = GetNotificationPreference(accountId, category);
+        bool inQuiet = IsInQuietHours(pref, now);
+        bool storeInApp = isCritical || pref.InAppEnabled != 0;
+        bool wouldPush = isCritical || (pref.PushEnabled != 0 && !inQuiet);
+        bool delayed = !isCritical && pref.PushEnabled != 0 && inQuiet;
+        return (storeInApp, wouldPush, delayed);
+    }
+
+    /// §8.7 唯一通知生成入口：统一自通知排除、偏好与免打扰检查、去重、10分钟普通单聚合，且永不截断删除未读/未解决通知（B23）。
+    public NotificationItem? Notify(
+        string recipient,
+        string kind,
+        string title,
+        string body,
+        string targetPage,
+        string targetId = "",
+        string refType = "",
+        string refId = "",
+        string dedupKey = "",
+        bool isTodo = false,
+        string priority = "normal",
+        string? actorId = null,
+        DateTimeOffset? nowOverride = null,
+        string aggregateBucket = "") {
+        try {
+            if (string.IsNullOrWhiteSpace(recipient)) return null;
+            if (!string.IsNullOrEmpty(actorId) && string.Equals(recipient, actorId, StringComparison.OrdinalIgnoreCase)) return null;
+            var user = FindUser(recipient);
+            if (user == null || !user.IsActive) return null;
+            var now = nowOverride ?? CampusClock.Now;
+            var normKind = NotificationCategories.Contains(kind) ? kind : "system";
+            var normPriority = string.IsNullOrWhiteSpace(priority) ? "normal" : priority.Trim().ToLowerInvariant();
+            if (normPriority is not ("normal" or "high" or "critical")) normPriority = "normal";
+
+            var (storeInApp, _, _) = EvaluateNotificationChannels(user.Name, normKind, normPriority, now);
+            if (!storeInApp) return null;
+
+            var cleanRefType = string.IsNullOrWhiteSpace(refType) ? normKind : refType.Trim().ToLowerInvariant();
+            var cleanRefId = string.IsNullOrWhiteSpace(refId) ? targetId : refId.Trim();
+            var cleanDedup = (dedupKey ?? "").Trim();
+            if (cleanDedup.Length > 150) cleanDedup = cleanDedup[..150];
+
+            // B25: 同一 DedupKey 未解决前不重复生成
+            if (cleanDedup.Length > 0 && Notifications.Any(n =>
+                string.Equals(n.Recipient, user.Name, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(n.DedupKey, cleanDedup, StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrEmpty(n.ResolvedAt))) {
+                return null;
+            }
+
+            var cleanTitle = title.Length > 280 ? title[..280] : title;
+            var cleanBody = body.Length > 900 ? body[..900] : body;
+
+            // §8.7 / §8.9 ⑤: 普通单 10 分钟窗口聚合；critical 立即单独到达
+            if (!string.IsNullOrWhiteSpace(aggregateBucket) && normPriority != "critical") {
+                var aggPrefix = $"agg:{aggregateBucket.Trim()}:";
+                var existingIdx = Notifications.FindLastIndex(n =>
+                    string.Equals(n.Recipient, user.Name, StringComparison.OrdinalIgnoreCase)
+                    && n.IsRead == 0
+                    && string.IsNullOrEmpty(n.ResolvedAt)
+                    && n.DedupKey.StartsWith(aggPrefix, StringComparison.OrdinalIgnoreCase)
+                    && now - n.Created <= TimeSpan.FromMinutes(10)
+                    && now >= n.Created);
+                if (existingIdx >= 0) {
+                    var prev = Notifications[existingIdx];
+                    int prevCnt = int.TryParse(prev.DedupKey[aggPrefix.Length..], out var parsedCnt) && parsedCnt > 0 ? parsedCnt : 1;
+                    int nextCnt = prevCnt + 1;
+                    var aggTitle = normKind == "repair"
+                        ? $"待认领设施报修工单（10分钟内聚合 {nextCnt} 条）"
+                        : normKind == "course"
+                            ? $"课表批量更新汇总（10分钟内聚合 {nextCnt} 条）"
+                            : $"{cleanTitle}（共 {nextCnt} 条）";
+                    var aggBody = $"{prev.Body}；新增：{cleanBody}";
+                    if (aggBody.Length > 900) aggBody = aggBody[..900];
+                    var updated = prev with {
+                        Title = aggTitle.Length > 280 ? aggTitle[..280] : aggTitle,
+                        Body = aggBody,
+                        DedupKey = $"{aggPrefix}{nextCnt}",
+                        Created = now,
+                        IsTodo = prev.IsTodo == 1 || isTodo ? 1 : 0
+                    };
+                    Notifications[existingIdx] = updated;
+                    return updated;
+                }
+                cleanDedup = $"{aggPrefix}1";
+            }
+
+            var item = new NotificationItem(
+                Guid.NewGuid(),
+                user.Name,
+                normKind,
+                cleanTitle,
+                cleanBody,
+                targetPage,
+                targetId,
+                0,
+                now,
+                cleanRefType,
+                cleanRefId,
+                cleanDedup,
+                isTodo ? 1 : 0,
+                "",
+                "",
+                "",
+                normPriority);
+            Notifications.Add(item);
+            return item;
+        } catch (Exception ex) {
+            Console.Error.WriteLine($"[通知异常] 生成通知失败 ({recipient}): {ex.Message}");
+            return null;
+        }
+    }
+
+    /// B22 / §8.7: 同事务自动消红点（待办解决、他人接单后清除其他专员待认领待办、公告下架改文案并消角标）。
+    public int ResolveTodoNotifications(
+        string refType,
+        string refId,
+        DateTimeOffset now,
+        string? onlyRecipient = null,
+        string? exceptRecipient = null,
+        bool includeNonTodo = false,
+        string? updateTitleTo = null,
+        string? updateBodyTo = null) {
+        if (string.IsNullOrWhiteSpace(refId)) return 0;
+        var normType = (refType ?? "").Trim().ToLowerInvariant();
+        var normId = refId.Trim();
+        var resolvedStr = now.ToString("O", CultureInfo.InvariantCulture);
+        int count = 0;
+        for (int i = 0; i < Notifications.Count; i++) {
+            var n = Notifications[i];
+            if (!string.IsNullOrEmpty(n.ResolvedAt)) continue;
+            if (!includeNonTodo && n.IsTodo == 0) continue;
+            if (!string.IsNullOrEmpty(onlyRecipient) && !string.Equals(n.Recipient, onlyRecipient, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.IsNullOrEmpty(exceptRecipient) && string.Equals(n.Recipient, exceptRecipient, StringComparison.OrdinalIgnoreCase)) continue;
+            bool matchId = string.Equals(n.RefId, normId, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n.TargetId, normId, StringComparison.OrdinalIgnoreCase);
+            if (!matchId) continue;
+            bool matchType = string.IsNullOrEmpty(normType)
+                || string.Equals(n.RefType, normType, StringComparison.OrdinalIgnoreCase)
+                || (normType == "announcement" && n.Kind == "announce")
+                || (normType is "booking" or "waitlist" && n.Kind == "booking")
+                || (normType == "repair" && n.Kind == "repair");
+            if (!matchType) continue;
+            Notifications[i] = n with {
+                ResolvedAt = resolvedStr,
+                Title = updateTitleTo ?? n.Title,
+                Body = updateBodyTo ?? n.Body
+            };
+            count++;
+        }
+        return count;
+    }
+
+    /// B23 / §8.9 ⑧: 取消每人100条硬上限；只清理「已读 + 已解决(或非待办) + 超90天」的历史通知，未读或未解决永不自动删除。
+    public int SweepNotifications(DateTimeOffset now) {
+        var cutoff = now.AddDays(-90);
+        int removed = Notifications.RemoveAll(n =>
+            n.IsRead == 1
+            && (n.IsTodo == 0 || !string.IsNullOrEmpty(n.ResolvedAt))
+            && n.Created < cutoff);
+        return removed;
+    }
+
+    public static bool IsNotificationActiveUnread(
+        NotificationItem n,
+        IReadOnlyDictionary<Guid, Booking> bookings,
+        IReadOnlyDictionary<Guid, WaitlistEntry> waitlists,
+        DateTimeOffset now) =>
+        n.IsRead == 0 && string.IsNullOrEmpty(n.ResolvedAt) && !NotificationExpired(n, bookings, waitlists, now);
+
+    public static bool IsNotificationActiveTodo(
+        NotificationItem n,
+        IReadOnlyDictionary<Guid, Booking> bookings,
+        IReadOnlyDictionary<Guid, WaitlistEntry> waitlists,
+        DateTimeOffset now) =>
+        n.IsTodo == 1 && string.IsNullOrEmpty(n.ResolvedAt) && !NotificationExpired(n, bookings, waitlists, now);
+
     /// 同一收件人、同一对象、同一标题只提醒一次（校历反复编辑时不重复打扰）。
     public void TryNotifyUserOnce(string recipient, string kind, string title, string body, string targetPage, string targetId) {
         if (Notifications.Any(n => n.TargetId == targetId && n.Title == title
@@ -9348,31 +10609,14 @@ class State {
     }
 
     public void TryNotifyUser(string recipient, string kind, string title, string body, string targetPage, string targetId = "") {
-        try {
-            if (string.IsNullOrWhiteSpace(recipient)) return;
-            var user = FindUser(recipient);
-            if (user == null || !user.IsActive) return;
-            Notifications.Add(new(
-                Guid.NewGuid(),
-                user.Name,
-                kind,
-                title.Length > 280 ? title[..280] : title,
-                body.Length > 900 ? body[..900] : body,
-                targetPage,
-                targetId,
-                0,
-                CampusClock.Now));
-            var mine = Notifications
-                .Where(n => string.Equals(n.Recipient, user.Name, StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(n => n.Created)
-                .ToList();
-            if (mine.Count > 100) {
-                var removeIds = mine.Skip(100).Select(n => n.Id).ToHashSet();
-                Notifications.RemoveAll(n => removeIds.Contains(n.Id));
-            }
-        } catch (Exception ex) {
-            Console.Error.WriteLine($"[通知异常] 生成通知失败 ({recipient}): {ex.Message}");
-        }
+        var refType = kind switch {
+            "announce" => "announcement",
+            "repair" => "repair",
+            "booking" => "booking",
+            "course" => "course",
+            _ => "system"
+        };
+        Notify(recipient, kind, title, body, targetPage, targetId, refType: refType, refId: targetId);
     }
 
     public void TryNotifyRole(string role, string kind, string title, string body, string targetPage, string targetId = "", string? excludeUser = null) {
@@ -9856,6 +11100,7 @@ class State {
             _ => "return_for_info"
         };
         RecordBookingEvent("booking", b.Id, evType, effStatus, status, caller.Name, caller.Role, cleanReason, now, isOverride: adminOverride && caller.Role == "admin");
+        ResolveTodoNotifications("booking", b.Id.ToString(), now);
         var reasonSuffix = cleanReason.Length > 0 ? $"（说明：{cleanReason}）" : "";
         var titleText = status == "需补充说明" ? "预约申请需补充说明" : $"预约审核结果：{status}";
         var bodyText = status == "需补充说明"
@@ -9881,6 +11126,7 @@ class State {
             if (b.Status is "待审核" or "需补充说明" && EffectiveBookingStatus(b, now) == "已过期") {
                 var prevSt = b.Status;
                 Bookings[i] = b with { Status = "已过期", ReviewReason = string.IsNullOrEmpty(b.ReviewReason) ? "超过动态审核/补充有效期自动过期释放" : b.ReviewReason };
+                ResolveTodoNotifications("booking", b.Id.ToString(), now);
                 RecordBookingEvent("booking", b.Id, "expire", prevSt, "已过期", "system", "system", "动态有效期届满自动释放", now);
                 mutations++;
                 TryNotifyUser(b.Owner, "booking", "预约申请已过期",
@@ -9925,6 +11171,7 @@ class State {
             var w = Waitlists[i];
             if (w.Status == "待确认递补" && !IsWaitlistOfferActive(w, now)) {
                 Waitlists[i] = w with { Status = "已过期", OfferedUntil = "", SkipReason = "递补确认窗口超时未确认，已自动顺延下一位" };
+                ResolveTodoNotifications("waitlist", w.Id.ToString(), now);
                 RecordBookingEvent("waitlist", w.Id, "waitlist_offer_expired", "待确认递补", "已过期", "system", "system", "超过确认窗口未确认", now);
                 mutations++;
                 TryNotifyUser(w.Owner, "booking", "候补递补确认已超时",
@@ -9949,9 +11196,11 @@ class State {
         // Sweep all active waitlists so freed slots from expired bookings, no-shows, timed-out offers, OR expired maintenance repairs are promoted
         mutations += SweepRepairs(now);
         mutations += SweepAndPromoteAllWaitlists(now);
+        mutations += SweepExpiredAnnouncementPins(now);
         mutations += NotifyDueScheduledAnnouncements(now);
         mutations += SweepExpiringPermissionGrants(now);
         mutations += SweepExpiredPendingAdminActions(now);
+        mutations += SweepNotifications(now);
         UnversionedMutations += mutations;
         return mutations;
     }
@@ -10045,8 +11294,11 @@ class State {
         }
     }
 
-    /// §8.7 + D3: 报修按工种 ∪ 楼栋精准路由通知，绝不向范围外维修专员广播；无人命中时升级通知系统管理员并标「未路由」。
+    /// §8.7 + D3: 报修按工种 ∪ 楼栋精准路由通知，绝不向范围外维修专员广播；普通单10分钟内聚合、critical立即单独到达；无人命中时升级通知管理员并标【未路由】。
     public int NotifyRepairScopedMaintainers(Repair r, string title, string body, DateTimeOffset now, string? excludeUser = null) {
+        bool isCritical = string.Equals(r.Urgency, "紧急", StringComparison.OrdinalIgnoreCase);
+        var priority = isCritical ? "critical" : "normal";
+        var bucket = isCritical ? "" : "repair_new_pool";
         var matched = Users
             .Where(u => u.IsActive
                 && u.Role != "admin"
@@ -10056,13 +11308,18 @@ class State {
             .ToList();
         if (matched.Count > 0) {
             foreach (var m in matched) {
-                TryNotifyUser(m.Name, "repair", title, body, "repairs", r.Id.ToString());
+                Notify(m.Name, "repair", title, body, "repairs", r.Id.ToString(),
+                    refType: "repair", refId: r.Id.ToString(),
+                    isTodo: true, priority: priority, actorId: excludeUser ?? r.Owner,
+                    nowOverride: now, aggregateBucket: bucket);
             }
             return matched.Count;
         }
         int adminCount = 0;
         foreach (var adm in Users.Where(u => u.IsActive && u.Role == "admin" && !string.Equals(u.Name, excludeUser, StringComparison.OrdinalIgnoreCase)).ToList()) {
-            TryNotifyUser(adm.Name, "repair", $"【未路由】{title}", $"{body}（当前无匹配该工种或楼栋的维修专员，请指派处理人）", "repairs", r.Id.ToString());
+            Notify(adm.Name, "repair", $"【未路由】{title}", $"{body}（当前无匹配该工种或楼栋的维修专员，请指派处理人）", "repairs", r.Id.ToString(),
+                refType: "repair", refId: r.Id.ToString(),
+                isTodo: true, priority: isCritical ? "critical" : "high", actorId: excludeUser, nowOverride: now);
             adminCount++;
         }
         return adminCount;
@@ -10150,6 +11407,7 @@ class State {
                     ConfirmedBy = "system(72h自动确认)",
                     Version = r.Version + 1
                 };
+                ResolveTodoNotifications("repair", r.Id.ToString(), now);
                 RecordRepairEvent(r.Id, "auto_confirm", "待验收", "已完成", "system", "system", "报修人 72 小时未操作，系统自动确认验收", now);
                 NotifyRepairStakeholders(Repairs[i], "报修工单已自动确认验收",
                     $"工单「{(string.IsNullOrEmpty(r.Room) ? BuildingLabel(r.Building) : RoomLabel(r.Room))} · {r.Note}」完工已满 72 小时，系统已自动确认验收，欢迎报修人提交满意度评价。");
@@ -10365,13 +11623,19 @@ class State {
                 $"释放空位发出递补确认邀约，截止 {offerUntil:yyyy-MM-dd HH:mm}", now);
             offered++;
             UnversionedMutations++;
-            TryNotifyUser(
+            Notify(
                 w.Owner,
                 "booking",
                 "候补已空出，请限时确认接受递补",
                 $"您候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）已释放空位！请在 {offerUntil:HH:mm} 前前往「预约管理」点击「确认接受递补」{(autoApproveSeat ? "（确认后立即自动生效）" : "（确认后快速生成预约）")}，超时将自动顺延下一位。",
                 "bookings",
-                w.Id.ToString());
+                w.Id.ToString(),
+                refType: "waitlist",
+                refId: w.Id.ToString(),
+                dedupKey: $"wl-offer:{w.Id}",
+                isTodo: true,
+                priority: "high",
+                nowOverride: now);
         }
         return offered;
     }
@@ -10394,6 +11658,7 @@ class State {
         Store.Check(dec is "confirm" or "decline", "决定类型须为 confirm（确认接受）或 decline（主动放弃）");
         if (dec == "decline") {
             Waitlists[idx] = w with { Status = "已取消", OfferedUntil = "", SkipReason = "候补人主动放弃本次递补" };
+            ResolveTodoNotifications("waitlist", w.Id.ToString(), now);
             RecordBookingEvent("waitlist", w.Id, "waitlist_decline", "待确认递补", "已取消", caller.Name, caller.Role, "主动放弃递补", now);
             RecordAudit(caller.Name, caller.Role, "waitlist.decline", "waitlist", w.Id.ToString(), $"放弃递补 {RoomLabel(w.Room)} ({w.Date:yyyy-MM-dd})");
             PromoteWaitlistForRoomDate(w.Room, w.Date, now);
@@ -10432,6 +11697,7 @@ class State {
             "");
         Bookings.Add(created);
         Waitlists[idx] = w with { Status = "已递补", OfferedUntil = "", SkipReason = "" };
+        ResolveTodoNotifications("waitlist", w.Id.ToString(), now);
         RecordBookingEvent("waitlist", w.Id, "waitlist_confirm", "待确认递补", "已递补", caller.Name, caller.Role, $"确认接受递补，生成预约 {newBookingId}", now);
         RecordBookingEvent("booking", newBookingId, directApprove ? "auto_approve" : "create", "", finalStatus, caller.Name, caller.Role, "由候补确认递补生成", now);
 
@@ -10969,6 +12235,7 @@ class Store : IDisposable {
         BackupBeforeStage2Migration();
         BackupBeforeStage3Migration();
         BackupBeforeStage4Migration();
+        BackupBeforeStage5Migration();
         db.Transaction(true, () => {
             var existing = Load();
             if (existing.Users.Count == 0) {
@@ -10984,6 +12251,30 @@ class Store : IDisposable {
             }
             return true;
         });
+    }
+
+    /// Stage 5 公告多目标受众与统一通知中心迁移前自动快照及逻辑备份（§5.1 / §8.8 / H5）。
+    void BackupBeforeStage5Migration() {
+        var pending = db.Transaction(false, () => {
+            var st = Load();
+            return st.Users.Count > 0 && st.GetMeta("migration.stage5AnnouncementApplied") != "1" ? st : null;
+        });
+        if (pending == null) return;
+        var snap = TryCreateAutoSnapshot("pre-stage5-announce");
+        Console.WriteLine(snap != null
+            ? $"[迁移] Stage 5 公告与通知中心迁移前已自动快照：{snap}"
+            : "[迁移] 当前为 MySQL 模式，正在导出 Stage 5 迁移前公告与通知逻辑备份 JSON");
+        try {
+            var backupPayload = new {
+                createdAt = CampusClock.Now.ToString("O", CultureInfo.InvariantCulture),
+                announcements = pending.Announcements,
+                notifications = pending.Notifications
+            };
+            var path = Path.Combine(snapshotsDir, $"stage5-pre-announce-{CampusClock.Now:yyyyMMdd-HHmmss}.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(backupPayload, new JsonSerializerOptions { WriteIndented = true }));
+        } catch (Exception ex) {
+            Console.Error.WriteLine($"[迁移警告] 写出 Stage 5 逻辑备份失败：{ex.Message}");
+        }
     }
 
     /// Stage 4 报修工单 9 态状态机与处理人字段迁移前自动快照及逻辑备份（§5.1 / H5）。
@@ -11265,6 +12556,7 @@ class Store : IDisposable {
         state.SetMeta("migration.stage2GrantsApplied", "1");
         MigrateStage3BookingModel(state);
         MigrateStage4RepairWorkflow(state);
+        MigrateStage5AnnouncementsAndNotifications(state);
 
         foreach (var acc in new[] { "admin", "teacher01", "student01" }) {
             state.TryNotifyUser(acc, "announce", "欢迎使用校园数字孪生管理系统", "NTP 标准授时、学期周次校历、周课表网格与空教室智能找房已全面启用。", "announcements");
@@ -11429,6 +12721,9 @@ class Store : IDisposable {
             changed = true;
         }
         if (MigrateStage4RepairWorkflow(state)) {
+            changed = true;
+        }
+        if (MigrateStage5AnnouncementsAndNotifications(state)) {
             changed = true;
         }
 
@@ -11808,6 +13103,145 @@ class Store : IDisposable {
         return changed;
     }
 
+    /// Stage 5 (§8.6-§8.8 / B14-B25): 存量 all 公告迁为 allLoggedIn（收紧访客可见）、补建 TargetsJson 与受众快照、回填历史通知 RefType/ResolvedAt。
+    public static bool MigrateStage5AnnouncementsAndNotifications(State state) {
+        bool firstRun = state.GetMeta("migration.stage5AnnouncementApplied") != "1";
+        bool changed = false;
+        var now = CampusClock.Now;
+        int migratedAllToLoggedIn = 0;
+        int snapshotsBuilt = 0;
+        int needsFixGrades = 0;
+        int resolvedLegacyNotifs = 0;
+
+        var validGrades = state.Classes
+            .Where(c => c.Active == 1 && !string.IsNullOrWhiteSpace(c.Grade))
+            .Select(c => c.Grade.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < state.Announcements.Count; i++) {
+            var a = state.Announcements[i];
+            var next = a;
+
+            if (string.IsNullOrWhiteSpace(next.TargetsJson)) {
+                var rawScope = (next.TargetScope ?? "all").Trim().ToLowerInvariant();
+                if (rawScope is "" or "all") {
+                    rawScope = "allLoggedIn";
+                    migratedAllToLoggedIn++;
+                } else if (rawScope == "allloggedin") {
+                    rawScope = "allLoggedIn";
+                }
+                var tIds = rawScope is "public" or "allLoggedIn" || string.IsNullOrWhiteSpace(next.TargetValue)
+                    ? Array.Empty<string>()
+                    : [next.TargetValue.Trim()];
+                if (rawScope == "grade" && tIds.Length > 0 && !validGrades.Contains(tIds[0])) {
+                    needsFixGrades++;
+                    if (firstRun && !string.IsNullOrEmpty(next.AuthorId)) {
+                        state.Notify(next.AuthorId, "system", "历史年级公告目标待修正",
+                            $"您发布的公告《{next.Title}》目标年级「{tIds[0]}」未匹配当前在册班级年级，系统已保持收紧状态（不扩大可见范围），请前往公告页重新选择有效年级。",
+                            "announcements", next.Id.ToString(), refType: "announcement", refId: next.Id.ToString(),
+                            dedupKey: $"ann-grade-fix:{next.Id}", isTodo: true, nowOverride: now);
+                    }
+                }
+                var targets = new[] { new AnnouncementTarget(rawScope, tIds) };
+                next = next with {
+                    TargetScope = rawScope,
+                    TargetsJson = State.SerializeAnnouncementTargets(targets)
+                };
+            }
+
+            if (string.IsNullOrWhiteSpace(next.Status) || next.Status == "published") {
+                var derived = state.EffectiveAnnouncementStatus(next, now);
+                if (next.Status != derived) next = next with { Status = derived };
+            }
+
+            if (string.IsNullOrWhiteSpace(next.PinScope)) {
+                var effTargets = State.EffectiveAnnouncementTargets(next);
+                next = next with { PinScope = State.DefaultPinScopeForTargets(effTargets) };
+            }
+            if (next.Pinned == 1 && string.IsNullOrWhiteSpace(next.PinExpiresAt)) {
+                next = next with { PinExpiresAt = next.Created.AddDays(State.MaxPinDays).ToString("O", CultureInfo.InvariantCulture) };
+            }
+            if (next.Version < 1) next = next with { Version = 1 };
+
+            var effStatus = state.EffectiveAnnouncementStatus(next, now);
+            if (effStatus == "published" && string.IsNullOrWhiteSpace(next.NotifiedAt)) {
+                next = next with { NotifiedAt = next.Created.ToString("O", CultureInfo.InvariantCulture) };
+            }
+
+            var aidStr = next.Id.ToString();
+            if (effStatus == "published" && !state.AnnouncementAudiences.Any(x => string.Equals(x.AnnouncementId, aidStr, StringComparison.OrdinalIgnoreCase))) {
+                var aud = state.ResolveAnnouncementAudience(State.EffectiveAnnouncementTargets(next), excludeAccountId: next.AuthorId, nowOverride: now);
+                foreach (var u in aud) {
+                    state.AnnouncementAudiences.Add(new AnnouncementAudience($"{aidStr}:{u.Name.ToLowerInvariant()}", aidStr, u.Name, now));
+                }
+                next = next with { AudienceCount = aud.Count };
+                snapshotsBuilt++;
+            }
+
+            if (next != a) {
+                state.Announcements[i] = next;
+                changed = true;
+            }
+        }
+
+        // Backfill RefType/RefId and ResolvedAt for existing notifications whose entities are already terminal/ended
+        var bookingById = state.Bookings.DistinctBy(b => b.Id).ToDictionary(b => b.Id);
+        var waitlistById = state.Waitlists.DistinctBy(w => w.Id).ToDictionary(w => w.Id);
+        var repairById = state.Repairs.DistinctBy(r => r.Id).ToDictionary(r => r.Id);
+        var annById = state.Announcements.DistinctBy(a => a.Id).ToDictionary(a => a.Id);
+
+        for (int i = 0; i < state.Notifications.Count; i++) {
+            var n = state.Notifications[i];
+            var next = n;
+            if (string.IsNullOrEmpty(next.RefType)) {
+                var rt = next.Kind switch {
+                    "announce" => "announcement",
+                    "repair" => "repair",
+                    "booking" => Guid.TryParse(next.TargetId, out var wid) && waitlistById.ContainsKey(wid) ? "waitlist" : "booking",
+                    "course" => "course",
+                    _ => "system"
+                };
+                next = next with { RefType = rt, RefId = string.IsNullOrEmpty(next.RefId) ? next.TargetId : next.RefId };
+            }
+            if (string.IsNullOrEmpty(next.Priority)) next = next with { Priority = "normal" };
+            if (next.IsRead == 1 && string.IsNullOrEmpty(next.ReadAt)) {
+                next = next with { ReadAt = next.Created.ToString("O", CultureInfo.InvariantCulture) };
+            }
+            if (string.IsNullOrEmpty(next.ResolvedAt)) {
+                bool shouldResolve = false;
+                if (State.NotificationExpired(next, bookingById, waitlistById, now)) {
+                    shouldResolve = true;
+                } else if (next.RefType == "repair" && Guid.TryParse(next.RefId, out var rid)) {
+                    if (!repairById.TryGetValue(rid, out var rep) || State.IsRepairTerminal(rep.Status)) {
+                        shouldResolve = true;
+                    }
+                } else if (next.RefType == "announcement" && Guid.TryParse(next.RefId, out var aid)) {
+                    if (!annById.TryGetValue(aid, out var an) || state.EffectiveAnnouncementStatus(an, now) is "offline" or "deleted") {
+                        shouldResolve = true;
+                    }
+                }
+                if (shouldResolve) {
+                    next = next with { ResolvedAt = now.ToString("O", CultureInfo.InvariantCulture) };
+                    resolvedLegacyNotifs++;
+                }
+            }
+            if (next != n) {
+                state.Notifications[i] = next;
+                changed = true;
+            }
+        }
+
+        if (firstRun) {
+            state.SetMeta("migration.stage5AnnouncementApplied", "1");
+            var summary = $"存量全校公告转allLoggedIn={migratedAllToLoggedIn}条，补建受众快照={snapshotsBuilt}条，异常年级待修正={needsFixGrades}条，历史通知自动结清={resolvedLegacyNotifs}条";
+            state.SetMeta("migration.stage5Summary", summary);
+            state.RecordAudit("system", "admin", "migration.stage5_announce_notify", "system", "stage5",
+                $"完成 Stage 5 公告受众合一与统一通知中心迁移：{summary}");
+            changed = true;
+        }
+        return changed;
+    }
+
     static State LoadFrom(ICampusDatabase source) => new() {
         Departments = source.Rows<Department>("Departments"),
         Users = source.Rows<Account>("Users"),
@@ -11833,8 +13267,11 @@ class Store : IDisposable {
         RepairPhotos = source.Rows<RepairPhotoItem>("RepairPhotos"),
         Classes = source.Rows<SchoolClass>("Classes"),
         Announcements = source.Rows<Announcement>("Announcements"),
+        AnnouncementAudiences = source.Rows<AnnouncementAudience>("AnnouncementAudiences"),
+        AnnouncementReads = source.Rows<AnnouncementRead>("AnnouncementReads"),
         CalendarEvents = source.Rows<CalendarEvent>("CalendarEvents"),
         Notifications = source.Rows<NotificationItem>("Notifications"),
+        NotificationPreferences = source.Rows<NotificationPreference>("NotificationPreferences"),
         EvacuationPlans = source.Rows<EvacuationPlan>("EvacuationPlans"),
         AuditLogs = source.Rows<AuditLogEntry>("AuditLogs"),
         SemesterArchives = source.Rows<SemesterArchive>("SemesterArchives"),
@@ -11869,8 +13306,11 @@ class Store : IDisposable {
         RepairPhotos = [.. old.RepairPhotos],
         Classes = [.. old.Classes],
         Announcements = [.. old.Announcements],
+        AnnouncementAudiences = [.. old.AnnouncementAudiences],
+        AnnouncementReads = [.. old.AnnouncementReads],
         CalendarEvents = [.. old.CalendarEvents],
         Notifications = [.. old.Notifications],
+        NotificationPreferences = [.. old.NotificationPreferences],
         EvacuationPlans = [.. old.EvacuationPlans],
         AuditLogs = [.. old.AuditLogs],
         SemesterArchives = [.. old.SemesterArchives],
@@ -11902,6 +13342,7 @@ class Store : IDisposable {
             return remaining;
         }
 
+        var oldNotifPrefs = PruneDeleted("NotificationPreferences", old.NotificationPreferences, current.NotificationPreferences, x => x.Id);
         var oldNotifs = PruneDeleted("Notifications", old.Notifications, current.Notifications, x => x.Id);
         var oldEvacs = PruneDeleted("EvacuationPlans", old.EvacuationPlans, current.EvacuationPlans, x => x.Id);
         var oldWaits = PruneDeleted("Waitlists", old.Waitlists, current.Waitlists, x => x.Id);
@@ -11914,6 +13355,8 @@ class Store : IDisposable {
         var oldRepairEvents = PruneDeleted("RepairEvents", old.RepairEvents, current.RepairEvents, x => x.Id);
         var oldRepairs = PruneDeleted("Repairs", old.Repairs, current.Repairs, x => x.Id);
         var oldCourses = PruneDeleted("Courses", old.Courses, current.Courses, x => x.Id);
+        var oldAnnReads = PruneDeleted("AnnouncementReads", old.AnnouncementReads, current.AnnouncementReads, x => x.Id);
+        var oldAnnAuds = PruneDeleted("AnnouncementAudiences", old.AnnouncementAudiences, current.AnnouncementAudiences, x => x.Id);
         var oldAnns = PruneDeleted("Announcements", old.Announcements, current.Announcements, x => x.Id);
         var oldRooms = PruneDeleted("Rooms", old.Rooms, current.Rooms, x => x.Id);
         var oldAudits = PruneDeleted("AuditLogs", old.AuditLogs, current.AuditLogs, x => x.Id);
@@ -11955,8 +13398,11 @@ class Store : IDisposable {
         db.Sync("RepairFollowers", oldRepairFollowers, current.RepairFollowers);
         db.Sync("RepairPhotos", oldRepairPhotos, current.RepairPhotos);
         db.Sync("Announcements", oldAnns, current.Announcements);
+        db.Sync("AnnouncementAudiences", oldAnnAuds, current.AnnouncementAudiences);
+        db.Sync("AnnouncementReads", oldAnnReads, current.AnnouncementReads);
         db.Sync("CalendarEvents", old.CalendarEvents, current.CalendarEvents);
         db.Sync("Notifications", oldNotifs, current.Notifications);
+        db.Sync("NotificationPreferences", oldNotifPrefs, current.NotificationPreferences);
         db.Sync("EvacuationPlans", oldEvacs, current.EvacuationPlans);
         db.Sync("AuditLogs", oldAudits, current.AuditLogs);
         db.Sync("SemesterArchives", oldArchives, current.SemesterArchives);

@@ -10,10 +10,11 @@
 ```text
 frontend/
 ├── pubspec.yaml                  # 依赖声明、字体（Campus Sans）、三维资产打包配置与版本号（当前 1.2.1+121）
-├── test/                         # 单元与组件测试（flutter test）：账号规则、公告范围、预约模板、Cookie 合并、边缘右滑返回、格式化、键盘弹窗（含输入框焦点保留）、面板标题栏与模板卡片布局、导航数据、扫码、分享链接、照片压缩、授时
+├── test/                         # 单元与组件测试（flutter test）：App 更新 SemVer 与链接守卫、账号规则、公告范围、预约模板、Cookie 合并、边缘右滑返回、格式化、键盘弹窗（含输入框焦点保留）、面板标题栏与模板卡片布局、导航数据、扫码、分享链接、照片压缩、授时
 ├── lib/
-│   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含 RBAC hasPermission、O(1) 索引缓存与局部刷新）、锚定小窗（天气/问答/疏散，`showMiniWindow` 与导航等浮层互斥）、全局搜索、通知中心、建筑目录
-│   ├── account_rules.dart        # 姓名（仅中文或英文字母）、大陆手机号、密码（须同时含英文字母和数字）校验
+│   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含四参权限视图、O(1) 索引缓存与局部刷新）、App 更新弹窗（§1）、锚定小窗（天气/问答/疏散）、全局搜索、分页通知中心（待办/全部 + 类别筛选 + 个人偏好与免打扰）、个人多设备会话管理与建筑目录
+│   ├── app_update.dart           # 语义化版本 SemVer 规范化比对、忽略本版策略、Android Release APK / iOS Releases 下载链接构造与平台弹窗判断（§1）
+│   ├── account_rules.dart        # 姓名（仅中文或英文字母）、大陆手机号、强口令（普通≥8位、管理员≥10位且防弱口令）校验
 │   ├── design.dart               # Apple HIG Liquid Glass 设计系统（HigTokens、CampusPalette、Glass、GlassCircleButton、GlassButton、GlassSelectField、GlassSegmentedControl、GlassDialog、SectionHeading、BookingTemplateTile、GlassSkeletonView、GlassEmptyState；`interceptScenePointers` 决定 `PointerInterceptor` 是否生效）
 │   ├── glass_web.dart            # Web 端深色偏好/预约模板持久化、文本导出(.ics/.csv)、压缩图片上传（报修照片）与深链 URL 读写
 │   ├── glass_native.dart         # 原生端应用私有支持目录偏好/预约模板持久化、文本读取、深链辅助，以及报修拍照/相册选图（`image_picker`）
@@ -25,8 +26,8 @@ frontend/
 │   ├── booking_template_store.dart # 预约模板按账号分组存储、旧版不分账号数据迁移与损坏内容备份
 │   ├── cookie_merge.dart         # 并发请求的 Set-Cookie 合并：只有更晚发出的请求能改写 Cookie，旧会话不覆盖新会话
 │   ├── glass_shapes.dart         # iOS 玻璃组：同一原生容器内的玻璃形状描述与按帧合并提交
-│   ├── resources.dart            # part of main.dart：课表页（含 .ics 导出与冲突检测调课入口）、教室资源目录、预约/候补、报修工单、定向定时公告、建筑增改删、用户与细粒度 RBAC 权限矩阵、班级管理
-│   ├── workbench.dart            # part of main.dart：NTP 标准时钟横幅、学期与校历管理、7天×5节周课表网格、空教室智能找房、应急疏散推演（C6）、「校园智能问答助手」问答/推荐/异常预警弹窗（D1/D4/D5/D6）、管理工作台与企业级运维中心（E1–E7）
+│   ├── resources.dart            # part of main.dart：课表页（含 .ics 导出含预约候补与冲突检测调课）、教师「我的班级」页、教室资源目录（按座/独占容量徽标）、预约/候补全流程（原地改期/签到/提前结束/催审/事件时间线/服务端模板）、报修三视图维修专员工作台与留言/时间线/评价闭环、多目标公告（年级下拉/实时受众预览/详情已读/确认收到/按班未读统计/催读/下架）、建筑增改删、院系/班级（含班主任选择器）与账号生命周期/Grant 授权管理
+│   ├── workbench.dart            # part of main.dart：NTP 标准时钟横幅、学期与校历管理、7天×5节周课表网格、空教室智能找房（按座/独占可用性）、应急疏散推演（C6）、「校园智能问答助手」问答/推荐/异常预警弹窗、管理工作台与企业级运维中心（双人确认待办、注册核验、学籍花名册、E1–E7）
 │   ├── time_sync.dart            # 前端标准授时服务（CampusTimeSync：启动校准、每日 00:00 自动校准、教学周次与单双周推算）
 │   ├── time_sync_native.dart     # 原生端 RFC 5905 UDP 123 NTPv4 客户端（失败自动回退 /api/time RTT 校准）
 │   ├── time_sync_web.dart        # Web 端 Cristian RTT 半程延迟补偿授时器（受限于浏览器网络栈，对接后端 /api/time）

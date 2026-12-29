@@ -83,8 +83,10 @@ sealed class MySqlDatabase : ICampusDatabase {
         "Departments", "Users", "AccountDepartments", "PermissionGrants", "PendingAdminActions",
         "StudentRosters", "RegistrationReviews", "CredentialIssues", "UserSessions", "ProfileChangeRequests",
         "Buildings", "Rooms", "Classes", "Courses", "Bookings", "BookingEvents", "BookingTemplates",
-        "Repairs", "RepairEvents", "RepairMessages", "RepairFollowers", "RepairPhotos", "Announcements",
-        "EvacuationPlans", "CalendarEvents", "Waitlists", "Notifications", "AuditLogs", "SemesterArchives", "ApiKeys", "Meta"
+        "Repairs", "RepairEvents", "RepairMessages", "RepairFollowers", "RepairPhotos",
+        "Announcements", "AnnouncementAudiences", "AnnouncementReads",
+        "EvacuationPlans", "CalendarEvents", "Waitlists", "Notifications", "NotificationPreferences",
+        "AuditLogs", "SemesterArchives", "ApiKeys", "Meta"
     ];
 
     MySqlConnection RequireConnection() =>
@@ -449,7 +451,15 @@ sealed class MySqlDatabase : ICampusDatabase {
                     TargetScope VARCHAR(32) NOT NULL DEFAULT 'all',
                     TargetValue VARCHAR(128) NOT NULL DEFAULT '',
                     PublishAt VARCHAR(64) NOT NULL DEFAULT '',
-                    ExpiresAt VARCHAR(64) NOT NULL DEFAULT ''
+                    ExpiresAt VARCHAR(64) NOT NULL DEFAULT '',
+                    TargetsJson MEDIUMTEXT,
+                    Status VARCHAR(32) NOT NULL DEFAULT 'published',
+                    AudienceCount INT NOT NULL DEFAULT 0,
+                    NotifiedAt VARCHAR(64) NOT NULL DEFAULT '',
+                    PinScope VARCHAR(64) NOT NULL DEFAULT 'global',
+                    PinExpiresAt VARCHAR(64) NOT NULL DEFAULT '',
+                    RequireConfirm INT NOT NULL DEFAULT 0,
+                    Version INT NOT NULL DEFAULT 1
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             if (!HasColumn("Announcements", "Pinned")) Execute("ALTER TABLE Announcements ADD COLUMN Pinned INT NOT NULL DEFAULT 0");
@@ -458,6 +468,34 @@ sealed class MySqlDatabase : ICampusDatabase {
             if (!HasColumn("Announcements", "TargetValue")) Execute("ALTER TABLE Announcements ADD COLUMN TargetValue VARCHAR(128) NOT NULL DEFAULT ''");
             if (!HasColumn("Announcements", "PublishAt")) Execute("ALTER TABLE Announcements ADD COLUMN PublishAt VARCHAR(64) NOT NULL DEFAULT ''");
             if (!HasColumn("Announcements", "ExpiresAt")) Execute("ALTER TABLE Announcements ADD COLUMN ExpiresAt VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Announcements", "TargetsJson")) Execute("ALTER TABLE Announcements ADD COLUMN TargetsJson MEDIUMTEXT");
+            if (!HasColumn("Announcements", "Status")) Execute("ALTER TABLE Announcements ADD COLUMN Status VARCHAR(32) NOT NULL DEFAULT 'published'");
+            if (!HasColumn("Announcements", "AudienceCount")) Execute("ALTER TABLE Announcements ADD COLUMN AudienceCount INT NOT NULL DEFAULT 0");
+            if (!HasColumn("Announcements", "NotifiedAt")) Execute("ALTER TABLE Announcements ADD COLUMN NotifiedAt VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Announcements", "PinScope")) Execute("ALTER TABLE Announcements ADD COLUMN PinScope VARCHAR(64) NOT NULL DEFAULT 'global'");
+            if (!HasColumn("Announcements", "PinExpiresAt")) Execute("ALTER TABLE Announcements ADD COLUMN PinExpiresAt VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Announcements", "RequireConfirm")) Execute("ALTER TABLE Announcements ADD COLUMN RequireConfirm INT NOT NULL DEFAULT 0");
+            if (!HasColumn("Announcements", "Version")) Execute("ALTER TABLE Announcements ADD COLUMN Version INT NOT NULL DEFAULT 1");
+
+            Execute("""
+                CREATE TABLE IF NOT EXISTS AnnouncementAudiences (
+                    Id VARCHAR(140) PRIMARY KEY,
+                    AnnouncementId VARCHAR(64) NOT NULL,
+                    AccountId VARCHAR(64) NOT NULL,
+                    Created VARCHAR(64) NOT NULL,
+                    KEY IDX_AnnouncementAudiences_Ann (AnnouncementId)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS AnnouncementReads (
+                    Id VARCHAR(140) PRIMARY KEY,
+                    AnnouncementId VARCHAR(64) NOT NULL,
+                    AccountId VARCHAR(64) NOT NULL,
+                    ReadAt VARCHAR(64) NOT NULL,
+                    ConfirmedAt VARCHAR(64) NOT NULL DEFAULT '',
+                    KEY IDX_AnnouncementReads_Ann (AnnouncementId)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
 
             Execute("""
                 CREATE TABLE IF NOT EXISTS EvacuationPlans (
@@ -543,7 +581,37 @@ sealed class MySqlDatabase : ICampusDatabase {
                     TargetId VARCHAR(64) NOT NULL DEFAULT '',
                     IsRead INT NOT NULL DEFAULT 0,
                     Created VARCHAR(64) NOT NULL,
-                    KEY IDX_Notifications_Recipient (Recipient, IsRead)
+                    RefType VARCHAR(32) NOT NULL DEFAULT '',
+                    RefId VARCHAR(64) NOT NULL DEFAULT '',
+                    DedupKey VARCHAR(160) NOT NULL DEFAULT '',
+                    IsTodo INT NOT NULL DEFAULT 0,
+                    ResolvedAt VARCHAR(64) NOT NULL DEFAULT '',
+                    ReadAt VARCHAR(64) NOT NULL DEFAULT '',
+                    ExpiresAt VARCHAR(64) NOT NULL DEFAULT '',
+                    Priority VARCHAR(16) NOT NULL DEFAULT 'normal',
+                    KEY IDX_Notifications_Recipient (Recipient, IsRead),
+                    KEY IDX_Notifications_Dedup (Recipient, DedupKey)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            if (!HasColumn("Notifications", "RefType")) Execute("ALTER TABLE Notifications ADD COLUMN RefType VARCHAR(32) NOT NULL DEFAULT ''");
+            if (!HasColumn("Notifications", "RefId")) Execute("ALTER TABLE Notifications ADD COLUMN RefId VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Notifications", "DedupKey")) Execute("ALTER TABLE Notifications ADD COLUMN DedupKey VARCHAR(160) NOT NULL DEFAULT ''");
+            if (!HasColumn("Notifications", "IsTodo")) Execute("ALTER TABLE Notifications ADD COLUMN IsTodo INT NOT NULL DEFAULT 0");
+            if (!HasColumn("Notifications", "ResolvedAt")) Execute("ALTER TABLE Notifications ADD COLUMN ResolvedAt VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Notifications", "ReadAt")) Execute("ALTER TABLE Notifications ADD COLUMN ReadAt VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Notifications", "ExpiresAt")) Execute("ALTER TABLE Notifications ADD COLUMN ExpiresAt VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Notifications", "Priority")) Execute("ALTER TABLE Notifications ADD COLUMN Priority VARCHAR(16) NOT NULL DEFAULT 'normal'");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS NotificationPreferences (
+                    Id VARCHAR(100) PRIMARY KEY,
+                    AccountId VARCHAR(64) NOT NULL,
+                    Category VARCHAR(32) NOT NULL,
+                    InAppEnabled INT NOT NULL DEFAULT 1,
+                    PushEnabled INT NOT NULL DEFAULT 0,
+                    EmailEnabled INT NOT NULL DEFAULT 0,
+                    QuietStart VARCHAR(16) NOT NULL DEFAULT '',
+                    QuietEnd VARCHAR(16) NOT NULL DEFAULT '',
+                    KEY IDX_NotificationPreferences_Account (AccountId)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             Execute("""

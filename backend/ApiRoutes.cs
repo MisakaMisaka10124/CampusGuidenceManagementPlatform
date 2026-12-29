@@ -141,11 +141,14 @@ static class ApiRoutes {
     public const string RepairRate = Prefix + "/repair/rate";
     public const string RepairPhoto = Prefix + "/repair/photo";
     public const string Announce = Prefix + "/announce";
+    public const string AnnounceAction = Prefix + "/announce/action";
     public const string AnnounceUpdate = Prefix + "/announce/update";
     public const string AnnounceDelete = Prefix + "/announce/delete";
     public const string EvacuationPlan = Prefix + "/evacuation/plan";
     public const string EvacuationDelete = Prefix + "/evacuation/delete";
+    public const string NotificationList = Prefix + "/notification/list";
     public const string NotificationRead = Prefix + "/notification/read";
+    public const string NotificationPreference = Prefix + "/notification/preference";
 
     // 智能问答（只读）
     public const string AiQuery = Prefix + "/ai/query";
