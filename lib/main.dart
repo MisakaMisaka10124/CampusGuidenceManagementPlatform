@@ -2583,6 +2583,8 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       expCampus.hour,
       expCampus.minute,
     );
+    // B8: 与后端 IsRoomInMaintenanceOverlap 一致——已超期（exp <= now）不静默解封，持续封锁当前/未来时段直至完工
+    if (!expWall.isAfter(nowWall)) return true;
     return slotStart.isBefore(expWall);
   }
 
@@ -5002,14 +5004,11 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
             Builder(
               builder: (_) {
                 final dstName = choices[routeB] ?? routeB;
-                final dstBlockingRepair = rows('repairs').any(
-                  (r) =>
-                      safeStr(r['building']) == routeB &&
-                      safeStr(r['impactScope']) == 'building' &&
-                      (safeStr(r['status']) == '处理中' ||
-                          safeStr(r['status']) == '已接单' ||
-                          safeStr(r['status']) == '已挂起' ||
-                          safeStr(r['status']) == '已重开'),
+                final dstBlockingRepair = rows('maintenance').any(
+                  (m) =>
+                      safeStr(m['building']) == routeB &&
+                      (safeStr(m['impactScope']) == 'building' ||
+                          safeStr(m['room']).isEmpty),
                 );
                 return Padding(
                   padding: const EdgeInsets.only(top: 2, bottom: 4),

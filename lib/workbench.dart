@@ -3255,7 +3255,8 @@ extension WorkbenchAndTimetable on _Campus {
     bool fullSyncCourses = false;
     bool atomicImport = false;
 
-    await showGlassModal<void>(
+    try {
+      await showGlassModal<void>(
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (c, setModalState) {
@@ -3715,7 +3716,9 @@ extension WorkbenchAndTimetable on _Campus {
         },
       ),
     );
-    disposeAfterModal([semStartCtrl, ctrl]);
+    } finally {
+      disposeAfterModal([semStartCtrl, ctrl]);
+    }
   }
 
   Future<void> openBatchClassRoomImportModal() async {
