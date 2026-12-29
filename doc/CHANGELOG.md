@@ -21,6 +21,12 @@
   - 离线天气 `condition == "unknown"` 时 3D 场景安全回落为 `'clear'`，且手动同步提示清晰显示「气象服务离线（暂无法获取实时温度）」；
   - `openNotificationsModal` 与 `_openAnnouncementEditor` 补齐递增请求序号（`fetchSeq` / `previewSeq`）与 `modalContext.mounted` 保护，避免快速切换标签/受众竞态及关闭弹窗后 `setState` 异常；通知中心点击 `targetPage == 'profile'` 可直接展开个人资料卡；
   - 修复窄屏下操作日志弹窗（`openAuditLogsModal`）与开放密钥签发弹窗（`openOpenSyncSsoModal`）可能发生的水平溢出；批量导入课表「差异预览」同步支持 JSON 数组 `[...]` 并在修改开学日期确认后校验 `c.mounted`；
+  - **第二轮深查补强**：
+    - `POST /api/admin/import-users` 存量更新（`updateExisting`）补齐教师改名同步 `ApplyUserRealNameProjection`、仅变更院系归属时更新 `AccountDepartments` 并重算 `SyncPresetPermissionGrants`、以及同批次学工号重号防碰撞校验；
+    - 预约原地改期转自动通过（`BookUpdate`）与学期归档清空/结算（`AdminSemesterArchive`）同事务消解旧预约/候补待办红点，MySQL 模式归档响应与审计正确回显逻辑备份文件名；
+    - 报修重开（`RepairAction` `reopen`）清空旧 `CompletedAt / ConfirmedAt / ConfirmedBy` 状态并向原处理人/负责维修专员生成待办通知；
+    - `/api/open/sync/snapshot` 每次成功调用准确累计 `UseCount`（5 分钟频控审计日志），对有效密钥遭 IP 白名单/过期拦截补记 `apikey.sync_denied` 安全审计；
+    - 前端 `isMaintenanceActiveDuring` 对齐后端 B8 超期不静默解封，导航目的楼整栋封控提醒改读全员可见的 `maintenance` 通道，按座自习室详情页在维护/上课态正确显示「维护暂停 / 课程占用」而非误报「已满」；
   - 新增回归单测 `ReviewFix_AiReadOnlySnapshotMatchesRepairImpactScopeOverdueAndExamStudyRoom`，后端单测 **183/183**、前端单测 **54/54**、SQLite/MySQL `-warnaserror`、三端 `flutter analyze` 与 Web 编译及本地隔离 HTTP 联调冒烟检查全通过。
 
 ### Stage 6：导入治理、审计归档、AI 安全边界与体验收尾（C12–C28）

@@ -2040,6 +2040,9 @@ app.MapPost(ApiRoutes.BookUpdate, (BookingUpdateInput f, HttpContext c) => {
             ReviewReason = keepApproved ? b.ReviewReason : ""
         };
         s.Bookings[idx] = updated;
+        if (nextStatus == "已通过") {
+            s.ResolveTodoNotifications("booking", b.Id.ToString(), now);
+        }
         var evType = action == "resubmit" || effStatus == "需补充说明" ? "resubmit" : "reschedule";
         s.RecordBookingEvent("booking", b.Id, evType, effStatus, nextStatus, caller.Name, caller.Role,
             slotMoved ? $"原地改期至 {s.RoomLabel(nextRoomId)} {nextDate:yyyy-MM-dd} {State.FormatClock(nextStart)}-{State.FormatClock(nextEnd)}" : "补充或更新预约信息",
@@ -2481,10 +2484,34 @@ app.MapPost(ApiRoutes.RepairAction, (RepairActionInput f, HttpContext c) => {
                     Status = "已重开",
                     StatusReason = reason,
                     ExpectedEnd = now.AddHours(4).ToString("O", CultureInfo.InvariantCulture),
+                    CompletedAt = "",
+                    ConfirmedAt = "",
+                    ConfirmedBy = "",
                     Version = cur.Version + 1
                 };
                 s.RecordRepairEvent(cur.Id, "reopen", prevSt, "已重开", caller.Name, caller.Role, reason, now);
-                s.NotifyRepairStakeholders(s.Repairs[i], $"报修工单已被重开（{loc}）", $"报修人反馈「{loc} · {cur.Note}」需重开复修：{reason}", excludeUser: caller.Name);
+                if (!string.IsNullOrEmpty(cur.AssigneeId)) {
+                    s.Notify(cur.AssigneeId, "repair", $"报修工单重开待复修（{loc}）",
+                        $"报修人反馈「{loc} · {cur.Note}」需重开复修：{reason}",
+                        "repairs", cur.Id.ToString(), refType: "repair", refId: cur.Id.ToString(),
+                        dedupKey: $"repair-reopen:{cur.Id}:{cur.Version + 1}:{cur.AssigneeId.ToLowerInvariant()}",
+                        isTodo: true, priority: cur.Urgency == "紧急" ? "critical" : "high",
+                        actorId: caller.Name, nowOverride: now);
+                    // 避免对 AssigneeId 重复发送，仅通知其他关注者（及代操作时的报修人）
+                    foreach (var fl in s.RepairFollowers.Where(x => string.Equals(x.RepairId, cur.Id.ToString(), StringComparison.OrdinalIgnoreCase)).ToList()) {
+                        if (!string.Equals(fl.AccountId, caller.Name, StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(fl.AccountId, cur.AssigneeId, StringComparison.OrdinalIgnoreCase)) {
+                            s.TryNotifyUser(fl.AccountId, "repair", $"报修工单已被重开（{loc}）", $"报修人反馈「{loc} · {cur.Note}」需重开复修：{reason}", "repairs", cur.Id.ToString());
+                        }
+                    }
+                    if (!isOwner) {
+                        s.TryNotifyUser(cur.Owner, "repair", $"报修工单已被重开（{loc}）", $"管理员已重开工单「{loc} · {cur.Note}」：{reason}", "repairs", cur.Id.ToString());
+                    }
+                } else {
+                    s.NotifyRepairScopedMaintainers(s.Repairs[i], $"报修工单重开待认领（{loc}）",
+                        $"报修人反馈「{loc} · {cur.Note}」需重开复修：{reason}", now, excludeUser: caller.Name);
+                    s.NotifyRepairStakeholders(s.Repairs[i], $"报修工单已被重开（{loc}）", $"报修人反馈「{loc} · {cur.Note}」需重开复修：{reason}", excludeUser: caller.Name);
+                }
                 s.RecordAudit(caller.Name, caller.Role, "repair.reopen", "repair", cur.Id.ToString(), $"重开报修工单「{loc}」：{reason}");
                 resp = new { ok = true, action = "reopen", message = "已重开工单并通知原处理人复修" };
                 break;
@@ -3859,7 +3886,12 @@ app.MapPost(ApiRoutes.AdminImportUsers, (BatchUsersInput f, HttpContext c) => {
                             continue;
                         }
                     }
-                    bool changed = cur.RealName != ut.Real || cur.Code != ut.Code || cur.Phone != ut.Phone || (ut.Role == "student" && cur.ClassId != nextCls);
+                    bool deptChanged = ut.Role == "teacher"
+                        && scopePrecheck.TeacherDeptsByIdx.TryGetValue(idx, out var ptd)
+                        && ptd.Length > 0
+                        && !s.GetAccountDepartmentIds(cur).OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+                            .SequenceEqual(ptd.OrderBy(x => x, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+                    bool changed = cur.RealName != ut.Real || cur.Code != ut.Code || cur.Phone != ut.Phone || (ut.Role == "student" && cur.ClassId != nextCls) || deptChanged;
                     if (changed) {
                         willUpdate++;
                         previewResults.Add(new(ut.Row, ut.UName, ut.Real, ut.Role, "", true, "预计更新现有账号资料（不重设密码）"));
@@ -3982,16 +4014,30 @@ app.MapPost(ApiRoutes.AdminImportUsers, (BatchUsersInput f, HttpContext c) => {
                         continue;
                     }
                 }
+                if (s.Users.Any(u => !string.Equals(u.Name, cur.Name, StringComparison.OrdinalIgnoreCase) && string.Equals(u.Code, ut.Code, StringComparison.OrdinalIgnoreCase))) {
+                    failed++;
+                    results.Add(new(ut.Row, ut.UName, ut.Real, ut.Role, "", false, $"学号/工号已被其他账号占用：{ut.Code}"));
+                    continue;
+                }
                 var updated = cur with {
                     RealName = ut.Real,
                     Code = ut.Code,
                     Phone = ut.Phone,
                     ClassId = ut.Role == "student" ? nextCls : ""
                 };
-                if (updated != cur) {
+                bool deptChanged = ut.Role == "teacher"
+                    && scopePrecheck.TeacherDeptsByIdx.TryGetValue(pIdx, out var td)
+                    && td.Length > 0
+                    && !s.GetAccountDepartmentIds(cur).OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+                        .SequenceEqual(td.OrderBy(x => x, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+                if (updated != cur || deptChanged) {
                     s.Users[uIdx] = updated;
-                    if (ut.Role == "teacher" && scopePrecheck.TeacherDeptsByIdx.TryGetValue(pIdx, out var td) && td.Length > 0) {
-                        s.SetStaffDepartments(updated.Name, td);
+                    if (updated.RealName != cur.RealName) {
+                        s.ApplyUserRealNameProjection(updated.Name, updated.RealName);
+                    }
+                    if (deptChanged && scopePrecheck.TeacherDeptsByIdx.TryGetValue(pIdx, out var tdApply) && tdApply.Length > 0) {
+                        s.SetStaffDepartments(updated.Name, tdApply);
+                        s.SyncPresetPermissionGrants(updated, now);
                     }
                     updatedCount++;
                     succeeded++;
@@ -6380,6 +6426,12 @@ management.MapPost(ApiRoutes.AdminSemesterArchive, (SemesterArchiveInput f, Http
                     $"管理员已归档旧学期「{archivedName}」并启用新学期，您在旧学期中尚未使用的预约与候补记录已统一结算清空，请按新学期校历重新安排。",
                     "bookings", archiveId.ToString());
             }
+            foreach (var bk in s.Bookings) {
+                s.ResolveTodoNotifications("booking", bk.Id.ToString(), now);
+            }
+            foreach (var wl in s.Waitlists) {
+                s.ResolveTodoNotifications("waitlist", wl.Id.ToString(), now);
+            }
             s.Courses.Clear();
             s.Bookings.Clear();
             s.Waitlists.Clear();
@@ -6393,6 +6445,7 @@ management.MapPost(ApiRoutes.AdminSemesterArchive, (SemesterArchiveInput f, Http
                 if (bk.Status is "待审核" or "需补充说明" && bk.Date < nextSemStart) {
                     var prevSt = bk.Status;
                     s.Bookings[bi] = bk with { Status = "已过期", ReviewReason = $"旧学期「{archivedName}」归档结算" };
+                    s.ResolveTodoNotifications("booking", bk.Id.ToString(), now);
                     s.RecordBookingEvent("booking", bk.Id, "archive_settle", prevSt, "已过期", actor, "admin", "旧学期归档自动结算", now);
                     s.TryNotifyUser(bk.Owner, "booking", "旧学期未审预约已归档结算",
                         $"您在旧学期「{archivedName}」申请的 {s.RoomLabel(bk.Room)}（{bk.Date:yyyy-MM-dd}）已随学期归档自动结算关闭。", "bookings", bk.Id.ToString());
@@ -6403,6 +6456,7 @@ management.MapPost(ApiRoutes.AdminSemesterArchive, (SemesterArchiveInput f, Http
                 if (wl.Status is "候补中" or "待确认递补" && wl.Date < nextSemStart) {
                     var prevSt = wl.Status;
                     s.Waitlists[wi] = wl with { Status = "已过期", OfferedUntil = "", SkipReason = $"旧学期「{archivedName}」归档结算" };
+                    s.ResolveTodoNotifications("waitlist", wl.Id.ToString(), now);
                     s.RecordBookingEvent("waitlist", wl.Id, "archive_settle", prevSt, "已过期", actor, "admin", "旧学期归档自动结算", now);
                 }
             }
@@ -6413,7 +6467,7 @@ management.MapPost(ApiRoutes.AdminSemesterArchive, (SemesterArchiveInput f, Http
         }
         // 班级的 Grade 存的是入学届（如 2023），学年推进不改变入学届，因此「年级递进」不再改写该字段
         s.RecordAudit(actor, "admin", "semester.archive", "semester", archiveId.ToString(),
-            $"归档学期「{archivedName}」（清空课表预约：{f.ClearCurrentSemesterData == true}，前序快照：{safetySnap ?? "无"}）");
+            $"归档学期「{archivedName}」（清空课表预约：{f.ClearCurrentSemesterData == true}，前序备份：{safetySnap ?? logicalBackup ?? "无"}）");
         s.TouchVersion();
         nextVer = s.Version;
     }, bumpVersion: false);
@@ -6422,7 +6476,7 @@ management.MapPost(ApiRoutes.AdminSemesterArchive, (SemesterArchiveInput f, Http
         ok = true,
         archiveId,
         archivedSemester = archivedName,
-        preArchiveSnapshot = safetySnap,
+        preArchiveSnapshot = safetySnap ?? logicalBackup,
         version = nextVer,
         gradeNote = f.PromoteStudentGrades == true ? "班级年级字段表示入学届，学年推进不改变入学届，已保持不变" : null
     });
@@ -6543,23 +6597,30 @@ app.MapGet(ApiRoutes.OpenSyncSnapshot, (HttpContext c) => {
         return (200, "", key.Id, key.Name, key.LastUsed, (object?)payload);
     });
     if (check.Status != 200 || check.Payload == null) {
+        if (check.KeyId != Guid.Empty && check.Status is 401 or 403) {
+            db.Change(s => {
+                s.RecordAudit($"apikey:{check.KeyName}", "apikey", "apikey.sync_denied", "apikey", check.KeyId.ToString(),
+                    $"拒绝开放同步密钥「{check.KeyName}」访问（HTTP {check.Status}，来源 IP：{clientIp}，原因：{check.Error}）");
+            }, bumpVersion: false);
+        }
         return Results.Json(new { error = check.Error }, statusCode: check.Status);
     }
-    bool stale = !DateTimeOffset.TryParse(check.LastUsed, CultureInfo.InvariantCulture, DateTimeStyles.None, out var last)
+    bool auditStale = !DateTimeOffset.TryParse(check.LastUsed, CultureInfo.InvariantCulture, DateTimeStyles.None, out var last)
         || now - last >= TimeSpan.FromMinutes(5);
-    if (stale) {
-        db.Change(s => {
-            var idx = s.ApiKeys.FindIndex(k => k.Id == check.KeyId);
-            if (idx >= 0) {
-                s.ApiKeys[idx] = s.ApiKeys[idx] with {
-                    LastUsed = now.ToString("O", CultureInfo.InvariantCulture),
-                    UseCount = s.ApiKeys[idx].UseCount + 1
-                };
+    db.Change(s => {
+        var idx = s.ApiKeys.FindIndex(k => k.Id == check.KeyId);
+        if (idx >= 0) {
+            var nextCnt = s.ApiKeys[idx].UseCount + 1;
+            s.ApiKeys[idx] = s.ApiKeys[idx] with {
+                LastUsed = now.ToString("O", CultureInfo.InvariantCulture),
+                UseCount = nextCnt
+            };
+            if (auditStale || nextCnt == 1) {
                 s.RecordAudit($"apikey:{check.KeyName}", "apikey", "apikey.sync", "apikey", check.KeyId.ToString(),
-                    $"外部同步密钥「{check.KeyName}」访问只读快照（来源 IP：{clientIp}，累计计数：{s.ApiKeys[idx].UseCount}）");
+                    $"外部同步密钥「{check.KeyName}」访问只读快照（来源 IP：{clientIp}，累计调用：{nextCnt} 次）");
             }
-        }, bumpVersion: false);
-    }
+        }
+    }, bumpVersion: false);
     return Results.Ok(check.Payload);
 });
 
