@@ -147,8 +147,14 @@ static class CampusRooms {
     static Room Make(string building, int floor, string doors, string name, string kind, int capacity) {
         var first = doors.Split('-')[0];
         var display = name == kind && kind is "教室" or "办公室" ? doors : $"{doors} {name}";
-        return new Room(building + first, building, floor, display, capacity, kind, DefaultEquipment(kind));
+        return new Room(building + first, building, floor, display, capacity, kind, DefaultEquipment(kind), DefaultBookingMode(kind));
     }
+
+    public static string DefaultBookingMode(string kind) => kind switch {
+        "图书馆" or "自习室" => "seat",
+        "教室" or "多媒体教室" or "研讨室" => "exclusive",
+        _ => ""
+    };
 
     public static string Classify(string name) {
         if (name == "教室" || name.Contains("笔记本实验室")) return "教室";
@@ -265,7 +271,7 @@ static class CampusRooms {
         for (int i = 0; i < s.Rooms.Count; i++) {
             var r = s.Rooms[i];
             if (r.Kind == "实验室" && r.Name.Contains("笔记本实验室", StringComparison.Ordinal)) {
-                s.Rooms[i] = r with { Kind = "教室", Equipment = DefaultEquipment("教室") };
+                s.Rooms[i] = r with { Kind = "教室", Equipment = DefaultEquipment("教室"), BookingMode = DefaultBookingMode("教室") };
             }
         }
         return true;

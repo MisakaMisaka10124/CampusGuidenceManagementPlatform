@@ -10,10 +10,10 @@ using System.Text.RegularExpressions;
 // NEVER projected into CampusReadOnlySnapshot.
 
 sealed record RoBuilding(string Id, string Name, string Kind, int Floors, double X, double Z);
-sealed record RoRoom(string Id, string Building, int Floor, string Name, int Capacity, string Kind, string Equipment);
+sealed record RoRoom(string Id, string Building, int Floor, string Name, int Capacity, string Kind, string Equipment, string BookingMode = "");
 sealed record RoClass(string Id, string Name, string Grade, string Department);
 sealed record RoCourse(string Id, string Room, int Day, int Start, int End, string Name, string ClassId, string TeacherId, string Teacher, int StartWeek, int EndWeek, int WeekType);
-sealed record RoBooking(Guid Id, string Room, DateOnly Date, int Start, int End, string Purpose, string Owner, string Status, DateTimeOffset Created);
+sealed record RoBooking(Guid Id, string Room, DateOnly Date, int Start, int End, string Purpose, string Owner, string Status, DateTimeOffset Created, int AttendeeCount = 1);
 sealed record RoRepair(Guid Id, string Building, string Room, string Note, string Owner, DateTimeOffset Created, string Status, string ExpectedEnd, string Category, string Urgency, int Rating);
 sealed record RoAnnouncement(Guid Id, string Title, string Body, string Author, DateTimeOffset Created, int Pinned, string TargetScope, string TargetValue);
 sealed record RoCalendarEvent(Guid Id, string Title, DateOnly StartDate, DateOnly EndDate, string Kind);
@@ -39,7 +39,9 @@ sealed record CampusReadOnlySnapshot(
     IReadOnlyList<RoRepair> Repairs,
     IReadOnlyList<RoAnnouncement> Announcements,
     IReadOnlyList<RoCalendarEvent> CalendarEvents,
-    int BookingAdvanceDays = 180
+    int BookingAdvanceDays = 180,
+    int OpenStartMinutes = 480,
+    int OpenEndMinutes = 1350
 );
 
 sealed record LlmRuntimeConfig(bool Enabled, string Endpoint, string Model, string ApiKey);
@@ -52,7 +54,13 @@ sealed record AiStructuredItem(
     string BuildingId,
     string RoomId,
     double Score,
-    string[] Reasons
+    string[] Reasons,
+    string QueryDate = "",
+    int QueryStart = 0,
+    int QueryEnd = 0,
+    string BookingMode = "",
+    int RemainingSeats = 0,
+    bool WaitlistOnly = false
 );
 
 sealed record AiQueryResult(
@@ -76,7 +84,8 @@ sealed record RoomRecommendRequest(
     bool NeedBoard,
     string? FromBuildingId,
     string? EquipmentKeyword,
-    int? Limit
+    int? Limit,
+    bool IncludeWaitlist = false
 );
 
 sealed record CourseConflictRequest(
@@ -141,6 +150,12 @@ static partial class ReadOnlyKnowledgeService {
 
     static bool IsBookableRoom(CampusReadOnlySnapshot snap, RoRoom r) =>
         State.BookableRoomKinds.Contains(r.Kind) && snap.Buildings.Any(b => b.Id == r.Building && b.Kind == "教学");
+
+    static string EffectiveBookingMode(CampusReadOnlySnapshot snap, RoRoom r) =>
+        State.NormalizeRoomBookingMode(r.BookingMode, r.Kind, IsBookableRoom(snap, r));
+
+    static bool IsExamReservedRoom(CampusReadOnlySnapshot snap, RoRoom r) =>
+        IsBookableRoom(snap, r) && EffectiveBookingMode(snap, r) == "exclusive" && IsTeachingRoom(r);
 
     static int WeekOfDate(CampusReadOnlySnapshot snap, DateOnly d) {
         int diff = d.DayNumber - snap.SemesterStart.DayNumber;
@@ -219,14 +234,15 @@ static partial class ReadOnlyKnowledgeService {
         1 => "周一", 2 => "周二", 3 => "周三", 4 => "周四", 5 => "周五", 6 => "周六", 7 => "周日", _ => $"周{day}"
     };
 
-    static bool IsRoomUnderMaintenance(CampusReadOnlySnapshot snap, RoRoom r, DateOnly date, int startMin) {
-        var slotStart = new DateTimeOffset(date.Year, date.Month, date.Day, startMin / 60, startMin % 60, 0, TimeSpan.FromHours(8));
+    static bool IsRoomUnderMaintenance(CampusReadOnlySnapshot snap, RoRoom r, DateOnly date, int startMin, int? endMin = null) {
+        var slotStart = new DateTimeOffset(date.Year, date.Month, date.Day, 0, 0, 0, TimeSpan.FromHours(8)).AddMinutes(startMin);
+        var slotEnd = new DateTimeOffset(date.Year, date.Month, date.Day, 0, 0, 0, TimeSpan.FromHours(8)).AddMinutes(endMin ?? (startMin + 1));
         foreach (var rep in snap.Repairs) {
             if (rep.Status != "处理中") continue;
             bool match = string.IsNullOrEmpty(rep.Room) ? rep.Building == r.Building : rep.Room == r.Id;
             if (!match) continue;
             if (CampusClock.TryParseExpectedEnd(rep.ExpectedEnd, out var exp) &&
-                (exp <= snap.CampusNow || slotStart >= exp)) {
+                (exp <= snap.CampusNow || slotStart >= exp || slotEnd <= snap.CampusNow)) {
                 continue;
             }
             return true;
@@ -234,24 +250,64 @@ static partial class ReadOnlyKnowledgeService {
         return false;
     }
 
-    static bool IsRoomFree(CampusReadOnlySnapshot snap, RoRoom r, DateOnly date, int start, int end) {
-        if (IsRoomUnderMaintenance(snap, r, date, start)) return false;
-        if (snap.Courses.Any(c => c.Room == r.Id && CourseActiveOn(snap, c, date) && Overlaps(c.Start, c.End, start, end)))
-            return false;
-        if (snap.Bookings.Any(b => b.Room == r.Id && b.Date == date && b.Status is "已通过" or "待审核" && Overlaps(b.Start, b.End, start, end)))
-            return false;
-        return true;
+    static (bool Free, string Mode, int PeakSeats, int RemainingSeats, bool CanWaitlist, string BlockReason) EvaluateSnapshotRoom(
+        CampusReadOnlySnapshot snap, RoRoom r, DateOnly date, int start, int end) {
+        var mode = EffectiveBookingMode(snap, r);
+        if (IsRoomUnderMaintenance(snap, r, date, start, end)) {
+            return (false, mode, r.Capacity, 0, true, "设施维修中");
+        }
+        if (snap.Courses.Any(c => c.Room == r.Id && CourseActiveOn(snap, c, date) && Overlaps(c.Start, c.End, start, end))) {
+            return (false, mode, r.Capacity, 0, false, "课程占用");
+        }
+
+        var deltas = new List<(int Minute, int Delta)>();
+        bool anyBooking = false;
+        foreach (var b in snap.Bookings) {
+            if (b.Room != r.Id || b.Date != date || b.Status is not ("已通过" or "待审核" or "需补充说明" or "待确认递补")) continue;
+            if (!Overlaps(b.Start, b.End, start, end)) continue;
+            anyBooking = true;
+            int wStart = Math.Max(start, b.Start);
+            int wEnd = Math.Min(end, b.End);
+            int seats = mode == "seat" ? Math.Max(1, b.AttendeeCount) : r.Capacity;
+            deltas.Add((wStart, seats));
+            deltas.Add((wEnd, -seats));
+        }
+
+        if (mode == "exclusive") {
+            return anyBooking
+                ? (false, mode, r.Capacity, 0, true, "已被预约占用")
+                : (true, mode, 0, r.Capacity, false, "");
+        }
+
+        int peak = 0;
+        if (deltas.Count > 0) {
+            deltas.Sort((a, b) => a.Minute != b.Minute ? a.Minute.CompareTo(b.Minute) : a.Delta.CompareTo(b.Delta));
+            int cur = 0;
+            foreach (var (_, delta) in deltas) {
+                cur += delta;
+                if (cur > peak) peak = cur;
+            }
+        }
+        int remaining = Math.Max(0, r.Capacity - peak);
+        return remaining >= 1
+            ? (true, mode, peak, remaining, false, "")
+            : (false, mode, peak, 0, true, "座位已约满");
     }
 
+    static bool IsRoomFree(CampusReadOnlySnapshot snap, RoRoom r, DateOnly date, int start, int end) =>
+        EvaluateSnapshotRoom(snap, r, date, start, end).Free;
+
     static int ContinuousFreeUntil(CampusReadOnlySnapshot snap, RoRoom r, DateOnly date, int start) {
-        int nextBusy = 22 * 60;
+        int nextBusy = snap.OpenEndMinutes;
         foreach (var c in snap.Courses) {
             if (c.Room == r.Id && CourseActiveOn(snap, c, date) && c.Start >= start && c.Start < nextBusy)
                 nextBusy = c.Start;
         }
-        foreach (var b in snap.Bookings) {
-            if (b.Room == r.Id && b.Date == date && b.Status is "已通过" or "待审核" && b.Start >= start && b.Start < nextBusy)
-                nextBusy = b.Start;
+        if (EffectiveBookingMode(snap, r) != "seat") {
+            foreach (var b in snap.Bookings) {
+                if (b.Room == r.Id && b.Date == date && b.Status is "已通过" or "待审核" or "需补充说明" or "待确认递补" && b.Start >= start && b.Start < nextBusy)
+                    nextBusy = b.Start;
+            }
         }
         return nextBusy;
     }
@@ -698,11 +754,13 @@ static partial class ReadOnlyKnowledgeService {
                 return [];
             }
         }
-        int nowMin = Math.Clamp(snap.CampusNow.Hour * 60 + snap.CampusNow.Minute, 480, 1230);
-        int start = Math.Clamp(req.Start ?? nowMin, 480, 1320);
-        int end = Math.Clamp(req.End ?? (start + 90), start + 30, 1380);
+        int nowMin = Math.Clamp(snap.CampusNow.Hour * 60 + snap.CampusNow.Minute, snap.OpenStartMinutes, Math.Max(snap.OpenStartMinutes, snap.OpenEndMinutes - 60));
+        int openStart = snap.OpenStartMinutes;
+        int openEnd = snap.OpenEndMinutes;
+        int start = Math.Clamp(req.Start ?? nowMin, openStart, Math.Max(openStart, openEnd - 30));
+        int end = Math.Clamp(req.End ?? (start + 90), start + 30, openEnd);
         if ((req.Start.HasValue && req.Start != start) || (req.End.HasValue && req.End != end)) {
-            notice = $"开放时间为 08:00-23:00，已按 {Clock(start)}-{Clock(end)} 查询";
+            notice = $"开放时间为 {Clock(openStart)}-{Clock(openEnd)}，已按 {Clock(start)}-{Clock(end)} 查询";
         }
         if (IsSlotInPast(snap, date, end)) {
             notice = "所查时段已经过去，无法再预约";
@@ -716,17 +774,19 @@ static partial class ReadOnlyKnowledgeService {
             int realNow = snap.CampusNow.Hour * 60 + snap.CampusNow.Minute;
             if (start < realNow) {
                 start = realNow;
+                if (end <= start) end = Math.Min(openEnd, start + 30);
                 notice = $"今日 {Clock(realNow)} 之前的时间已过去，已从当前时刻起计算空闲";
             }
         }
-        // 考试周只收教学用房，图书馆等照常开放
-        bool examBlocksTeaching = false;
+        // A21: 考试周只收独占型教学教室作考场，按座预约的图书馆与全部自习室保持开放
+        bool examBlocksExclusiveTeaching = false;
         if (snap.CallerRole != "admin" && ExamOn(snap, date) is { } exam) {
-            examBlocksTeaching = true;
-            notice = $"{date:yyyy-MM-dd} 处于考试周「{exam.Title}」，教学教室统一用于考场，以下仅列出图书馆等仍开放预约的空间";
+            examBlocksExclusiveTeaching = true;
+            notice = $"{date:yyyy-MM-dd} 处于考试周「{exam.Title}」，独占教学教室统一用于考场，以下仅列出图书馆与自习室等按座开放空间";
         }
+        bool isHoliday = HolidayOn(snap, date) != null;
         if (HolidayOn(snap, date) is { } holiday) {
-            notice = $"{date:yyyy-MM-dd} 为停课假期「{holiday.Title}」，以下结果仅反映排课/预约占用，教学楼是否开放请以学校通知为准";
+            notice = $"{date:yyyy-MM-dd} 为停课假期「{holiday.Title}」，教学教室暂不开放包场预约，图书馆与自习室按座空间仍可供参考";
         }
 
         int minSeats = Math.Max(0, req.MinSeats ?? 0);
@@ -735,40 +795,63 @@ static partial class ReadOnlyKnowledgeService {
             ? null
             : snap.Buildings.FirstOrDefault(b => b.Id == req.FromBuildingId);
 
-        // User's historical room preference counts
         var userHistory = snap.Bookings
             .Where(b => !string.IsNullOrEmpty(snap.CallerName) && string.Equals(b.Owner, snap.CallerName, StringComparison.OrdinalIgnoreCase))
             .GroupBy(b => b.Room)
             .ToDictionary(g => g.Key, g => g.Count());
 
+        var queryDateStr = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var scored = new List<AiStructuredItem>();
+        var waitlistCandidates = new List<AiStructuredItem>();
         foreach (var r in snap.Rooms) {
             if (!IsBookableRoom(snap, r)) continue;
-            if (examBlocksTeaching && IsTeachingRoom(r)) continue;
+            var mode = EffectiveBookingMode(snap, r);
+            if (examBlocksExclusiveTeaching && IsExamReservedRoom(snap, r)) continue;
+            if (isHoliday && mode == "exclusive" && snap.CallerRole != "admin") continue;
             if (r.Capacity < minSeats) continue;
             if (req.NeedProjector && !r.Equipment.Contains("投影", StringComparison.OrdinalIgnoreCase)) continue;
             if (req.NeedBoard && !r.Equipment.Contains("白板", StringComparison.OrdinalIgnoreCase) && !r.Equipment.Contains("黑板", StringComparison.OrdinalIgnoreCase)) continue;
             if (!string.IsNullOrWhiteSpace(req.EquipmentKeyword) && !r.Equipment.Contains(req.EquipmentKeyword, StringComparison.OrdinalIgnoreCase)) continue;
-            if (!IsRoomFree(snap, r, date, start, end)) continue;
+
+            var eval = EvaluateSnapshotRoom(snap, r, date, start, end);
+            if (!eval.Free) {
+                if (eval.CanWaitlist) {
+                    waitlistCandidates.Add(new(
+                        "room", r.Id, RoomLabel(snap, r),
+                        $"{r.Floor}层 · {r.Capacity}座 · {(mode == "seat" ? "按座已满" : "包场已占")} · {r.Equipment}",
+                        r.Building, r.Id, 45.0,
+                        [$"当前{eval.BlockReason}，可一键加入候补队列"],
+                        queryDateStr, start, end, mode, 0, WaitlistOnly: true));
+                }
+                continue;
+            }
 
             double score = 60.0;
             var reasons = new List<string>();
+            if (mode == "seat") {
+                reasons.Add($"按座预约 · 剩余 {eval.RemainingSeats}/{r.Capacity} 座");
+                double freeRatio = (double)eval.RemainingSeats / Math.Max(1, r.Capacity);
+                score += Math.Round(freeRatio * 10.0, 1);
+            } else {
+                reasons.Add("包场独占可用");
+            }
 
-            // 1. Continuous free window bonus
+            // 1. A22: 适度奖励连续空闲，避免永远把整天无人问津的大房排在最前
             int freeUntil = ContinuousFreeUntil(snap, r, date, start);
             int freeDuration = Math.Max(end - start, freeUntil - start);
-            double durBonus = Math.Min(18.0, freeDuration / 15.0);
+            double durBonus = Math.Min(10.0, freeDuration / 30.0);
             score += durBonus;
             reasons.Add($"连续空闲至 {Clock(freeUntil)}");
 
-            // 2. Seat capacity fit (sweet spot: minSeats..minSeats*1.5)
+            // 2. A24: 均衡容量契合度（避免无条件偏好超大房）
             if (minSeats > 0) {
                 double ratio = (double)r.Capacity / Math.Max(1, minSeats);
-                if (ratio <= 1.45) { score += 14.0; reasons.Add($"容量契合（{r.Capacity}座）"); }
-                else if (ratio <= 2.2) { score += 8.0; reasons.Add($"容量充裕（{r.Capacity}座）"); }
+                if (ratio <= 1.45) { score += 16.0; reasons.Add($"容量精准契合（{r.Capacity}座）"); }
+                else if (ratio <= 2.2) { score += 10.0; reasons.Add($"容量适中（{r.Capacity}座）"); }
                 else { score += 2.0; }
-            } else {
-                score += Math.Min(8.0, r.Capacity / 15.0);
+            } else if (mode == "exclusive") {
+                // 未指定座位数时偏好中小容量常用教室，避免浪费百人大教室
+                score += r.Capacity <= 72 ? 6.0 : 2.0;
             }
 
             // 3. Distance proximity from origin building
@@ -787,17 +870,30 @@ static partial class ReadOnlyKnowledgeService {
                 }
             }
 
-            // 4. Equipment richness & history affinity
+            // 4. Equipment richness & moderate history affinity (A24: cap history boost so it doesn't dominate fit)
             if (r.Equipment.Contains("投影")) { score += 3.0; }
             if (userHistory.TryGetValue(r.Id, out int histCount) && histCount > 0) {
-                score += Math.Min(10.0, histCount * 3.5);
+                score += Math.Min(5.0, histCount * 1.5);
                 reasons.Add($"您曾预约过 {histCount} 次");
             }
 
             scored.Add(new(
                 "room", r.Id, RoomLabel(snap, r),
-                $"{r.Floor}层 · {r.Capacity}座 · {r.Kind} · {r.Equipment}",
-                r.Building, r.Id, Math.Round(score, 1), reasons.ToArray()));
+                $"{r.Floor}层 · {r.Capacity}座 · {(mode == "seat" ? $"按座剩{eval.RemainingSeats}座" : r.Kind)} · {r.Equipment}",
+                r.Building, r.Id, Math.Round(score, 1), reasons.ToArray(),
+                queryDateStr, start, end, mode, eval.RemainingSeats, WaitlistOnly: false));
+        }
+
+        if (scored.Count == 0 && waitlistCandidates.Count > 0) {
+            if (req.IncludeWaitlist) {
+                if (string.IsNullOrEmpty(notice)) {
+                    notice = $"当前时段暂无直接空闲空间，已为您列出 {Math.Min(limit, waitlistCandidates.Count)} 间可加入候补队列的空间";
+                }
+                return waitlistCandidates.OrderBy(x => x.Title).Take(limit).ToArray();
+            }
+            if (string.IsNullOrEmpty(notice)) {
+                notice = $"当前时段暂无直接空闲空间，有 {waitlistCandidates.Count} 间满足条件的房间可加入候补队列（如 {string.Join("、", waitlistCandidates.Take(3).Select(x => x.Title))}）";
+            }
         }
 
         return scored.OrderByDescending(x => x.Score).ThenBy(x => x.Title).Take(limit).ToArray();

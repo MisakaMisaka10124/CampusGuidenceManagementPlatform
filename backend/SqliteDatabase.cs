@@ -216,7 +216,10 @@ sealed class SqliteDatabase : ICampusDatabase {
                 """);
             Execute("CREATE INDEX IF NOT EXISTS IDX_ProfileChangeRequests_Account ON ProfileChangeRequests(AccountId)");
             Execute("CREATE TABLE IF NOT EXISTS Buildings (Id TEXT PRIMARY KEY, Name TEXT NOT NULL, Kind TEXT NOT NULL, Floors INTEGER NOT NULL, X REAL NOT NULL, Z REAL NOT NULL)");
-            Execute("CREATE TABLE IF NOT EXISTS Rooms (Id TEXT PRIMARY KEY, Building TEXT NOT NULL REFERENCES Buildings(Id), Floor INTEGER NOT NULL, Name TEXT NOT NULL, Capacity INTEGER NOT NULL, Kind TEXT NOT NULL, Equipment TEXT NOT NULL, UNIQUE(Building, Name))");
+            Execute("CREATE TABLE IF NOT EXISTS Rooms (Id TEXT PRIMARY KEY, Building TEXT NOT NULL REFERENCES Buildings(Id), Floor INTEGER NOT NULL, Name TEXT NOT NULL, Capacity INTEGER NOT NULL, Kind TEXT NOT NULL, Equipment TEXT NOT NULL, BookingMode TEXT NOT NULL DEFAULT '', UNIQUE(Building, Name))");
+            if (!HasColumn("Rooms", "BookingMode")) {
+                Execute("ALTER TABLE Rooms ADD COLUMN BookingMode TEXT NOT NULL DEFAULT ''");
+            }
             Execute("""
                 CREATE TABLE IF NOT EXISTS Classes (
                     Id TEXT PRIMARY KEY,
@@ -277,7 +280,12 @@ sealed class SqliteDatabase : ICampusDatabase {
                     Owner TEXT NOT NULL REFERENCES Users(Name),
                     Status TEXT NOT NULL,
                     Created TEXT NOT NULL DEFAULT '2026-01-01T00:00:00+08:00',
-                    SeriesId TEXT NOT NULL DEFAULT ''
+                    SeriesId TEXT NOT NULL DEFAULT '',
+                    AttendeeCount INTEGER NOT NULL DEFAULT 1,
+                    ReviewReason TEXT NOT NULL DEFAULT '',
+                    ReviewedBy TEXT NOT NULL DEFAULT '',
+                    ReviewedAt TEXT NOT NULL DEFAULT '',
+                    CheckedInAt TEXT NOT NULL DEFAULT ''
                 )
                 """);
             if (!HasColumn("Bookings", "Created")) {
@@ -285,6 +293,21 @@ sealed class SqliteDatabase : ICampusDatabase {
             }
             if (!HasColumn("Bookings", "SeriesId")) {
                 Execute("ALTER TABLE Bookings ADD COLUMN SeriesId TEXT NOT NULL DEFAULT ''");
+            }
+            if (!HasColumn("Bookings", "AttendeeCount")) {
+                Execute("ALTER TABLE Bookings ADD COLUMN AttendeeCount INTEGER NOT NULL DEFAULT 1");
+            }
+            if (!HasColumn("Bookings", "ReviewReason")) {
+                Execute("ALTER TABLE Bookings ADD COLUMN ReviewReason TEXT NOT NULL DEFAULT ''");
+            }
+            if (!HasColumn("Bookings", "ReviewedBy")) {
+                Execute("ALTER TABLE Bookings ADD COLUMN ReviewedBy TEXT NOT NULL DEFAULT ''");
+            }
+            if (!HasColumn("Bookings", "ReviewedAt")) {
+                Execute("ALTER TABLE Bookings ADD COLUMN ReviewedAt TEXT NOT NULL DEFAULT ''");
+            }
+            if (!HasColumn("Bookings", "CheckedInAt")) {
+                Execute("ALTER TABLE Bookings ADD COLUMN CheckedInAt TEXT NOT NULL DEFAULT ''");
             }
             Execute("CREATE INDEX IF NOT EXISTS IDX_Bookings_Series ON Bookings(SeriesId)");
 
@@ -389,9 +412,51 @@ sealed class SqliteDatabase : ICampusDatabase {
                     Purpose TEXT NOT NULL,
                     Owner TEXT NOT NULL REFERENCES Users(Name),
                     Status TEXT NOT NULL,
+                    Created TEXT NOT NULL,
+                    AttendeeCount INTEGER NOT NULL DEFAULT 1,
+                    OfferedUntil TEXT NOT NULL DEFAULT '',
+                    SkipReason TEXT NOT NULL DEFAULT ''
+                )
+                """);
+            if (!HasColumn("Waitlists", "AttendeeCount")) {
+                Execute("ALTER TABLE Waitlists ADD COLUMN AttendeeCount INTEGER NOT NULL DEFAULT 1");
+            }
+            if (!HasColumn("Waitlists", "OfferedUntil")) {
+                Execute("ALTER TABLE Waitlists ADD COLUMN OfferedUntil TEXT NOT NULL DEFAULT ''");
+            }
+            if (!HasColumn("Waitlists", "SkipReason")) {
+                Execute("ALTER TABLE Waitlists ADD COLUMN SkipReason TEXT NOT NULL DEFAULT ''");
+            }
+            Execute("""
+                CREATE TABLE IF NOT EXISTS BookingEvents (
+                    Id TEXT PRIMARY KEY,
+                    TargetKind TEXT NOT NULL,
+                    TargetId TEXT NOT NULL,
+                    EventType TEXT NOT NULL,
+                    FromStatus TEXT NOT NULL DEFAULT '',
+                    ToStatus TEXT NOT NULL DEFAULT '',
+                    Actor TEXT NOT NULL,
+                    ActorRole TEXT NOT NULL DEFAULT '',
+                    Reason TEXT NOT NULL DEFAULT '',
+                    IsOverride INTEGER NOT NULL DEFAULT 0,
                     Created TEXT NOT NULL
                 )
                 """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_BookingEvents_Target ON BookingEvents(TargetId, Created)");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS BookingTemplates (
+                    Id TEXT PRIMARY KEY,
+                    Owner TEXT NOT NULL,
+                    Title TEXT NOT NULL,
+                    RoomId TEXT NOT NULL,
+                    Start INTEGER NOT NULL,
+                    End INTEGER NOT NULL,
+                    Purpose TEXT NOT NULL,
+                    AttendeeCount INTEGER NOT NULL DEFAULT 1,
+                    UpdatedAt TEXT NOT NULL
+                )
+                """);
+            Execute("CREATE INDEX IF NOT EXISTS IDX_BookingTemplates_Owner ON BookingTemplates(Owner)");
             Execute("""
                 CREATE TABLE IF NOT EXISTS Notifications (
                     Id TEXT PRIMARY KEY,

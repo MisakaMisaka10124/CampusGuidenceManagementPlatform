@@ -16,7 +16,6 @@ import 'account_rules.dart';
 import 'announcement_scope.dart';
 import 'api.dart';
 import 'app_update.dart';
-import 'booking_template_store.dart';
 import 'build_config.dart';
 import 'design.dart';
 import 'navigation.dart';
@@ -556,113 +555,58 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     final owner = safeStr(fresh['user']).toLowerCase();
     if (owner != _templatesOwner) {
       _templatesOwner = owner;
-      _loadPersistedBookingTemplates();
     }
-    _syncBookingTemplatesWithRooms();
+    _syncBookingTemplatesFromServer(fresh);
     dataRevision.value++;
   }
 
-  // Templates are stored per account in one JSON object so accounts sharing a device never see each other's.
+  // A25: 预约模板以服务端 BookingTemplates 表为单一真源，不再生成虚假本地默认模板
   String _templatesOwner = '';
-  bool _templatesSeedAllowed = true;
 
-  Map<String, dynamic> _templatesByOwner() {
-    final result = decodeBookingTemplateStore(
-      loadSavedBookingTemplates(),
-      _templatesOwner,
-    );
-    if (result.migrated) saveBookingTemplates(jsonEncode(result.store));
-    return result.store;
-  }
-
-  void _loadPersistedBookingTemplates() {
-    bookingTemplates = const [];
-    try {
-      final store = _templatesByOwner();
-      _templatesSeedAllowed = shouldSeedDefaultTemplates(
-        store,
-        _templatesOwner,
-      );
-      final decoded = store[_templatesOwner];
-      if (decoded is List) {
-        final loaded = <_BookingTemplate>[];
-        for (final item in decoded) {
-          if (item is Map) {
-            final roomId = safeStr(item['roomId']).trim();
-            final title = safeStr(item['title']).trim();
-            final purpose = safeStr(item['purpose']).trim();
-            final st = safeInt(item['start'], 840).clamp(0, 1410);
-            final en = safeInt(item['end'], 960).clamp(st + 30, 1440);
-            if (roomId.isNotEmpty && title.isNotEmpty) {
-              loaded.add(
-                _BookingTemplate(
-                  title: title,
-                  roomId: roomId,
-                  start: st,
-                  end: en,
-                  purpose: purpose.isNotEmpty ? purpose : title,
-                ),
-              );
-            }
+  void _syncBookingTemplatesFromServer(RowData? fresh) {
+    final raw = fresh?['bookingTemplates'];
+    if (raw is List) {
+      final loaded = <_BookingTemplate>[];
+      for (final item in raw) {
+        if (item is Map) {
+          final roomId = safeStr(item['roomId']).trim();
+          final title = safeStr(item['title']).trim();
+          final purpose = safeStr(item['purpose']).trim();
+          final st = safeInt(item['start'], 840).clamp(0, 1410);
+          final en = safeInt(item['end'], 960).clamp(st + 30, 1440);
+          final att = safeInt(item['attendeeCount'], 1).clamp(1, 2000);
+          if (roomId.isNotEmpty && title.isNotEmpty) {
+            loaded.add(
+              _BookingTemplate(
+                id: safeStr(item['id']),
+                title: title,
+                roomId: roomId,
+                start: st,
+                end: en,
+                purpose: purpose.isNotEmpty ? purpose : title,
+                attendeeCount: att,
+              ),
+            );
           }
         }
-        bookingTemplates = loaded;
       }
-    } catch (_) {}
+      bookingTemplates = loaded;
+    } else if (_templatesOwner.isEmpty) {
+      bookingTemplates = const [];
+    }
   }
 
-  void _syncBookingTemplatesWithRooms() {
-    if (bookingTemplates.isNotEmpty || !_templatesSeedAllowed) return;
-    final teaching = rooms.where(isBookableRoom).toList();
-    if (teaching.isEmpty) return;
-    final first = teaching.first;
-    final second = teaching.length > 1 ? teaching[1] : teaching.first;
-    bookingTemplates = [
-      _BookingTemplate(
-        title: '研讨自习预约',
-        roomId: safeStr(first['id']),
-        start: 840,
-        end: 960,
-        purpose: '课程小组研讨与自习',
-      ),
-      if (second['id'] != first['id'])
-        _BookingTemplate(
-          title: '晚间活动例会',
-          roomId: safeStr(second['id']),
-          start: 1140,
-          end: 1260,
-          purpose: '学生社团与团队例会',
-        ),
-    ];
-    if (_templatesOwner.isNotEmpty) persistBookingTemplates(bookingTemplates);
-  }
-
-  static const maxBookingTemplates = 6;
-
-  /// 最多保留 [maxBookingTemplates] 个，返回因超出上限被移除的模板，由调用方提示用户。
-  List<_BookingTemplate> persistBookingTemplates(List<_BookingTemplate> next) {
-    // 同一房间、时段与用途只留最前面那份，重复保存等于移到最前
-    final seen = <String>{};
-    next = [
-      for (final t in next)
-        if (seen.add('${t.roomId}|${t.start}|${t.end}|${t.purpose}')) t,
-    ];
-    final dropped = next.skip(maxBookingTemplates).toList();
-    bookingTemplates = next.take(maxBookingTemplates).toList();
-    _templatesSeedAllowed = false;
-    final all = _templatesByOwner()
-      ..[_templatesOwner] = [
-        for (final t in bookingTemplates)
-          {
-            'title': t.title,
-            'roomId': t.roomId,
-            'start': t.start,
-            'end': t.end,
-            'purpose': t.purpose,
-          },
-      ];
-    saveBookingTemplates(jsonEncode(all));
-    return dropped;
+  String stripBookingSystemSuffix(String raw) {
+    var text = raw.trim();
+    final rx = RegExp(
+      r'(（(周期第\d+/\d+周|候补自动递补|候补确认递补|已改期|已补充重提)）)\s*$',
+    );
+    while (text.isNotEmpty) {
+      final next = text.replaceFirst(rx, '').trim();
+      if (next == text) break;
+      text = next;
+    }
+    return text;
   }
 
   void resetRoomFilters({
@@ -885,16 +829,77 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     return safeInt(ops is Map ? ops['bookingAdvanceDays'] : null, 180).clamp(7, 365);
   }
 
-  /// 与后端预约规则一致：非管理员考试日不能约教学教室（图书馆照常），日期不能超过提前天数上限。
+  int get openStartMin {
+    final ops = data?['opsConfig'];
+    return safeInt(ops is Map ? ops['openStartMin'] : null, 480).clamp(360, 1260);
+  }
+
+  int get openEndMin {
+    final ops = data?['opsConfig'];
+    return safeInt(ops is Map ? ops['openEndMin'] : null, 1350).clamp(540, 1440);
+  }
+
+  int get minBookingMinutes {
+    final ops = data?['opsConfig'];
+    return safeInt(ops is Map ? ops['minBookingMinutes'] : null, 30).clamp(15, 240);
+  }
+
+  int get maxBookingMinutes {
+    final ops = data?['opsConfig'];
+    return safeInt(ops is Map ? ops['maxBookingMinutes'] : null, 240).clamp(30, 720);
+  }
+
+  bool get seatAutoApprove {
+    final ops = data?['opsConfig'];
+    return ops is Map ? ops['seatAutoApprove'] != false : true;
+  }
+
+  String roomBookingMode(RowData r) {
+    if (!isBookableRoom(r)) return '';
+    final m = safeStr(r['bookingMode']).trim().toLowerCase();
+    if (m == 'seat' || m == 'exclusive') return m;
+    final kind = safeStr(r['kind']);
+    return (kind == '图书馆' || kind == '自习室') ? 'seat' : 'exclusive';
+  }
+
+  /// A5 + A21 + A8: 与后端 EvaluateRoomAvailability 一致：考试周开放图书馆与全部按座自习室，仅收归独占教学教室；假期仅限按座自习室开放。
   String? bookingRuleBlock(RowData r, DateTime d) {
     final dd = DateTime(d.year, d.month, d.day);
-    if (!admin && isTeachingRoom(r) && examOnDate(dd)) {
-      return '${day(dd)} 处于考试周，教学教室不开放预约';
+    final mode = roomBookingMode(r);
+    if (!admin && mode == 'exclusive' && isTeachingRoom(r) && examOnDate(dd)) {
+      return '${day(dd)} 处于考试周，独占教学教室统一用于考场（图书馆与自习室座位照常开放）';
+    }
+    if (!admin && mode == 'exclusive' && holidayOn(dd) != null) {
+      return '${day(dd)} 为法定停课假期，教学教室暂不开放包场预约（图书馆与自习室仍可按座预约）';
     }
     if (dd.isAfter(campusToday.add(Duration(days: bookingAdvanceDays)))) {
       return '仅支持预约未来 $bookingAdvanceDays 天内的时段';
     }
     return null;
+  }
+
+  /// A20: 检测所选时段与本人班级/授课课表的重叠提醒（非阻断）。
+  List<String> personalScheduleConflicts(DateTime d, int a, int e) {
+    if (!signed) return const [];
+    final hits = <String>[];
+    final me = safeStr(data?['user']).toLowerCase();
+    final myCls = safeStr(data?['classId']).toLowerCase();
+    for (final c in rows('courses')) {
+      if (!isCourseActiveOnDate(c, d)) continue;
+      if (safeInt(c['start']) >= e || safeInt(c['end']) <= a) continue;
+      final hitStudent = currentRole == 'student' &&
+          myCls.isNotEmpty &&
+          safeStr(c['classId']).toLowerCase() == myCls;
+      final hitTeacher = currentRole == 'teacher' &&
+          me.isNotEmpty &&
+          safeStr(c['teacherId']).toLowerCase() == me;
+      if (hitStudent || hitTeacher) {
+        hits.add(
+          '与${hitTeacher ? '授课' : '班级'}课程《${safeStr(c['name'])}》（${clock(safeInt(c['start']))}-${clock(safeInt(c['end']))} · ${roomName(safeStr(c['room']))}）时间重叠',
+        );
+      }
+    }
+    return hits;
   }
 
   bool courseMatchesWeek(RowData c, int week) {
@@ -1135,7 +1140,6 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    _loadPersistedBookingTemplates();
     for (final ctrl in [reveal, navCtrl, settingsCtrl, profileCtrl, miniCtrl]) {
       ctrl.addStatusListener((status) {
         if (!mounted) return;
@@ -1646,7 +1650,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
   };
   static const _guestOpsKeys = {
     'bookingAdvanceDays', 'maxPendingBookings', 'pendingExpireHours',
-    'announcementMaxChars',
+    'openStartMin', 'openEndMin', 'minBookingMinutes', 'maxBookingMinutes',
+    'maxFutureBookings', 'maxWeeklyBookingMinutes', 'maxDailyBookingRooms',
+    'waitlistConfirmMinutes', 'noShowThreshold', 'noShowCooldownDays',
+    'checkinGraceMinutes', 'seatAutoApprove', 'announcementMaxChars',
   };
 
   void _clearLocalAuthView() {
@@ -1698,6 +1705,10 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
       'unassignedDeptAdmin': false,
       'stage1MigrationReport': null,
       'stage2MigrationReport': null,
+      'stage3MigrationSummary': null,
+      'bookingEvents': const [],
+      'bookingTemplates': const [],
+      'myBookingStats': null,
       'pendingAdminActions': const [],
       'permissionRegistry': const [],
       'myPermissionGrants': const [],
@@ -2230,6 +2241,7 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
 
   /// 预约审核页勾选的待审核申请。
   final Set<String> _bookingSelection = {};
+  String _bookingStatusFilter = '全部';
   bool _batchReviewing = false;
 
   /// 二级页之间跳转的历史，返回时逐层回退；回到场景时清空。
@@ -2503,6 +2515,43 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
     return slotStart.isBefore(expWall);
   }
 
+  /// A5: 扫线法计算按座空间的峰值并发占用与剩余座位数（与后端 EvaluateRoomAvailability 口径完全一致）。
+  int remainingSeatsForSlot(RowData r, DateTime d, int a, int e) {
+    final cap = safeInt(r['capacity'], 1).clamp(1, 2000);
+    final rid = safeStr(r['id']);
+    final rBusy = _busyByRoom[rid];
+    if (rBusy == null || rBusy.isEmpty) return cap;
+    final dStr = day(d);
+    final mode = roomBookingMode(r);
+    if (mode != 'seat') {
+      for (final x in rBusy) {
+        if (x['date'] == dStr && safeInt(x['start']) < e && safeInt(x['end']) > a) {
+          return 0;
+        }
+      }
+      return cap;
+    }
+    final deltas = <(int, int)>[];
+    for (final x in rBusy) {
+      if (x['date'] != dStr) continue;
+      final bs = safeInt(x['start']);
+      final be = safeInt(x['end']);
+      if (bs >= e || be <= a) continue;
+      final seats = safeInt(x['attendeeCount'], 1).clamp(1, cap);
+      deltas.add((math.max(a, bs), seats));
+      deltas.add((math.min(e, be), -seats));
+    }
+    if (deltas.isEmpty) return cap;
+    deltas.sort((x, y) => x.$1 != y.$1 ? x.$1.compareTo(y.$1) : x.$2.compareTo(y.$2));
+    int cur = 0;
+    int peak = 0;
+    for (final item in deltas) {
+      cur += item.$2;
+      if (cur > peak) peak = cur;
+    }
+    return math.max(0, cap - peak);
+  }
+
   String status(RowData r, DateTime d, int a, int e) {
     final rid = safeStr(r['id']);
     final bid = safeStr(r['building']);
@@ -2528,6 +2577,9 @@ class _Campus extends State<Campus> with TickerProviderStateMixin {
           return '上课';
         }
       }
+    }
+    if (roomBookingMode(r) == 'seat') {
+      return remainingSeatsForSlot(r, d, a, e) > 0 ? '空闲' : '已预约';
     }
     final rBusy = _busyByRoom[rid];
     if (rBusy != null) {

@@ -3516,9 +3516,18 @@ extension Resources on _Campus {
             GlassButton(
               compact: true,
               icon: Icons.event_available_rounded,
-              text: '导出日历',
+              text: '导出课表日历',
               onPressed: () => exportTimetableIcs(
                 fileName: 'campus-my-timetable.ics',
+              ),
+            ),
+            GlassButton(
+              compact: true,
+              icon: Icons.calendar_month_rounded,
+              text: '导出课表+预约',
+              onPressed: () => exportTimetableIcs(
+                query: const {'includeBookings': 'true', 'includeWaitlists': 'true'},
+                fileName: 'campus-my-schedule-with-bookings.ics',
               ),
             ),
             if (isTeacher)
@@ -4613,7 +4622,7 @@ extension Resources on _Campus {
     return null;
   }
 
-  Future<void> reserve(RowData r, {String initialPurpose = ''}) async {
+  Future<void> reserve(RowData r, {String initialPurpose = '', int initialAttendees = 1}) async {
     if (isReadOnlyObserver) {
       message('只读观察员账号仅限浏览与统计查阅，不可提交教室预约');
       return;
@@ -4628,7 +4637,6 @@ extension Resources on _Campus {
       changePassword(forced: true);
       return;
     }
-    // Snapshot room/date/start/end at open time so midnight ticks cannot drift submitted dates (F-33)
     final snapRoomId = safeStr(r['id']);
     final snapDate = DateTime(date.year, date.month, date.day);
     final snapStart = start;
@@ -4641,19 +4649,43 @@ extension Resources on _Campus {
       return;
     }
     final ruleBlock = bookingRuleBlock(r, snapDate);
-    if (ruleBlock != null) {
+    if (ruleBlock != null && !admin) {
       message(ruleBlock);
       return;
     }
     String repeatEndStr(int weeks) =>
         day(snapDate.add(Duration(days: (weeks - 1) * 7)));
 
-    final purposeInit = initialPurpose.isNotEmpty ? initialPurpose : _purposeDraft;
+    final mode = roomBookingMode(r);
+    final cap = safeInt(r['capacity'], 1).clamp(1, 2000);
+    final remSeats = remainingSeatsForSlot(r, snapDate, snapStart, snapEnd);
+    final scheduleHits = personalScheduleConflicts(snapDate, snapStart, snapEnd);
+    final modeHint = mode == 'seat'
+        ? '按座预约（剩余 $remSeats/$cap 座${seatAutoApprove ? ' · 免审自动生效' : ''}）'
+        : '包场独占（容量 $cap 座）';
+    final warnSuffix = scheduleHits.isNotEmpty ? '\n提醒：${scheduleHits.first}' : '';
+
+    final purposeInit = stripBookingSystemSuffix(
+      initialPurpose.isNotEmpty ? initialPurpose : _purposeDraft,
+    );
     _purposeDraft = '';
     final f = await form(
       '预约 ${roomName(snapRoomId)} · ${day(snapDate)} ${clock(snapStart)}-${clock(snapEnd)}',
       [
-        _Field('purpose', '预约用途', initial: purposeInit, maxLength: 260, maxLines: 3),
+        _Field(
+          'purpose',
+          '预约用途（$modeHint）$warnSuffix',
+          initial: purposeInit,
+          maxLength: 260,
+          maxLines: 3,
+        ),
+        if (mode != 'seat')
+          _Field(
+            'attendeeCount',
+            '预计使用人数（1 至 $cap 人）',
+            initial: '${initialAttendees.clamp(1, cap)}',
+            maxLength: 4,
+          ),
         _Field(
           'repeatWeeks',
           '预约周期',
@@ -4666,32 +4698,61 @@ extension Resources on _Campus {
           },
         ),
         const _Field(
+          'allowPartial',
+          '周期冲突策略',
+          initial: '0',
+          options: {
+            '0': '全有全无（任意一周冲突则不提交）',
+            '1': '自动跳过冲突周，仅提交可用周次',
+          },
+        ),
+        const _Field(
           'saveTemplate',
           '快捷模板',
           initial: '0',
           options: {
             '0': '仅提交本次申请',
-            '1': '提交并保存为我的常用预约模板',
+            '1': '提交并同步保存到我的云端模板',
           },
         ),
+        if (admin)
+          const _Field(
+            'overrideReason',
+            '管理员特批原因（可选，留空则按普通规则校验）',
+            initial: '',
+            maxLength: 200,
+          ),
       ],
-      action: '提交申请',
+      action: mode == 'seat' && seatAutoApprove ? '立即预约生效' : '提交申请',
     );
     if (f == null) return;
-    final blocked = _recheckSlot(snapRoomId, snapDate, snapStart, snapEnd, '空闲');
-    if (blocked != null) {
-      _purposeDraft = f['purpose'] ?? '';
-      message(blocked);
-      return;
+    final overrideReason = safeStr(f['overrideReason']).trim();
+    final useOverride = admin && overrideReason.isNotEmpty;
+    if (!useOverride) {
+      final blocked = _recheckSlot(snapRoomId, snapDate, snapStart, snapEnd, '空闲');
+      if (blocked != null) {
+        _purposeDraft = f['purpose'] ?? '';
+        message(blocked);
+        return;
+      }
     }
     if (mustChangePassword) {
       message('请先修改初始密码');
       changePassword(forced: true);
       return;
     }
+    final parsedAtt = mode == 'seat'
+        ? 1
+        : (int.tryParse(safeStr(f['attendeeCount']).trim()) ?? 0);
+    if (mode != 'seat' && (parsedAtt < 1 || parsedAtt > cap)) {
+      _purposeDraft = f['purpose'] ?? '';
+      message('预计使用人数须为 1 至 $cap 之间的整数');
+      return;
+    }
     if (_inFlightSubmits.contains(ApiPaths.book)) return;
     _inFlightSubmits.add(ApiPaths.book);
     final rep = int.tryParse(f['repeatWeeks'] ?? '1') ?? 1;
+    final allowPartial = f['allowPartial'] == '1';
     String? retryPurpose;
     try {
       final res = await api.send(ApiPaths.book, {
@@ -4701,6 +4762,10 @@ extension Resources on _Campus {
         'end': snapEnd,
         'purpose': f['purpose'],
         'repeatWeeks': rep,
+        'attendeeCount': parsedAtt,
+        'allowPartial': allowPartial,
+        if (useOverride) 'adminOverride': true,
+        if (useOverride) 'overrideReason': overrideReason,
       });
       final synced = await refresh();
       final results = List<RowData>.from(
@@ -4708,44 +4773,44 @@ extension Resources on _Campus {
           (e) => Map<String, dynamic>.from(e as Map),
         ),
       );
-      final anyBooked = rep <= 1 ||
-          results.isEmpty ||
-          safeInt(res['succeeded'], results.length) > 0;
-      // 至少有一周真正预约成功才存模板
-      if (f['saveTemplate'] == '1' && anyBooked) {
-        final pText = safeStr(f['purpose']).trim();
-        final title = pText.characters.length > 10
-            ? pText.characters.take(10).toString()
-            : pText;
-        var dropped = const <_BookingTemplate>[];
-        updateView(() {
-          dropped = persistBookingTemplates([
-            _BookingTemplate(
-              title: title,
-              roomId: snapRoomId,
-              start: snapStart,
-              end: snapEnd,
-              purpose: pText,
-            ),
-            ...bookingTemplates,
-          ]);
+      final createdCnt = safeInt(res['createdCount'], results.length);
+      final skippedCnt = safeInt(res['skippedCount']);
+      final warnings = (res['scheduleWarnings'] as List? ?? const [])
+          .map((e) => e.toString())
+          .toList();
+      if (f['saveTemplate'] == '1' && createdCnt > 0) {
+        final pText = stripBookingSystemSuffix(safeStr(f['purpose']));
+        final title = pText.characters.length > 12
+            ? pText.characters.take(12).toString()
+            : (pText.isEmpty ? '常用预约' : pText);
+        await submit(ApiPaths.bookTemplate, {
+          'action': 'upsert',
+          'title': title,
+          'roomId': snapRoomId,
+          'start': snapStart,
+          'end': snapEnd,
+          'purpose': pText,
+          'attendeeCount': parsedAtt,
         });
-        if (dropped.isNotEmpty) {
-          message('常用模板最多 ${_Campus.maxBookingTemplates} 个，已移除「${dropped.first.title}」');
-        }
       }
       if (rep > 1 && results.isNotEmpty) {
-        final okCnt = safeInt(res['succeeded'], results.length);
-        final failCnt = safeInt(res['failed']);
         await _showRepeatBookingResultsModal(
           '周期预约逐周结果 · ${day(snapDate)} 至 ${repeatEndStr(rep)}',
-          '共 $rep 周：成功 $okCnt 周，冲突/失败 $failCnt 周${synced ? '' : '（数据同步失败，请手动刷新）'}',
+          '共 $rep 周：成功 $createdCnt 周，跳过/冲突 $skippedCnt 周${synced ? '' : '（数据同步失败，请手动刷新）'}',
           results,
         );
       } else if (!synced) {
-        message('预约申请已写入服务器，但刷新最新数据失败，请手动刷新');
+        message('预约已写入服务器，但刷新最新数据失败，请手动刷新');
+      } else if (warnings.isNotEmpty) {
+        message(
+          '${mode == 'seat' && seatAutoApprove ? '按座预约已自动生效' : '预约申请已提交'}（提醒：${warnings.first}）',
+        );
       } else {
-        message('预约申请已提交，审核结果将通过右上角通知中心推送');
+        message(
+          mode == 'seat' && seatAutoApprove
+              ? '按座预约已自动生效，请按时签到使用'
+              : '预约申请已提交，审核结果将通过右上角通知中心推送',
+        );
       }
     } on ApiException catch (e) {
       final results = List<RowData>.from(
@@ -4769,9 +4834,8 @@ extension Resources on _Campus {
     } finally {
       _inFlightSubmits.remove(ApiPaths.book);
     }
-    // 被拒后带着刚填的用途重开；时段已不可约时 reserve 开头的检查会直接提示
     if (retryPurpose != null && signed) {
-      reserve(r, initialPurpose: retryPurpose);
+      reserve(r, initialPurpose: retryPurpose, initialAttendees: parsedAtt);
     }
   }
 
@@ -4810,21 +4874,40 @@ extension Resources on _Campus {
       message('仅「已预约」时段开放候补；上课或维护时段不可候补');
       return;
     }
-    final purposeInit = initialPurpose.isNotEmpty ? initialPurpose : _purposeDraft;
+    final mode = roomBookingMode(r);
+    final cap = safeInt(r['capacity'], 1).clamp(1, 2000);
+    final purposeInit = stripBookingSystemSuffix(
+      initialPurpose.isNotEmpty ? initialPurpose : _purposeDraft,
+    );
     _purposeDraft = '';
     final f = await form(
       '加入候补 · ${roomName(snapRoomId)} · ${day(snapDate)} ${clock(snapStart)}-${clock(snapEnd)}',
       [
         _Field(
           'purpose',
-          '候补借用用途',
+          '候补借用用途（${mode == 'seat' ? '按座候补 · 1 座' : '包场独占 · 容量 $cap 座'}）',
           initial: purposeInit,
           maxLength: 260,
         ),
+        if (mode != 'seat')
+          _Field(
+            'attendeeCount',
+            '预计使用人数（1 至 $cap 人）',
+            initial: '1',
+            maxLength: 4,
+          ),
       ],
       action: '加入候补队列',
     );
     if (f == null) return;
+    final parsedAtt = mode == 'seat'
+        ? 1
+        : (int.tryParse(safeStr(f['attendeeCount']).trim()) ?? 0);
+    if (mode != 'seat' && (parsedAtt < 1 || parsedAtt > cap)) {
+      _purposeDraft = f['purpose'] ?? '';
+      message('预计使用人数须为 1 至 $cap 之间的整数');
+      return;
+    }
     final blocked = _recheckSlot(snapRoomId, snapDate, snapStart, snapEnd, '已预约');
     if (blocked != null) {
       _purposeDraft = f['purpose'] ?? '';
@@ -4833,16 +4916,23 @@ extension Resources on _Campus {
           : blocked);
       return;
     }
-    if (await submit(ApiPaths.waitlist, {
-          'room': snapRoomId,
-          'date': day(snapDate),
-          'start': snapStart,
-          'end': snapEnd,
-          'purpose': f['purpose'],
-        })) {
-      message('已加入候补队列，该时段空出后会自动递补并通知你');
+    final res = await submitForResult(ApiPaths.waitlist, {
+      'room': snapRoomId,
+      'date': day(snapDate),
+      'start': snapStart,
+      'end': snapEnd,
+      'purpose': f['purpose'],
+      'attendeeCount': parsedAtt,
+    });
+    if (res != null) {
+      final rank = safeInt(res['queueRank']);
+      final total = safeInt(res['queueTotal']);
+      message(
+        rank > 0 && total > 0
+            ? '已加入候补队列（当前排第 $rank/$total 位），空位释放后将发送限时确认通知'
+            : '已加入候补队列，空位释放后将发送限时确认通知',
+      );
     } else if (mounted && signed) {
-      // 被拒后带着已填的用途重开，不用重打
       joinWaitlist(r, initialPurpose: f['purpose'] ?? '');
     }
   }
@@ -4923,6 +5013,14 @@ extension Resources on _Campus {
                 !isSelectedSlotInPast &&
                 isBookableRoom(liveR) &&
                 ruleOk;
+            final mode = roomBookingMode(liveR);
+            final cap = safeInt(liveR['capacity'], 1);
+            final remSeats = mode == 'seat' && curSt == '空闲'
+                ? remainingSeatsForSlot(liveR, date, start, end)
+                : 0;
+            final modeLabel = mode == 'seat'
+                ? (curSt == '空闲' ? '按座预约（当前时段剩 $remSeats/$cap 座）' : '按座预约（已满）')
+                : (mode == 'exclusive' ? '包场独占' : safeStr(liveR['kind']));
             return GlassDialog(
               maxWidth: 530,
               title: roomName(rid),
@@ -4930,7 +5028,7 @@ extension Resources on _Campus {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   label(
-                    '${safeInt(liveR['floor'])} 层 · ${safeInt(liveR['capacity'])} 座 · ${safeStr(liveR['kind'])} · ${safeStr(liveR['equipment'])}',
+                    '${safeInt(liveR['floor'])} 层 · $cap 座 · $modeLabel · ${safeStr(liveR['equipment'])}',
                     size: HigTokens.subhead,
                     color: pal.muted,
                   ),
@@ -5435,9 +5533,21 @@ extension Resources on _Campus {
                 itemBuilder: (ctx, idx) {
                   final r = matches[idx];
                   final isLast = idx == matches.length - 1;
-                  final st = isBookableRoom(r) && bookingRuleBlock(r, date) == null
+                  final bookable = isBookableRoom(r) && bookingRuleBlock(r, date) == null;
+                  final st = bookable
                       ? status(r, date, start, end)
                       : '不开放预约';
+                  final mode = roomBookingMode(r);
+                  final cap = safeInt(r['capacity'], 1);
+                  final remSeats = bookable && mode == 'seat' && st == '空闲'
+                      ? remainingSeatsForSlot(r, date, start, end)
+                      : 0;
+                  final badgeText = bookable && mode == 'seat' && st == '空闲'
+                      ? '剩 $remSeats/$cap 座'
+                      : st;
+                  final modeTag = mode == 'seat'
+                      ? '按座预约'
+                      : (mode == 'exclusive' ? '包场独占' : safeStr(r['kind']));
                   final stCol = statusColor(st);
                   return Container(
                     decoration: BoxDecoration(
@@ -5467,7 +5577,9 @@ extension Resources on _Campus {
                         ),
                         alignment: Alignment.center,
                         child: Icon(
-                          Icons.meeting_room_rounded,
+                          mode == 'seat'
+                              ? Icons.event_seat_rounded
+                              : Icons.meeting_room_rounded,
                           size: 19,
                           color: pal.accent,
                         ),
@@ -5477,7 +5589,7 @@ extension Resources on _Campus {
                         weight: FontWeight.w600,
                       ),
                       subtitle: label(
-                        '${safeInt(r['floor'])} 层 · ${safeInt(r['capacity'])} 座 · ${safeStr(r['kind'])} · ${safeStr(r['equipment'])}',
+                        '${safeInt(r['floor'])} 层 · $cap 座 · $modeTag · ${safeStr(r['equipment'])}',
                         size: HigTokens.subhead,
                         color: pal.muted,
                       ),
@@ -5494,7 +5606,7 @@ extension Resources on _Campus {
                           ),
                         ),
                         child: Text(
-                          st,
+                          badgeText,
                           style: TextStyle(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w700,
@@ -5576,10 +5688,25 @@ extension Resources on _Campus {
     final ids = _bookingSelection.toList();
     if (ids.isEmpty || _batchReviewing) return;
     final pass = status == '已通过';
-    if (!await confirmAction(
-      title: pass ? '批量通过' : '批量拒绝',
-      body: '确定将选中的 ${ids.length} 条申请审核为「$status」吗？',
-      confirmText: pass ? '通过' : '拒绝',
+    String reason = '';
+    if (!pass) {
+      final f = await form(
+        '批量审核为「$status」（${ids.length} 条）',
+        const [
+          _Field('reason', '原因说明（必填，2-300字）', maxLength: 300, maxLines: 2),
+        ],
+        action: '确认提交',
+      );
+      if (f == null) return;
+      reason = safeStr(f['reason']).trim();
+      if (reason.length < 2) {
+        message('批量拒绝或退回须填写不少于 2 字的原因说明');
+        return;
+      }
+    } else if (!await confirmAction(
+      title: '批量通过',
+      body: '确定将选中的 ${ids.length} 条申请审核为「已通过」吗？',
+      confirmText: '通过',
     )) {
       return;
     }
@@ -5588,6 +5715,7 @@ extension Resources on _Campus {
       final res = await submitForResult(ApiPaths.adminBookingBatch, {
         'ids': ids,
         'status': status,
+        if (reason.isNotEmpty) 'reason': reason,
       });
       if (res == null) return;
       final results = res['results'] is List ? res['results'] as List : const [];
@@ -5601,7 +5729,6 @@ extension Resources on _Campus {
           errors[id] = safeStr(r['error'], '未处理');
         }
       }
-      // 应答里缺失的条目不能当成功，留在勾选里等再次处理
       final failedIds = ids.where((id) => !okIds.contains(id)).toList();
       updateView(() => _bookingSelection.removeAll(okIds));
       if (failedIds.isEmpty) {
@@ -5615,13 +5742,162 @@ extension Resources on _Campus {
     }
   }
 
+  Future<void> _reviewSingleBooking(RowData b, String targetStatus, {bool applySeries = false}) async {
+    String reason = '';
+    if (targetStatus != '已通过') {
+      final f = await form(
+        '${targetStatus == '已撤销' ? '撤销已通过预约' : '审核预约：'}$targetStatus',
+        [
+          _Field(
+            'reason',
+            '${targetStatus == '需补充说明' ? '退回补充要求' : '原因说明'}（必填，2-300字）',
+            maxLength: 300,
+            maxLines: 2,
+          ),
+        ],
+        action: '确认提交',
+      );
+      if (f == null) return;
+      reason = safeStr(f['reason']).trim();
+      if (reason.length < 2) {
+        message('请填写不少于 2 字的原因说明');
+        return;
+      }
+    }
+    final res = await submitForResult(ApiPaths.adminBooking, {
+      'id': b['id'],
+      'status': targetStatus,
+      if (reason.isNotEmpty) 'reason': reason,
+      if (applySeries) 'applySeries': true,
+    });
+    if (res != null) {
+      final cnt = safeInt(res['processedCount'], 1);
+      message(cnt > 1 ? '已整组处理 $cnt 条周期预约为「$targetStatus」' : '预约已更新为「$targetStatus」');
+    }
+  }
+
+  Future<void> _editBookingInPlace(RowData b) async {
+    final st = safeStr(b['status']);
+    final rm = _roomById[safeStr(b['room'])];
+    final mode = rm != null ? roomBookingMode(rm) : safeStr(b['bookingMode']);
+    final cap = rm != null ? safeInt(rm['capacity'], 60) : 60;
+    final f = await form(
+      st == '需补充说明'
+          ? '补充说明重提 · ${roomName(safeStr(b['room']))}'
+          : '原地改期 / 编辑 · ${roomName(safeStr(b['room']))}',
+      [
+        _Field('date', '预约日期（YYYY-MM-DD）', initial: safeStr(b['date']), maxLength: 16),
+        _Field('start', '开始时间（HH:MM）', initial: clock(safeInt(b['start'], 840)), maxLength: 8),
+        _Field('end', '结束时间（HH:MM）', initial: clock(safeInt(b['end'], 960)), maxLength: 8),
+        _Field(
+          'purpose',
+          '预约用途',
+          initial: stripBookingSystemSuffix(safeStr(b['purpose'])),
+          maxLength: 260,
+          maxLines: 3,
+        ),
+        if (mode != 'seat')
+          _Field(
+            'attendeeCount',
+            '预计人数（1-$cap）',
+            initial: '${safeInt(b['attendeeCount'], 1).clamp(1, cap)}',
+            maxLength: 4,
+          ),
+      ],
+      action: st == '需补充说明' ? '重新提交审核' : '保存修改',
+    );
+    if (f == null) return;
+    int? parseHhMm(String raw) {
+      final parts = raw.trim().split(':');
+      if (parts.length != 2) return null;
+      final h = int.tryParse(parts[0]);
+      final m = int.tryParse(parts[1]);
+      if (h == null || m == null || h < 0 || h > 23 || m < 0 || m > 59) return null;
+      return h * 60 + m;
+    }
+    final newStart = parseHhMm(safeStr(f['start']));
+    final newEnd = parseHhMm(safeStr(f['end']));
+    if (newStart == null || newEnd == null || newEnd <= newStart) {
+      message('请输入有效的起止时间（格式如 14:00）');
+      return;
+    }
+    final newAtt = mode == 'seat' ? 1 : (int.tryParse(safeStr(f['attendeeCount']).trim()) ?? 1);
+    final res = await submitForResult(ApiPaths.bookUpdate, {
+      'id': b['id'],
+      'action': st == '需补充说明' ? 'resubmit' : 'reschedule',
+      'room': b['room'],
+      'date': safeStr(f['date']).trim(),
+      'start': newStart,
+      'end': newEnd,
+      'purpose': safeStr(f['purpose']).trim(),
+      'attendeeCount': newAtt,
+    });
+    if (res != null) {
+      message(safeStr(res['message'], '预约已更新'));
+    }
+  }
+
+  Future<void> _showBookingTimelineModal(RowData b) async {
+    final bid = safeStr(b['id']);
+    final events = rows('bookingEvents')
+        .where((e) => safeStr(e['targetId']) == bid)
+        .toList();
+    await showGlassModal<void>(
+      builder: (c) => GlassDialog(
+        maxWidth: 500,
+        title: '流转记录 · ${roomName(safeStr(b['room']))}',
+        content: events.isEmpty
+            ? label('暂无状态流转事件记录', color: pal.muted)
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final ev in events)
+                    Container(
+                      padding: const EdgeInsets.symmetric(vertical: 7),
+                      decoration: BoxDecoration(
+                        border: Border(bottom: BorderSide(color: pal.line, width: 0.6)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          label(
+                            '${safeStr(ev['eventType'])}：${safeStr(ev['fromStatus'], '新建')} → ${safeStr(ev['toStatus'])}${safeInt(ev['isOverride']) == 1 ? ' [特批]' : ''}',
+                            size: 13.5,
+                            weight: FontWeight.w600,
+                          ),
+                          label(
+                            '操作人：${safeStr(ev['actor'])} · ${safeStr(ev['created']).length >= 16 ? safeStr(ev['created']).substring(0, 16).replaceFirst('T', ' ') : safeStr(ev['created'])}',
+                            size: 12.5,
+                            color: pal.muted,
+                            tabularFigures: true,
+                          ),
+                          if (safeStr(ev['reason']).isNotEmpty)
+                            label(
+                              '说明：${safeStr(ev['reason'])}',
+                              size: 12.5,
+                              color: pal.ink,
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+        actions: [
+          GlassButton(primary: true, text: '关闭', onPressed: () => Navigator.pop(c)),
+        ],
+      ),
+    );
+  }
+
   Widget bookingsPage() {
     final waitlists = rows('waitlists');
     final bookings = rows('bookings');
     final myAccount = safeStr(data?['user']).toLowerCase();
+    final stats = data?['myBookingStats'];
     bool canReviewRow(RowData b) =>
         canApproveBookings &&
-        safeStr(b['status']) == '待审核' &&
+        (safeStr(b['status']) == '待审核' || safeStr(b['status']) == '需补充说明') &&
         (b['canReview'] == true ||
             (b['canReview'] == null &&
                 safeStr(b['owner']).toLowerCase() != myAccount));
@@ -5633,12 +5909,65 @@ extension Resources on _Campus {
     final allSelected =
         pendingIds.isNotEmpty && _bookingSelection.length == pendingIds.length;
 
+    // A11: 审核队列按紧迫度（待审核置顶 + 距开场时间升序）排序，非审核项按时间倒序
+    final orderedBookings = List<RowData>.from(bookings);
+    orderedBookings.sort((a, b) {
+      final aPend = canReviewRow(a) ? 0 : 1;
+      final bPend = canReviewRow(b) ? 0 : 1;
+      if (aPend != bPend) return aPend.compareTo(bPend);
+      if (aPend == 0) {
+        return safeInt(a['minutesToStart'], 999999)
+            .compareTo(safeInt(b['minutesToStart'], 999999));
+      }
+      return safeStr(b['created']).compareTo(safeStr(a['created']));
+    });
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (signed && stats is Map) ...[
+          Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: safeStr(stats['cooldownUntil']).isNotEmpty
+                  ? pal.busyColor.withValues(alpha: 0.12)
+                  : pal.cardFill,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: safeStr(stats['cooldownUntil']).isNotEmpty
+                    ? pal.busyColor.withValues(alpha: 0.45)
+                    : pal.glassBorder,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                label(
+                  '我的预约额度：有效 ${safeInt(stats['activeFutureCount'])}/${safeInt(stats['maxFutureBookings'], 12)} 条'
+                  ' · 待审 ${safeInt(stats['pendingUnits'])}/${safeInt(stats['maxPendingBookings'], 8)} 项'
+                  ' · 本周 ${safeInt(stats['weeklyMinutes'])}/${safeInt(stats['maxWeeklyBookingMinutes'], 1200)} 分钟'
+                  ' · 30天爽约 ${safeInt(stats['noShowCount'])}/${safeInt(stats['noShowThreshold'], 2)} 次',
+                  size: 13.0,
+                  color: pal.ink,
+                  tabularFigures: true,
+                ),
+                if (safeStr(stats['cooldownUntil']).isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  label(
+                    '当前处于爽约冷却期（至 ${safeStr(stats['cooldownUntil'])}），冷却期内暂停提交新预约与候补。',
+                    size: 12.5,
+                    color: pal.busyColor,
+                    weight: FontWeight.w600,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
         if (signed && !isReadOnlyObserver && bookingTemplates.isNotEmpty) ...[
           section(
-            '常用预约模板',
+            '常用预约模板（云端同步）',
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -5648,7 +5977,7 @@ extension Resources on _Campus {
                     child: BookingTemplateTile(
                       title: tpl.title,
                       subtitle:
-                          '${roomName(tpl.roomId)} · ${clock(tpl.start)}-${clock(tpl.end)}',
+                          '${roomName(tpl.roomId)} · ${clock(tpl.start)}-${clock(tpl.end)} · ${tpl.attendeeCount}人',
                       onLaunch: () {
                         final rm = rooms.firstWhere(
                           (r) => r['id'] == tpl.roomId,
@@ -5679,14 +6008,20 @@ extension Resources on _Campus {
                           end = tpl.end;
                           _userPickedSlot = true;
                         });
-                        reserve(rm, initialPurpose: tpl.purpose);
+                        reserve(
+                          rm,
+                          initialPurpose: tpl.purpose,
+                          initialAttendees: tpl.attendeeCount,
+                        );
                       },
-                      onDelete: () => updateView(() {
-                        persistBookingTemplates([
-                          for (final t in bookingTemplates)
-                            if (!identical(t, tpl)) t,
-                        ]);
-                      }),
+                      onDelete: () async {
+                        if (tpl.id.isNotEmpty) {
+                          await submit(ApiPaths.bookTemplate, {
+                            'action': 'delete',
+                            'id': tpl.id,
+                          });
+                        }
+                      },
                     ),
                   ),
               ],
@@ -5696,60 +6031,116 @@ extension Resources on _Campus {
         ],
         if (signed && waitlists.isNotEmpty) ...[
           section(
-            canApproveBookings ? '全校教室候补队列' : '我的候补队列',
+            canApproveBookings ? '教室候补队列' : '我的候补队列',
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 for (final w in waitlists)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: pal.warnColor.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(11),
-                      ),
-                      alignment: Alignment.center,
-                      child: Icon(
-                        Icons.hourglass_top_rounded,
-                        size: 19,
-                        color: pal.warnColor,
-                      ),
-                    ),
-                    title: label(
-                      '${roomName(safeStr(w['room']))} · ${safeStr(w['status'])}',
-                      weight: FontWeight.w600,
-                    ),
-                    subtitle: label(
-                      '${safeStr(w['date'])} · ${clock(safeInt(w['start']))} — ${clock(safeInt(w['end']))} · ${safeStr(w['owner'])} · ${safeStr(w['purpose'])}',
-                      size: 13.5,
-                      color: pal.muted,
-                      tabularFigures: true,
-                    ),
-                    trailing:
-                        w['status'] == '候补中' &&
-                            (admin ||
-                                safeStr(w['owner']).toLowerCase() == myAccount)
-                        ? GlassButton(
-                            compact: true,
-                            text: '取消候补',
-                            onPressed: () async {
-                              if (await confirmAction(
-                                title: '确认取消候补',
-                                body:
-                                    '确定要取消「${roomName(safeStr(w['room']))}（${safeStr(w['date'])} ${clock(safeInt(w['start']))}-${clock(safeInt(w['end']))}）」的候补排队吗？',
-                                confirmText: '取消候补',
-                              )) {
-                                if (await submit(ApiPaths.waitlistCancel, {
-                                  'id': w['id'],
-                                })) {
-                                  message('候补已取消');
-                                }
-                              }
-                            },
-                          )
-                        : null,
+                  Builder(
+                    builder: (_) {
+                      final wStatus = safeStr(w['status']);
+                      final rank = safeInt(w['queueRank']);
+                      final total = safeInt(w['queueTotal']);
+                      final rankLabel = rank > 0 && total > 0 ? ' · 排第 $rank/$total 位' : '';
+                      final skipReason = safeStr(w['skipReason']);
+                      final offeredUntil = safeStr(w['offeredUntil']);
+                      final canConf = w['canConfirm'] == true;
+                      final canDrop = (wStatus == '候补中' || wStatus == '待确认递补') &&
+                          (admin || safeStr(w['owner']).toLowerCase() == myAccount);
+                      return Container(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        decoration: BoxDecoration(
+                          border: Border(bottom: BorderSide(color: pal.line, width: 0.6)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            label(
+                              '${roomName(safeStr(w['room']))} · $wStatus$rankLabel',
+                              weight: FontWeight.w700,
+                              color: wStatus == '待确认递补' ? pal.accent : pal.ink,
+                            ),
+                            const SizedBox(height: 2),
+                            label(
+                              '${safeStr(w['date'])} · ${clock(safeInt(w['start']))} — ${clock(safeInt(w['end']))} · ${safeStr(w['owner'])} · ${safeStr(w['purpose'])}',
+                              size: 13.5,
+                              color: pal.muted,
+                              tabularFigures: true,
+                            ),
+                            if (wStatus == '待确认递补' && offeredUntil.isNotEmpty)
+                              label(
+                                '空位已为您保留，请于 ${offeredUntil.length >= 16 ? offeredUntil.substring(0, 16).replaceFirst('T', ' ') : offeredUntil} 前确认接受',
+                                size: 12.5,
+                                color: pal.accent,
+                                weight: FontWeight.w600,
+                              ),
+                            if (skipReason.isNotEmpty)
+                              label(
+                                '队列说明：$skipReason',
+                                size: 12.5,
+                                color: pal.warnColor,
+                              ),
+                            if (canConf || canDrop) ...[
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  if (canConf) ...[
+                                    GlassButton(
+                                      compact: true,
+                                      primary: true,
+                                      text: '确认接受递补',
+                                      onPressed: () async {
+                                        final res = await submitForResult(ApiPaths.waitlistConfirm, {
+                                          'id': w['id'],
+                                          'decision': 'confirm',
+                                        });
+                                        if (res != null) {
+                                          message(safeStr(res['message'], '递补已确认'));
+                                        }
+                                      },
+                                    ),
+                                    GlassButton(
+                                      compact: true,
+                                      text: '放弃递补',
+                                      onPressed: () async {
+                                        final res = await submitForResult(ApiPaths.waitlistConfirm, {
+                                          'id': w['id'],
+                                          'decision': 'decline',
+                                        });
+                                        if (res != null) {
+                                          message(safeStr(res['message'], '已放弃递补'));
+                                        }
+                                      },
+                                    ),
+                                  ],
+                                  if (canDrop && !canConf)
+                                    GlassButton(
+                                      compact: true,
+                                      text: '取消候补',
+                                      onPressed: () async {
+                                        if (await confirmAction(
+                                          title: '确认取消候补',
+                                          body:
+                                              '确定要取消「${roomName(safeStr(w['room']))}（${safeStr(w['date'])} ${clock(safeInt(w['start']))}-${clock(safeInt(w['end']))}）」的候补排队吗？',
+                                          confirmText: '取消候补',
+                                        )) {
+                                          if (await submit(ApiPaths.waitlistCancel, {
+                                            'id': w['id'],
+                                          })) {
+                                            message('候补已取消');
+                                          }
+                                        }
+                                      },
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    },
                   ),
               ],
             ),
@@ -5841,7 +6232,31 @@ extension Resources on _Campus {
                     ],
                   ),
                 ),
-              for (final b in bookings.reversed)
+              if (signed && bookings.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final tab in const ['全部', '待审核', '需补充说明', '已通过', '历史'])
+                        GlassButton(
+                          compact: true,
+                          primary: _bookingStatusFilter == tab,
+                          text: tab,
+                          onPressed: () => updateView(() => _bookingStatusFilter = tab),
+                        ),
+                    ],
+                  ),
+                ),
+              for (final b in orderedBookings.where((row) {
+                final s = safeStr(row['status']);
+                if (_bookingStatusFilter == '全部') return true;
+                if (_bookingStatusFilter == '历史') {
+                  return s != '待审核' && s != '需补充说明' && s != '已通过';
+                }
+                return s == _bookingStatusFilter;
+              }))
                 Builder(
                   builder: (_) {
                     final st = safeStr(b['status']);
@@ -5849,10 +6264,24 @@ extension Resources on _Campus {
                     final isMine =
                         safeStr(b['owner']).toLowerCase() == myAccount;
                     final canCancel =
-                        (st == '待审核' || st == '已通过') &&
+                        (st == '待审核' || st == '已通过' || st == '需补充说明') &&
                         (isMine || admin) &&
                         !bookingEnded(b);
                     final selectable = canReviewRow(b);
+                    final canRevoke = b['canRevoke'] == true;
+                    final canCheckIn = b['canCheckIn'] == true;
+                    final canEarlyEnd = b['canEarlyEnd'] == true;
+                    final canEdit = b['canEdit'] == true;
+                    final canRemind = b['canRemind'] == true;
+                    final checkedIn = safeStr(b['checkedInAt']).isNotEmpty;
+                    final attCount = safeInt(b['attendeeCount'], 1);
+                    final bMode = safeStr(b['bookingMode']);
+                    final modeText = bMode == 'seat' ? '按座' : '包场 $attCount人';
+                    final appName = safeStr(b['applicantName'], safeStr(b['owner']));
+                    final appDept = safeStr(b['applicantDepartment']);
+                    final appClass = safeStr(b['applicantClass']);
+                    final orgMeta = [appDept, appClass].where((x) => x.isNotEmpty).join(' · ');
+                    final reviewReason = safeStr(b['reviewReason']);
                     final bid = safeStr(b['id']);
                     return Container(
                       padding: const EdgeInsets.symmetric(vertical: 8),
@@ -5890,7 +6319,9 @@ extension Resources on _Campus {
                               ),
                               alignment: Alignment.center,
                               child: Icon(
-                                Icons.event_available_rounded,
+                                checkedIn
+                                    ? Icons.verified_rounded
+                                    : Icons.event_available_rounded,
                                 size: 19,
                                 color: pal.accent,
                               ),
@@ -5901,17 +6332,27 @@ extension Resources on _Campus {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 label(
-                                  '${roomName(safeStr(b['room']))} · $st',
+                                  '${roomName(safeStr(b['room']))} · $st · $modeText${checkedIn ? ' · 已签到' : ''}',
                                   weight: FontWeight.w700,
                                 ),
                                 const SizedBox(height: 3),
                                 label(
                                   '${safeStr(b['date'])} · ${clock(safeInt(b['start']))} — ${clock(safeInt(b['end']))}\n'
-                                  '${safeStr(b['owner'])} · ${safeStr(b['purpose'])}',
+                                  '$appName${orgMeta.isNotEmpty ? '（$orgMeta）' : ''} · ${safeStr(b['purpose'])}',
                                   size: 13.5,
                                   color: pal.muted,
                                   tabularFigures: true,
                                 ),
+                                if (reviewReason.isNotEmpty) ...[
+                                  const SizedBox(height: 3),
+                                  label(
+                                    '说明：$reviewReason',
+                                    size: 12.5,
+                                    color: st == '已拒绝' || st == '已撤销' || st == '未签到爽约'
+                                        ? pal.busyColor
+                                        : pal.warnColor,
+                                  ),
+                                ],
                                 const SizedBox(height: 8),
                                 Wrap(
                                   spacing: 6,
@@ -5922,43 +6363,118 @@ extension Resources on _Campus {
                                         compact: true,
                                         primary: true,
                                         text: '通过',
-                                        onPressed: () =>
-                                            submit(ApiPaths.adminBooking, {
-                                              'id': b['id'],
-                                              'status': '已通过',
-                                            }),
+                                        onPressed: () => _reviewSingleBooking(b, '已通过'),
+                                      ),
+                                      if (seriesId.isNotEmpty)
+                                        GlassButton(
+                                          compact: true,
+                                          text: '整组通过',
+                                          onPressed: () => _reviewSingleBooking(b, '已通过', applySeries: true),
+                                        ),
+                                      GlassButton(
+                                        compact: true,
+                                        text: '退回补充',
+                                        onPressed: () => _reviewSingleBooking(b, '需补充说明'),
                                       ),
                                       GlassButton(
                                         compact: true,
                                         text: '拒绝',
-                                        onPressed: () =>
-                                            submit(ApiPaths.adminBooking, {
-                                              'id': b['id'],
-                                              'status': '已拒绝',
-                                            }),
+                                        onPressed: () => _reviewSingleBooking(b, '已拒绝'),
                                       ),
                                     ],
-                                    if (canCancel) ...[
+                                    if (canRevoke)
+                                      GlassButton(
+                                        compact: true,
+                                        text: '撤销通过',
+                                        onPressed: () => _reviewSingleBooking(b, '已撤销'),
+                                      ),
+                                    if (canCheckIn)
+                                      GlassButton(
+                                        compact: true,
+                                        primary: true,
+                                        text: '签到',
+                                        onPressed: () async {
+                                          final res = await submitForResult(ApiPaths.bookUpdate, {
+                                            'id': b['id'],
+                                            'action': 'checkin',
+                                          });
+                                          if (res != null) message(safeStr(res['message'], '签到成功'));
+                                        },
+                                      ),
+                                    if (canEarlyEnd)
+                                      GlassButton(
+                                        compact: true,
+                                        text: '提前结束释放',
+                                        onPressed: () async {
+                                          if (await confirmAction(
+                                            title: '提前结束并释放剩余时段',
+                                            body: '确认提前结束当前使用？剩余时间将立即释放给其他师生或候补队列。',
+                                            confirmText: '确认释放',
+                                          )) {
+                                            final res = await submitForResult(ApiPaths.bookUpdate, {
+                                              'id': b['id'],
+                                              'action': 'earlyEnd',
+                                            });
+                                            if (res != null) message(safeStr(res['message'], '已释放剩余时段'));
+                                          }
+                                        },
+                                      ),
+                                    if (canEdit)
+                                      GlassButton(
+                                        compact: true,
+                                        text: st == '需补充说明' ? '补充重提' : '改期/编辑',
+                                        onPressed: () => _editBookingInPlace(b),
+                                      ),
+                                    if (canRemind)
+                                      GlassButton(
+                                        compact: true,
+                                        text: '催办审核',
+                                        onPressed: () async {
+                                          final res = await submitForResult(ApiPaths.bookUpdate, {
+                                            'id': b['id'],
+                                            'action': 'remind',
+                                          });
+                                          if (res != null) message(safeStr(res['message'], '已发送催办提醒'));
+                                        },
+                                      ),
+                                    if (canCancel && !canEarlyEnd) ...[
                                       GlassButton(
                                         compact: true,
                                         text: '取消预约',
                                         onPressed: () async {
-                                          if (await confirmAction(
+                                          String cancelReason = '';
+                                          if (!isMine) {
+                                            final rf = await form(
+                                              '代取消他人预约',
+                                              const [
+                                                _Field('reason', '取消原因（必填，2-300字）', maxLength: 300),
+                                              ],
+                                              action: '确认取消',
+                                            );
+                                            if (rf == null) return;
+                                            cancelReason = safeStr(rf['reason']).trim();
+                                            if (cancelReason.length < 2) {
+                                              message('请填写不少于 2 字的取消原因');
+                                              return;
+                                            }
+                                          } else if (!await confirmAction(
                                             title: '确认取消预约',
                                             body:
                                                 '确定取消 ${safeStr(b['date'])} ${clock(safeInt(b['start']))}-${clock(safeInt(b['end']))} ${roomName(safeStr(b['room']))} 的预约吗？',
                                             confirmText: '确认取消',
                                           )) {
-                                            if (await submit(ApiPaths.bookCancel, {
-                                              'id': b['id'],
-                                              'cancelSeries': false,
-                                            })) {
-                                              message('预约已取消并释放空间');
-                                            }
+                                            return;
+                                          }
+                                          if (await submit(ApiPaths.bookCancel, {
+                                            'id': b['id'],
+                                            'cancelSeries': false,
+                                            if (cancelReason.isNotEmpty) 'reason': cancelReason,
+                                          })) {
+                                            message('预约已取消并释放空间');
                                           }
                                         },
                                       ),
-                                      if (seriesId.isNotEmpty)
+                                      if (seriesId.isNotEmpty && isMine)
                                         GlassButton(
                                           compact: true,
                                           text: '整组取消',
@@ -6015,53 +6531,46 @@ extension Resources on _Campus {
                                             date = nextD;
                                             start = safeInt(b['start'], 840);
                                             end = safeInt(b['end'], 960);
+                                            _userPickedSlot = true;
                                           });
                                           reserve(
                                             rm,
-                                            initialPurpose: safeStr(
-                                              b['purpose'],
+                                            initialPurpose: stripBookingSystemSuffix(
+                                              safeStr(b['purpose']),
                                             ),
+                                            initialAttendees: attCount,
                                           );
                                         },
                                       ),
                                       GlassButton(
                                         compact: true,
                                         text: '存为模板',
-                                        onPressed: () {
-                                          final pText = safeStr(
-                                            b['purpose'],
-                                          ).trim();
-                                          var dropped =
-                                              const <_BookingTemplate>[];
-                                          updateView(() {
-                                            dropped = persistBookingTemplates([
-                                              _BookingTemplate(
-                                                title: pText.characters.length > 10
-                                                    ? pText.characters
-                                                        .take(10)
-                                                        .toString()
-                                                    : (pText.isEmpty
-                                                          ? '常用预约'
-                                                          : pText),
-                                                roomId: safeStr(b['room']),
-                                                start: safeInt(
-                                                  b['start'],
-                                                  840,
-                                                ),
-                                                end: safeInt(b['end'], 960),
-                                                purpose: pText,
-                                              ),
-                                              ...bookingTemplates,
-                                            ]);
-                                          });
-                                          message(
-                                            dropped.isEmpty
-                                                ? '已保存为常用模板'
-                                                : '已保存，最多 ${_Campus.maxBookingTemplates} 个，已移除「${dropped.first.title}」',
+                                        onPressed: () async {
+                                          final pText = stripBookingSystemSuffix(
+                                            safeStr(b['purpose']),
                                           );
+                                          final title = pText.characters.length > 12
+                                              ? pText.characters.take(12).toString()
+                                              : (pText.isEmpty ? '常用预约' : pText);
+                                          if (await submit(ApiPaths.bookTemplate, {
+                                            'action': 'upsert',
+                                            'title': title,
+                                            'roomId': safeStr(b['room']),
+                                            'start': safeInt(b['start'], 840),
+                                            'end': safeInt(b['end'], 960),
+                                            'purpose': pText,
+                                            'attendeeCount': attCount,
+                                          })) {
+                                            message('已同步保存到云端常用模板');
+                                          }
                                         },
                                       ),
                                     ],
+                                    GlassButton(
+                                      compact: true,
+                                      text: '流转记录',
+                                      onPressed: () => _showBookingTimelineModal(b),
+                                    ),
                                   ],
                                 ),
                               ],

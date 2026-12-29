@@ -794,43 +794,172 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
     bool hasGlobalAccountManage = isSigned && (s.HasPermission(u, "account:manage", "global", "", now) || s.HasPermission(u, "permission:grant", "global", "", now) || s.HasPermission(u, "account:review", "global", "", now));
     var effectivePerms = isSigned ? s.EffectivePermissionSummary(u!, now) : Array.Empty<string>();
 
-    // A13 + §8.3: analytics:read 只给聚合统计，绝不泄漏他人预约明细与用途；审核人仅见职责范围内预约与本人预约
+    // A13 + §8.3 + A11: analytics:read 只给聚合统计，绝不泄漏他人预约明细与用途；审核人仅见职责范围内预约与本人预约
+    var roomById = s.Rooms.DistinctBy(r => r.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(r => r.Id, StringComparer.OrdinalIgnoreCase);
     var bookingsView = isSigned
         ? s.Bookings
             .Where(b => s.CanViewBookingDetail(u, b, now))
-            .Select(b => new {
-                b.Id,
-                b.Room,
-                b.Date,
-                b.Start,
-                b.End,
-                b.Purpose,
-                b.Owner,
-                Status = s.EffectiveBookingStatus(b, now),
-                b.Created,
-                b.SeriesId,
-                canReview = s.EffectiveBookingStatus(b, now) == "待审核" && s.CanApproveBooking(u, b, now)
+            .Select(b => {
+                var effStatus = s.EffectiveBookingStatus(b, now);
+                var rm = roomById.GetValueOrDefault(b.Room);
+                var mode = rm != null ? s.EffectiveRoomBookingMode(rm) : "";
+                var isMine = string.Equals(b.Owner, u!.Name, StringComparison.OrdinalIgnoreCase);
+                var slotStart = State.SlotTimestamp(b.Date, b.Start);
+                var slotEnd = State.SlotTimestamp(b.Date, b.End);
+                var minutesToStart = (int)Math.Round((slotStart - now).TotalMinutes);
+                var expiresAt = effStatus is "待审核" or "需补充说明"
+                    ? s.ComputePendingBookingDeadline(b).ToString("O", CultureInfo.InvariantCulture)
+                    : "";
+                usersByKey.TryGetValue(b.Owner, out var ownerAcc);
+                var ownerCls = ownerAcc != null && !string.IsNullOrEmpty(ownerAcc.ClassId) ? s.ResolveClass(ownerAcc.ClassId) : null;
+                var ownerDept = ownerCls != null
+                    ? s.ClassDepartmentName(ownerCls)
+                    : (ownerAcc != null ? string.Join("、", s.GetAccountDepartmentIds(ownerAcc).Select(did => s.FindDepartment(did)?.Name ?? did)) : "");
+                bool canReview = effStatus is "待审核" or "需补充说明" && s.CanApproveBooking(u, b, now);
+                bool canRevoke = effStatus == "已通过" && !State.BookingEnded(b, now) && s.CanApproveBooking(u, b, now);
+                bool canCheckIn = isMine && effStatus == "已通过" && string.IsNullOrEmpty(b.CheckedInAt)
+                    && now >= slotStart.AddMinutes(-30) && now < slotEnd;
+                bool canEarlyEnd = isMine && effStatus == "已通过" && now >= slotStart && now < slotEnd;
+                bool canEdit = isMine && ((effStatus is "待审核" or "需补充说明") || (effStatus == "已通过" && now < slotStart));
+                bool canRemind = isMine && effStatus == "待审核" && now < slotStart;
+                return new {
+                    b.Id,
+                    b.Room,
+                    b.Date,
+                    b.Start,
+                    b.End,
+                    b.Purpose,
+                    b.Owner,
+                    Status = effStatus,
+                    b.Created,
+                    b.SeriesId,
+                    attendeeCount = Math.Max(1, b.AttendeeCount),
+                    bookingMode = mode,
+                    reviewReason = b.ReviewReason,
+                    reviewedBy = b.ReviewedBy,
+                    reviewedAt = b.ReviewedAt,
+                    checkedInAt = b.CheckedInAt,
+                    expiresAt,
+                    minutesToStart,
+                    applicantName = ownerAcc != null && !string.IsNullOrWhiteSpace(ownerAcc.RealName) ? ownerAcc.RealName : b.Owner,
+                    applicantRole = ownerAcc?.Role ?? "",
+                    applicantClass = ownerCls?.Name ?? "",
+                    applicantDepartment = ownerDept,
+                    canReview,
+                    canRevoke,
+                    canCheckIn,
+                    canEarlyEnd,
+                    canEdit,
+                    canRemind
+                };
             }).ToArray()
         : [];
 
     object[] activeBusy = isSigned
         ? s.Bookings
             .Where(b => s.IsBookingOccupying(b, now))
-            .Select(b => (object)new {
-                b.Room,
-                b.Date,
-                b.Start,
-                b.End,
-                Status = s.EffectiveBookingStatus(b, now)
-            }).ToArray()
+            .Select(b => {
+                var rm = roomById.GetValueOrDefault(b.Room);
+                return (object)new {
+                    b.Room,
+                    b.Date,
+                    b.Start,
+                    b.End,
+                    Status = s.EffectiveBookingStatus(b, now),
+                    attendeeCount = Math.Max(1, b.AttendeeCount),
+                    bookingMode = rm != null ? s.EffectiveRoomBookingMode(rm) : ""
+                };
+            })
+            .Concat(s.Waitlists
+                .Where(w => s.IsWaitlistOfferActive(w, now))
+                .Select(w => {
+                    var rm = roomById.GetValueOrDefault(w.Room);
+                    return (object)new {
+                        w.Room,
+                        w.Date,
+                        w.Start,
+                        w.End,
+                        Status = "待确认递补",
+                        attendeeCount = Math.Max(1, w.AttendeeCount),
+                        bookingMode = rm != null ? s.EffectiveRoomBookingMode(rm) : ""
+                    };
+                }))
+            .ToArray()
         : [];
 
     var waitlistsView = isSigned
         ? s.Waitlists
             .Where(w => s.CanViewWaitlistDetail(u, w, now))
-            .OrderByDescending(w => w.Created)
+            .OrderByDescending(w => w.Status == "待确认递补" ? 2 : w.Status == "候补中" ? 1 : 0)
+            .ThenByDescending(w => w.Created)
+            .Select(w => {
+                var rm = roomById.GetValueOrDefault(w.Room);
+                var (rank, total) = s.GetWaitlistQueuePosition(w, now);
+                bool offerActive = s.IsWaitlistOfferActive(w, now);
+                return new {
+                    w.Id,
+                    w.Room,
+                    w.Date,
+                    w.Start,
+                    w.End,
+                    w.Purpose,
+                    w.Owner,
+                    Status = w.Status == "待确认递补" && !offerActive ? "已过期" : w.Status,
+                    w.Created,
+                    attendeeCount = Math.Max(1, w.AttendeeCount),
+                    offeredUntil = w.OfferedUntil,
+                    skipReason = w.SkipReason,
+                    bookingMode = rm != null ? s.EffectiveRoomBookingMode(rm) : "",
+                    queueRank = rank,
+                    queueTotal = total,
+                    canConfirm = offerActive && (isAdmin || string.Equals(w.Owner, u!.Name, StringComparison.OrdinalIgnoreCase))
+                };
+            })
             .ToArray()
         : [];
+
+    var visibleBookingTargetIds = isSigned
+        ? bookingsView.Select(b => b.Id.ToString()).Concat(waitlistsView.Select(w => w.Id.ToString())).ToHashSet(StringComparer.OrdinalIgnoreCase)
+        : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var bookingEventsView = isSigned
+        ? s.BookingEvents
+            .Where(ev => visibleBookingTargetIds.Contains(ev.TargetId))
+            .OrderByDescending(ev => ev.Created)
+            .Take(200)
+            .ToArray()
+        : [];
+
+    var bookingTemplatesView = isSigned
+        ? s.BookingTemplates
+            .Where(t => string.Equals(t.Owner, u!.Name, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(t => t.UpdatedAt)
+            .ToArray()
+        : [];
+
+    object? myBookingStats = null;
+    if (isSigned) {
+        var myOcc = s.Bookings
+            .Where(b => string.Equals(b.Owner, u!.Name, StringComparison.OrdinalIgnoreCase) && s.IsBookingOccupying(b, now))
+            .ToList();
+        var weekMon = State.AlignMonday(today);
+        var weekSun = weekMon.AddDays(6);
+        int weeklyMins = myOcc.Where(b => b.Date >= weekMon && b.Date <= weekSun).Sum(b => Math.Max(0, b.End - b.Start));
+        var myPending = myOcc.Where(b => s.EffectiveBookingStatus(b, now) is "待审核" or "需补充说明").ToList();
+        int pendingUnits = myPending.Where(b => !string.IsNullOrEmpty(b.SeriesId)).Select(b => b.SeriesId).Distinct(StringComparer.OrdinalIgnoreCase).Count()
+            + myPending.Count(b => string.IsNullOrEmpty(b.SeriesId));
+        var (nsCnt, cdUntil) = s.GetUserNoShowStatus(u!.Name, now);
+        myBookingStats = new {
+            activeFutureCount = myOcc.Count,
+            maxFutureBookings = s.MaxFutureBookingQuota,
+            pendingUnits,
+            maxPendingBookings = s.MaxPendingBookingQuota,
+            weeklyMinutes = weeklyMins,
+            maxWeeklyBookingMinutes = s.MaxWeeklyBookingMinutes,
+            noShowCount = nsCnt,
+            noShowThreshold = s.NoShowThreshold,
+            cooldownUntil = cdUntil?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""
+        };
+    }
 
     var bookingById = s.Bookings.DistinctBy(b => b.Id).ToDictionary(b => b.Id);
     var waitlistById = s.Waitlists.DistinctBy(w => w.Id).ToDictionary(w => w.Id);
@@ -921,6 +1050,18 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
                 bookingAdvanceDays = s.BookingAdvanceDays,
                 maxPendingBookings = s.MaxPendingBookingQuota,
                 pendingExpireHours = s.PendingBookingExpireHours,
+                openStartMin = s.OpenStartMinutes,
+                openEndMin = s.OpenEndMinutes,
+                minBookingMinutes = s.MinBookingMinutes,
+                maxBookingMinutes = s.MaxBookingMinutes,
+                maxFutureBookings = s.MaxFutureBookingQuota,
+                maxWeeklyBookingMinutes = s.MaxWeeklyBookingMinutes,
+                maxDailyBookingRooms = s.MaxDailyBookingRooms,
+                waitlistConfirmMinutes = s.WaitlistConfirmMinutes,
+                noShowThreshold = s.NoShowThreshold,
+                noShowCooldownDays = s.NoShowCooldownDays,
+                checkinGraceMinutes = s.CheckinGraceMinutes,
+                seatAutoApprove = s.SeatAutoApprove,
                 announcementMaxChars = s.AnnouncementMaxChars,
                 aiRatePerMin = s.AiQueryRatePerMin,
                 llmConfigured = s.IsLlmConfigured(),
@@ -930,8 +1071,21 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
                 bookingAdvanceDays = s.BookingAdvanceDays,
                 maxPendingBookings = s.MaxPendingBookingQuota,
                 pendingExpireHours = s.PendingBookingExpireHours,
+                openStartMin = s.OpenStartMinutes,
+                openEndMin = s.OpenEndMinutes,
+                minBookingMinutes = s.MinBookingMinutes,
+                maxBookingMinutes = s.MaxBookingMinutes,
+                maxFutureBookings = s.MaxFutureBookingQuota,
+                maxWeeklyBookingMinutes = s.MaxWeeklyBookingMinutes,
+                maxDailyBookingRooms = s.MaxDailyBookingRooms,
+                waitlistConfirmMinutes = s.WaitlistConfirmMinutes,
+                noShowThreshold = s.NoShowThreshold,
+                noShowCooldownDays = s.NoShowCooldownDays,
+                checkinGraceMinutes = s.CheckinGraceMinutes,
+                seatAutoApprove = s.SeatAutoApprove,
                 announcementMaxChars = s.AnnouncementMaxChars
             },
+        stage3MigrationSummary = isAdmin ? (s.GetMeta("migration.stage3Summary") ?? "") : null,
         calendarEvents = s.CalendarEvents.OrderBy(e => e.StartDate).ToArray(),
         todayEvents,
         departments = s.Departments
@@ -1128,6 +1282,9 @@ app.MapGet(ApiRoutes.State, (HttpContext c) => db.Read(s => {
         bookings = bookingsView,
         busy = activeBusy,
         waitlists = waitlistsView,
+        bookingEvents = bookingEventsView,
+        bookingTemplates = bookingTemplatesView,
+        myBookingStats,
         // 照片原图不随轮询下发，前端按需请求 repair/photo（A13：去掉 canReadAnalytics 越权下发）
         repairs = isSigned
             ? s.Repairs
@@ -1394,12 +1551,57 @@ app.MapGet(ApiRoutes.TimetableIcs, (HttpContext c) => db.Read(s => {
             sb.Append("END:VEVENT\r\n");
         }
     }
+
+    // A30: 统一个人日程导出——支持附加本人已通过预约与活跃候补到同一份 .ics 日历文件
+    bool includeBookings = string.Equals(c.Request.Query["includeBookings"].ToString(), "true", StringComparison.OrdinalIgnoreCase)
+        || c.Request.Query["includeBookings"].ToString() == "1";
+    bool includeWaitlists = string.Equals(c.Request.Query["includeWaitlists"].ToString(), "true", StringComparison.OrdinalIgnoreCase)
+        || c.Request.Query["includeWaitlists"].ToString() == "1";
+    if (includeBookings) {
+        var myBookings = s.Bookings
+            .Where(b => string.Equals(b.Owner, u.Name, StringComparison.OrdinalIgnoreCase)
+                && s.EffectiveBookingStatus(b, now) is "已通过" or "待审核")
+            .OrderBy(b => b.Date).ThenBy(b => b.Start);
+        foreach (var bk in myBookings) {
+            var effSt = s.EffectiveBookingStatus(bk, now);
+            var dtStart = $"{bk.Date:yyyyMMdd}T{bk.Start / 60:D2}{bk.Start % 60:D2}00";
+            var dtEnd = $"{bk.Date:yyyyMMdd}T{bk.End / 60:D2}{bk.End % 60:D2}00";
+            sb.Append("BEGIN:VEVENT\r\n");
+            sb.Append($"UID:campus-booking-{bk.Id:N}@campusatlas\r\n");
+            sb.Append($"DTSTAMP:{stampUtc}\r\n");
+            sb.Append($"DTSTART;TZID=Asia/Shanghai:{dtStart}\r\n");
+            sb.Append($"DTEND;TZID=Asia/Shanghai:{dtEnd}\r\n");
+            sb.Append($"SUMMARY:{EscIcs($"[预约·{effSt}] {bk.Purpose}")}\r\n");
+            sb.Append($"LOCATION:{EscIcs(s.RoomLabel(bk.Room))}\r\n");
+            sb.Append($"DESCRIPTION:{EscIcs($"教室预约 · 状态：{effSt} · 预计人数：{Math.Max(1, bk.AttendeeCount)}人 · 请按时签到")}\r\n");
+            sb.Append("END:VEVENT\r\n");
+        }
+    }
+    if (includeWaitlists) {
+        var myWaits = s.Waitlists
+            .Where(w => string.Equals(w.Owner, u.Name, StringComparison.OrdinalIgnoreCase)
+                && (w.Status == "候补中" || s.IsWaitlistOfferActive(w, now)))
+            .OrderBy(w => w.Date).ThenBy(w => w.Start);
+        foreach (var wl in myWaits) {
+            var dtStart = $"{wl.Date:yyyyMMdd}T{wl.Start / 60:D2}{wl.Start % 60:D2}00";
+            var dtEnd = $"{wl.Date:yyyyMMdd}T{wl.End / 60:D2}{wl.End % 60:D2}00";
+            sb.Append("BEGIN:VEVENT\r\n");
+            sb.Append($"UID:campus-waitlist-{wl.Id:N}@campusatlas\r\n");
+            sb.Append($"DTSTAMP:{stampUtc}\r\n");
+            sb.Append($"DTSTART;TZID=Asia/Shanghai:{dtStart}\r\n");
+            sb.Append($"DTEND;TZID=Asia/Shanghai:{dtEnd}\r\n");
+            sb.Append($"SUMMARY:{EscIcs($"[候补·{wl.Status}] {wl.Purpose}")}\r\n");
+            sb.Append($"LOCATION:{EscIcs(s.RoomLabel(wl.Room))}\r\n");
+            sb.Append($"DESCRIPTION:{EscIcs($"教室候补排队 · 状态：{wl.Status}")}\r\n");
+            sb.Append("END:VEVENT\r\n");
+        }
+    }
     sb.Append("END:VCALENDAR\r\n");
     var bytes = Encoding.UTF8.GetBytes(sb.ToString());
     return Results.File(bytes, "text/calendar; charset=utf-8", "campus-timetable.ics");
 })).RequireAuthorization();
 
-// Supports single booking AND periodic weekly booking (`repeatWeeks`: 1..8) with unified quota, SeriesId, date/length guards, and per-week report (F-14, F-15)
+// Supports single booking AND periodic weekly booking (`repeatWeeks`: 1..8) with Stage 3 seat/exclusive capacity model, unified EvaluateRoomAvailability, multi-dimensional quotas, partial periodic commit, admin override symmetry, and personal schedule clash warning (A1-A10, A20, A21, A26)
 app.MapPost(ApiRoutes.Book, (BookingInput f, HttpContext c) => {
     const int MaxRepeatWeeks = 8;
     const int MaxBookingPurposeLength = 260;
@@ -1415,118 +1617,328 @@ app.MapPost(ApiRoutes.Book, (BookingInput f, HttpContext c) => {
     if (f.Date == today) {
         Store.Check(f.Start > CampusClock.MinutesNow, "不能预约今天已开始或已过去的时段");
     }
-    Store.Text(f.Purpose, max: MaxBookingPurposeLength, label: "预约用途");
+    var cleanPurpose = State.StripBookingSystemSuffix(f.Purpose);
+    Store.Text(cleanPurpose, max: MaxBookingPurposeLength, label: "预约用途");
 
     var owner = c.User.Identity!.Name!;
-    var isAdmin = c.User.IsInRole("admin");
+    bool allowPartial = f.AllowPartial == true && repeat > 1;
     var targetDates = Enumerable.Range(0, repeat).Select(k => f.Date.AddDays(k * 7)).ToList();
     var weekResults = new List<object>();
     var conflictMessages = new List<string>();
+    var scheduleWarnings = new List<string>();
     string seriesId = "";
     long nextVer = 0;
     string nextUpdatedAt = "";
-    bool hasConflict = false;
+    bool hasFailure = false;
+    int createdCount = 0;
+    int skippedCount = 0;
 
     db.Change(s => {
         var callerUser = s.FindUser(owner);
         Store.Permit(callerUser != null && callerUser.IsActive, "当前账号不可用");
         Store.Permit(callerUser!.Role != "observer", "只读观察员账号仅限浏览与统计查阅，不可提交教室预约申请");
 
-        // E7: Respect dynamic operational thresholds from Meta config
-        int maxAdvanceDays = s.BookingAdvanceDays;
-        int maxPendingQuota = s.MaxPendingBookingQuota;
-        var maxAllowedDate = today.AddDays(maxAdvanceDays);
-        Store.Check(f.Date <= maxAllowedDate, $"仅支持提前预约未来 {maxAdvanceDays} 天内的时段");
-        var lastDate = f.Date.AddDays((repeat - 1) * 7);
-        Store.Check(lastDate <= maxAllowedDate, $"周期预约末次日期（{lastDate:yyyy-MM-dd}）超出未来 {maxAdvanceDays} 天可预约范围");
+        // A10 / H9: 管理员默认遵循同样业务规则，仅显式声明 adminOverride 且填写特批原因时允许覆盖并留痕审计
+        bool useOverride = callerUser.Role == "admin" && f.AdminOverride == true;
+        var overrideReason = (f.OverrideReason ?? "").Trim();
+        if (useOverride) {
+            Store.Check(overrideReason.Length is >= 2 and <= 300, "管理员特批覆盖预约规则须填写 2 至 300 字特批原因");
+        }
 
         s.SweepExpiredBookings(now);
         var roomObj = s.Rooms.FirstOrDefault(r => r.Id == f.Room);
         Store.Check(roomObj != null, "教室不存在");
-        Store.Check(s.IsBookableRoom(roomObj!), "只有教室、自习室、研讨室和图书馆可以预约");
+        Store.Check(s.IsBookableRoom(roomObj!), "只有教学楼内的教室、自习室、研讨室和图书馆可以预约");
 
-        if (!isAdmin) {
-            var pendingCount = s.Bookings.Count(b =>
-                string.Equals(b.Owner, owner, StringComparison.OrdinalIgnoreCase)
-                && s.EffectiveBookingStatus(b, now) == "待审核");
-            Store.Check(pendingCount + repeat <= maxPendingQuota,
-                $"当前已有 {pendingCount} 条待审核预约，本次申请 {repeat} 条将超出待审核配额上限（最多同时 {maxPendingQuota} 条待审）");
-        }
+        var mode = s.EffectiveRoomBookingMode(roomObj!);
+        int reqSeats = mode == "seat" ? 1 : (f.AttendeeCount ?? 1);
+        Store.Check(reqSeats >= 1 && reqSeats <= roomObj!.Capacity,
+            mode == "seat" ? "按座预约每人每次仅可预约 1 个座位" : $"预计人数须在 1 至房间容量上限 {roomObj!.Capacity} 人之间");
+        bool willAutoApprove = mode == "seat" && s.SeatAutoApprove;
+
+        var okDates = new List<(int WeekIndex, DateOnly Date)>();
+        var jumpedWaitlistOwners = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         for (int k = 0; k < targetDates.Count; k++) {
             var dt = targetDates[k];
-            var examEv = !isAdmin ? s.ExamOn(dt) : null;
-            if (examEv != null && s.IsTeachingRoom(roomObj!)) {
-                var reason = $"处于考试周（{examEv.Title}），教学教室已统一用于考场安排";
-                weekResults.Add(new { weekIndex = k + 1, date = dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), ok = false, message = reason });
-                conflictMessages.Add($"{dt:yyyy-MM-dd}：{reason}");
-                hasConflict = true;
-            } else if (s.Conflict(f.Room, dt, f.Start, f.End, now)) {
-                var reason = "该时段已被课程、预约或维护工单占用";
-                weekResults.Add(new { weekIndex = k + 1, date = dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), ok = false, message = reason });
-                conflictMessages.Add($"{dt:yyyy-MM-dd}：{reason}");
-                hasConflict = true;
-            } else if (!isAdmin && s.HasOtherQueuedWaitlist(f.Room, dt, f.Start, f.End, owner)) {
-                // 空出的时段先归排在前面的候补，直接预约不能插队
-                var reason = "该时段已有人在候补，请加入候补队列";
-                weekResults.Add(new { weekIndex = k + 1, date = dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), ok = false, message = reason });
-                conflictMessages.Add($"{dt:yyyy-MM-dd}：{reason}");
-                hasConflict = true;
-            } else {
-                weekResults.Add(new { weekIndex = k + 1, date = dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), ok = true, message = "可预约" });
+            var avail = s.EvaluateRoomAvailability(roomObj, dt, f.Start, f.End, now,
+                requestedSeats: reqSeats,
+                enforceTimeAndHorizonRules: true,
+                allowAdminOverride: useOverride,
+                enforceExamRule: true);
+            if (!avail.Available) {
+                weekResults.Add(new { weekIndex = k + 1, date = dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), ok = false, canWaitlist = avail.CanWaitlist, remainingSeats = avail.RemainingSeats, message = avail.Reason });
+                conflictMessages.Add($"{dt:yyyy-MM-dd}：{avail.Reason}");
+                hasFailure = true;
+                continue;
             }
+            if (s.HasOtherQueuedWaitlist(f.Room, dt, f.Start, f.End, owner)) {
+                if (!useOverride) {
+                    var reason = "该时段已有人在候补队列中，请加入候补排队";
+                    weekResults.Add(new { weekIndex = k + 1, date = dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), ok = false, canWaitlist = true, remainingSeats = avail.RemainingSeats, message = reason });
+                    conflictMessages.Add($"{dt:yyyy-MM-dd}：{reason}");
+                    hasFailure = true;
+                    continue;
+                }
+                foreach (var wl in s.Waitlists.Where(w => w.Room == f.Room && w.Date == dt && w.Start < f.End && w.End > f.Start && w.Status is "候补中" or "待确认递补" && !string.Equals(w.Owner, owner, StringComparison.OrdinalIgnoreCase))) {
+                    jumpedWaitlistOwners.Add(wl.Owner);
+                }
+            }
+            okDates.Add((k + 1, dt));
         }
 
-        if (hasConflict) {
+        if (hasFailure && (!allowPartial || okDates.Count == 0)) {
             return;
         }
 
-        seriesId = repeat > 1 ? Guid.NewGuid().ToString("N") : "";
-        var cleanPurpose = f.Purpose.Trim();
+        // A3 + A7 + A9: 多维配额与爽约冷却校验（只针对实际将要提交的周次）
+        var planned = okDates.Select(x => (f.Room, x.Date, f.Start, f.End, willAutoApprove)).ToList();
+        var quotaErr = s.ValidateUserBookingQuotas(callerUser, planned, now, allowAdminOverride: useOverride, isPeriodicSeries: repeat > 1);
+        Store.Check(quotaErr == null, quotaErr ?? "预约配额校验未通过");
+
+        seriesId = okDates.Count > 1 ? Guid.NewGuid().ToString("N") : "";
         Guid firstId = Guid.Empty;
         Booking? firstBooking = null;
-        weekResults.Clear();
-        for (int k = 0; k < targetDates.Count; k++) {
-            var dt = targetDates[k];
+        var createdResults = new List<object>();
+
+        foreach (var (weekIdx, dt) in okDates) {
             var bid = Guid.NewGuid();
             if (firstId == Guid.Empty) firstId = bid;
-            var purposeText = repeat > 1 ? $"{cleanPurpose}（周期第{k + 1}/{repeat}周）" : cleanPurpose;
-            var createdBooking = new Booking(bid, f.Room, dt, f.Start, f.End, purposeText, owner, "待审核", now, seriesId);
+            var initStatus = willAutoApprove ? "已通过" : "待审核";
+            var purposeText = okDates.Count > 1 ? $"{cleanPurpose}（周期第{weekIdx}/{repeat}周）" : cleanPurpose;
+            var createdBooking = new Booking(
+                bid, f.Room, dt, f.Start, f.End, purposeText, owner, initStatus, now, seriesId,
+                reqSeats,
+                willAutoApprove ? "按座空间自动确认生效" : (useOverride ? $"管理员特批：{overrideReason}" : ""),
+                willAutoApprove ? "system" : "",
+                willAutoApprove ? now.ToString("O", CultureInfo.InvariantCulture) : "",
+                "");
             firstBooking ??= createdBooking;
             s.Bookings.Add(createdBooking);
-            weekResults.Add(new { weekIndex = k + 1, bookingId = bid, date = dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), ok = true, message = "已提交待审核" });
+            s.RecordBookingEvent("booking", bid, willAutoApprove ? "auto_approve" : "create", "", initStatus,
+                owner, callerUser.Role, useOverride ? $"管理员特批：{overrideReason}" : cleanPurpose, now, isOverride: useOverride);
+            foreach (var warn in s.DetectPersonalScheduleConflicts(callerUser, dt, f.Start, f.End)) {
+                if (!scheduleWarnings.Contains(warn)) scheduleWarnings.Add(warn);
+            }
+            createdResults.Add(new {
+                weekIndex = weekIdx,
+                bookingId = bid,
+                date = dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                status = initStatus,
+                ok = true,
+                message = willAutoApprove ? "按座预约已自动生效" : "已提交待审核"
+            });
         }
 
-        var summary = repeat > 1
-            ? $"{owner} 提交了周期预约（{f.Date:yyyy-MM-dd} 起连续 {repeat} 周 · {State.FormatClock(f.Start)}-{State.FormatClock(f.End)}）"
-            : $"{owner} 申请预约 {s.RoomLabel(f.Room)}（{f.Date:yyyy-MM-dd} {State.FormatClock(f.Start)}-{State.FormatClock(f.End)}）：{cleanPurpose}";
-        s.NotifyBookingReviewers(firstBooking!, "新教室预约待审核", summary, now);
-        s.RecordAudit(owner, callerUser.Role, "booking.create", "booking", firstId.ToString(), summary);
+        // 合并成功与跳过结果按周序返回
+        if (allowPartial && weekResults.Count > 0) {
+            createdResults.AddRange(weekResults);
+        }
+        weekResults = createdResults;
+        createdCount = okDates.Count;
+        skippedCount = targetDates.Count - okDates.Count;
+
+        if (useOverride && jumpedWaitlistOwners.Count > 0) {
+            foreach (var wOwner in jumpedWaitlistOwners) {
+                s.TryNotifyUser(wOwner, "booking", "管理员特批占用候补时段提醒",
+                    $"您候补的 {s.RoomLabel(f.Room)}（{f.Date:yyyy-MM-dd} {State.FormatClock(f.Start)}-{State.FormatClock(f.End)}）因管理员公务特批（原因：{overrideReason}）优先安排，您的候补排位仍予保留。",
+                    "bookings", firstId.ToString());
+            }
+        }
+
+        var summary = createdCount > 1
+            ? $"{owner} 提交了周期预约（{s.RoomLabel(f.Room)} · 成功 {createdCount}/{repeat} 周 · {State.FormatClock(f.Start)}-{State.FormatClock(f.End)} · {reqSeats}人）"
+            : $"{owner} {(willAutoApprove ? "按座预约生效" : "申请预约")} {s.RoomLabel(f.Room)}（{okDates[0].Date:yyyy-MM-dd} {State.FormatClock(f.Start)}-{State.FormatClock(f.End)}，{reqSeats}人）：{cleanPurpose}";
+        if (!willAutoApprove && firstBooking != null) {
+            s.NotifyBookingReviewers(firstBooking, "新教室预约待审核", summary, now);
+        }
+        s.RecordAudit(owner, callerUser.Role, useOverride ? "booking.admin_override" : "booking.create", "booking", firstId.ToString(),
+            useOverride ? $"[特批覆盖：{overrideReason}] {summary}" : summary);
         s.TouchVersion();
         nextVer = s.Version;
         nextUpdatedAt = s.UpdatedAt;
     }, bumpVersion: false);
 
-    if (hasConflict) {
+    if (hasFailure && createdCount == 0) {
         return Results.Json(new {
             error = repeat > 1
                 ? $"周期预约存在 {conflictMessages.Count} 周冲突，无法整批提交：{string.Join("；", conflictMessages.Take(3))}"
                 : conflictMessages[0],
-            results = weekResults
+            results = weekResults,
+            serverTime = now.ToString("O", CultureInfo.InvariantCulture)
         }, statusCode: 409);
     }
 
     return Results.Ok(new {
         version = nextVer,
         updatedAt = nextUpdatedAt,
+        serverTime = now.ToString("O", CultureInfo.InvariantCulture),
         seriesId,
-        createdCount = targetDates.Count,
+        createdCount,
+        skippedCount,
+        partialSuccess = allowPartial && skippedCount > 0,
+        scheduleWarnings = scheduleWarnings.ToArray(),
         results = weekResults
     });
 }).RequireAuthorization();
 
+// A2, A6, A7, A12: In-place booking edit/reschedule, resubmit after return-for-info, check-in, post-start early-end, and review reminder
+app.MapPost(ApiRoutes.BookUpdate, (BookingUpdateInput f, HttpContext c) => {
+    var now = CampusClock.Now;
+    object? resp = null;
+    db.Change(s => {
+        var callerName = c.User.Identity?.Name ?? "";
+        var caller = s.FindUser(callerName);
+        Store.Permit(caller != null && caller.IsActive, "当前账号不可用");
+        Store.Permit(caller!.Role != "observer", "只读观察员不可操作预约");
+
+        s.SweepExpiredBookings(now);
+        var idx = s.Bookings.FindIndex(b => b.Id == f.Id);
+        Store.Check(idx >= 0, "预约记录不存在");
+        var b = s.Bookings[idx];
+        var effStatus = s.EffectiveBookingStatus(b, now);
+        bool isOwner = string.Equals(b.Owner, caller.Name, StringComparison.OrdinalIgnoreCase);
+        Store.Permit(isOwner || caller.Role == "admin", "仅申请人本人或管理员可修改该预约");
+
+        var action = string.IsNullOrWhiteSpace(f.Action) ? "reschedule" : f.Action.Trim().ToLowerInvariant();
+        var slotStart = State.SlotTimestamp(b.Date, b.Start);
+        var slotEnd = State.SlotTimestamp(b.Date, b.End);
+
+        if (action == "checkin") {
+            Store.Check(effStatus == "已通过", "仅已通过的预约支持签到");
+            Store.Check(string.IsNullOrEmpty(b.CheckedInAt), "该预约已完成签到，无需重复签到");
+            Store.Check(now >= slotStart.AddMinutes(-30) && now < slotEnd, "签到窗口为预约开始前 30 分钟至预约结束前");
+            var ts = now.ToString("O", CultureInfo.InvariantCulture);
+            s.Bookings[idx] = b with { CheckedInAt = ts };
+            s.RecordBookingEvent("booking", b.Id, "checkin", "已通过", "已通过", caller.Name, caller.Role, "按时签到使用", now);
+            s.RecordAudit(caller.Name, caller.Role, "booking.checkin", "booking", b.Id.ToString(), $"预约签到：{s.RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {State.FormatClock(b.Start)}-{State.FormatClock(b.End)}）");
+            resp = new { ok = true, action = "checkin", checkedInAt = ts, message = "签到成功，祝您使用愉快", serverTime = ts };
+            return;
+        }
+
+        if (action == "earlyend") {
+            Store.Check(effStatus == "已通过", "仅已通过的预约支持提前结束释放");
+            Store.Check(now >= slotStart && now < slotEnd, "仅进行中的预约支持提前结束释放剩余时段");
+            var localNow = now.ToOffset(CampusClock.ZoneOffset);
+            int nowMin = localNow.Hour * 60 + localNow.Minute;
+            int newEnd = Math.Clamp(Math.Max(b.Start + 5, nowMin), b.Start + 5, b.End);
+            Store.Check(newEnd < b.End, "当前已临近预约结束时间，无需提前释放");
+            var ts = now.ToString("O", CultureInfo.InvariantCulture);
+            s.Bookings[idx] = b with {
+                End = newEnd,
+                CheckedInAt = string.IsNullOrEmpty(b.CheckedInAt) ? ts : b.CheckedInAt,
+                ReviewReason = $"已于 {State.FormatClock(newEnd)} 提前结束并释放剩余时段"
+            };
+            s.RecordBookingEvent("booking", b.Id, "early_end", "已通过", "已通过", caller.Name, caller.Role, $"提前结束至 {State.FormatClock(newEnd)}，释放剩余 {b.End - newEnd} 分钟", now);
+            s.PromoteWaitlistForRoomDate(b.Room, b.Date, now);
+            s.RecordAudit(caller.Name, caller.Role, "booking.early_end", "booking", b.Id.ToString(), $"提前结束释放 {s.RoomLabel(b.Room)} 剩余时段（{State.FormatClock(newEnd)}-{State.FormatClock(b.End)}）");
+            resp = new { ok = true, action = "earlyEnd", newEnd, freedMinutes = b.End - newEnd, message = $"已提前结束，释放剩余 {b.End - newEnd} 分钟供他人预约", serverTime = ts };
+            return;
+        }
+
+        if (action == "remind") {
+            Store.Check(effStatus == "待审核", "仅待审核中的预约可发起催办提醒");
+            Store.Check(now < slotStart, "预约已到开始时间，无法催办");
+            var lastRemind = s.BookingEvents
+                .Where(ev => ev.TargetId == b.Id.ToString() && ev.EventType == "remind")
+                .OrderByDescending(ev => ev.Created)
+                .FirstOrDefault();
+            Store.Check(lastRemind == null || (now - lastRemind.Created) >= TimeSpan.FromHours(2),
+                "每条待审预约每 2 小时最多催办一次，请耐心等待审核人处理");
+            s.RecordBookingEvent("booking", b.Id, "remind", "待审核", "待审核", caller.Name, caller.Role, "申请人发起审核催办", now);
+            s.NotifyBookingReviewers(b, "预约审核催办提醒",
+                $"{b.Owner} 催办审核 {s.RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {State.FormatClock(b.Start)}-{State.FormatClock(b.End)}），距开场约 {Math.Max(0, (int)Math.Round((slotStart - now).TotalMinutes))} 分钟。",
+                now);
+            resp = new { ok = true, action = "remind", message = "已向对应审核人发送催办提醒", serverTime = now.ToString("O", CultureInfo.InvariantCulture) };
+            return;
+        }
+
+        // reschedule or resubmit (A6 / A11)
+        Store.Check(effStatus is "待审核" or "需补充说明" || (effStatus == "已通过" && now < slotStart),
+            "仅待审核、需补充说明或尚未开始的已通过预约支持原地修改或改期");
+        string nextRoomId = string.IsNullOrWhiteSpace(f.Room) ? b.Room : f.Room.Trim();
+        DateOnly nextDate = f.Date ?? b.Date;
+        int nextStart = f.Start ?? b.Start;
+        int nextEnd = f.End ?? b.End;
+        string nextPurpose = f.Purpose != null ? State.StripBookingSystemSuffix(f.Purpose) : b.Purpose;
+        Store.Text(nextPurpose, max: 260, label: "预约用途");
+
+        var nextRoomObj = s.Rooms.FirstOrDefault(r => r.Id == nextRoomId);
+        Store.Check(nextRoomObj != null && s.IsBookableRoom(nextRoomObj), "目标教室不存在或不开放预约");
+        var nextMode = s.EffectiveRoomBookingMode(nextRoomObj!);
+        int nextAttendees = nextMode == "seat" ? 1 : (f.AttendeeCount ?? Math.Max(1, b.AttendeeCount));
+        Store.Check(nextAttendees >= 1 && nextAttendees <= nextRoomObj!.Capacity,
+            nextMode == "seat" ? "按座预约每人每次仅可预约 1 个座位" : $"预计人数须在 1 至 {nextRoomObj!.Capacity} 人之间");
+
+        bool useOverride = caller.Role == "admin" && f.AdminOverride == true;
+        var overrideReason = (f.OverrideReason ?? "").Trim();
+        if (useOverride) Store.Check(overrideReason.Length is >= 2 and <= 300, "管理员特批须填写 2 至 300 字原因");
+
+        var avail = s.EvaluateRoomAvailability(nextRoomObj, nextDate, nextStart, nextEnd, now,
+            requestedSeats: nextAttendees,
+            skipBookingId: b.Id,
+            enforceTimeAndHorizonRules: true,
+            allowAdminOverride: useOverride,
+            enforceExamRule: true);
+        Store.Check(avail.Available, avail.Reason);
+
+        bool slotMoved = nextRoomId != b.Room || nextDate != b.Date || nextStart != b.Start || nextEnd != b.End;
+        bool strictlyNarrowed = nextRoomId == b.Room && nextDate == b.Date && nextStart >= b.Start && nextEnd <= b.End && nextAttendees <= Math.Max(1, b.AttendeeCount);
+        bool keepApproved = (effStatus == "已通过" && strictlyNarrowed) || (nextMode == "seat" && s.SeatAutoApprove);
+        string nextStatus = keepApproved ? "已通过" : "待审核";
+
+        if (!strictlyNarrowed && !useOverride && s.HasOtherQueuedWaitlist(nextRoomId, nextDate, nextStart, nextEnd, b.Owner)) {
+            throw new ConflictDataException("目标时段已有其他同学在候补排队，无法直接改期插队");
+        }
+
+        var ownerAcc = s.FindUser(b.Owner) ?? caller;
+        var quotaErr = s.ValidateUserBookingQuotas(ownerAcc, [(nextRoomId, nextDate, nextStart, nextEnd, keepApproved)], now, skipBookingId: b.Id, allowAdminOverride: useOverride);
+        Store.Check(quotaErr == null, quotaErr ?? "改期后超出预约配额限制");
+
+        var updated = b with {
+            Room = nextRoomId,
+            Date = nextDate,
+            Start = nextStart,
+            End = nextEnd,
+            Purpose = nextPurpose,
+            AttendeeCount = nextAttendees,
+            Status = nextStatus,
+            Created = effStatus == "需补充说明" || !keepApproved ? now : b.Created,
+            ReviewReason = keepApproved ? b.ReviewReason : ""
+        };
+        s.Bookings[idx] = updated;
+        var evType = action == "resubmit" || effStatus == "需补充说明" ? "resubmit" : "reschedule";
+        s.RecordBookingEvent("booking", b.Id, evType, effStatus, nextStatus, caller.Name, caller.Role,
+            slotMoved ? $"原地改期至 {s.RoomLabel(nextRoomId)} {nextDate:yyyy-MM-dd} {State.FormatClock(nextStart)}-{State.FormatClock(nextEnd)}" : "补充或更新预约信息",
+            now, isOverride: useOverride);
+
+        if (slotMoved) {
+            s.PromoteWaitlistForRoomDate(b.Room, b.Date, now);
+        }
+        if (nextStatus == "待审核") {
+            s.NotifyBookingReviewers(updated, evType == "resubmit" ? "预约已补充说明重新提交" : "预约已原地改期待重新审核",
+                $"{updated.Owner} 更新了 {s.RoomLabel(updated.Room)}（{updated.Date:yyyy-MM-dd} {State.FormatClock(updated.Start)}-{State.FormatClock(updated.End)}，{nextAttendees}人）：{nextPurpose}",
+                now);
+        }
+        s.RecordAudit(caller.Name, caller.Role, $"booking.{evType}", "booking", b.Id.ToString(),
+            $"原地修改预约 {s.RoomLabel(updated.Room)} ({updated.Date:yyyy-MM-dd} {State.FormatClock(updated.Start)}-{State.FormatClock(updated.End)}) -> {nextStatus}");
+
+        var warnings = s.DetectPersonalScheduleConflicts(ownerAcc, nextDate, nextStart, nextEnd);
+        resp = new {
+            ok = true,
+            action = evType,
+            status = nextStatus,
+            scheduleWarnings = warnings,
+            message = nextStatus == "已通过" ? "预约修改成功，原审核通过状态已保留" : "修改已提交，已重新进入审核队列",
+            serverTime = now.ToString("O", CultureInfo.InvariantCulture)
+        };
+    });
+    return Results.Ok(resp ?? new { ok = true });
+}).RequireAuthorization();
+
 app.MapPost(ApiRoutes.BookCancel, (CancelBookingInput f, HttpContext c) => {
     int cancelledCount = 0;
+    bool endedEarly = false;
     long nextVer = 0;
     string nextUpdatedAt = "";
     db.Change(s => {
@@ -1535,13 +1947,24 @@ app.MapPost(ApiRoutes.BookCancel, (CancelBookingInput f, HttpContext c) => {
         var i = s.Bookings.FindIndex(b => b.Id == f.Id);
         Store.Check(i >= 0, "预约记录不存在");
         var b = s.Bookings[i];
-        var caller = c.User.Identity?.Name ?? "";
+        var callerName = c.User.Identity?.Name ?? "";
+        var caller = s.FindUser(callerName);
+        bool isOwner = string.Equals(b.Owner, callerName, StringComparison.OrdinalIgnoreCase);
         bool isAdmin = c.User.IsInRole("admin");
-        Store.Check(isAdmin || string.Equals(b.Owner, caller, StringComparison.OrdinalIgnoreCase), "无权取消他人预约");
+        bool canScopeRevoke = !isOwner && caller != null && s.CanApproveBooking(caller, b, now);
+        Store.Permit(isOwner || isAdmin || canScopeRevoke, "无权取消他人预约");
+
+        var reason = (f.Reason ?? "").Trim();
+        Store.Check(reason.Length <= 300, "取消原因不能超过 300 字");
+        // A11: 管理员或审核人代取消他人预约必须填写原因
+        if (!isOwner) {
+            Store.Check(reason.Length >= 2, "代取消他人预约须填写不少于 2 字的原因说明");
+        }
+
         bool cancelSeries = f.CancelSeries == true && !string.IsNullOrEmpty(b.SeriesId);
-        // 整组取消按组内仍可取消的记录判断，不被点开的那一条（可能已结束或已拒绝）挡住
+        var effStatus = s.EffectiveBookingStatus(b, now);
         if (!cancelSeries) {
-            Store.Check(b.Status is "待审核" or "已通过", "仅待审核或已通过的预约可取消");
+            Store.Check(effStatus is "待审核" or "已通过" or "需补充说明", "仅待审核、需补充说明或已通过的预约可取消");
             Store.Check(!State.BookingEnded(b, now), "预约时段已结束，不能再取消");
         }
 
@@ -1549,32 +1972,53 @@ app.MapPost(ApiRoutes.BookCancel, (CancelBookingInput f, HttpContext c) => {
         if (cancelSeries) {
             for (int k = 0; k < s.Bookings.Count; k++) {
                 var item = s.Bookings[k];
+                var itemSt = s.EffectiveBookingStatus(item, now);
                 if (item.SeriesId == b.SeriesId
                     && string.Equals(item.Owner, b.Owner, StringComparison.OrdinalIgnoreCase)
-                    && (isAdmin || string.Equals(item.Owner, caller, StringComparison.OrdinalIgnoreCase))
-                    && item.Status is "待审核" or "已通过"
+                    && (isOwner || isAdmin || (caller != null && s.CanApproveBooking(caller, item, now)))
+                    && itemSt is "待审核" or "已通过" or "需补充说明"
                     && !State.BookingEnded(item, now)) {
-                    s.Bookings[k] = item with { Status = "已取消" };
+                    s.Bookings[k] = item with { Status = "已取消", ReviewReason = reason };
+                    s.RecordBookingEvent("booking", item.Id, "cancel", itemSt, "已取消", callerName, caller?.Role ?? "", reason, now);
                     freedSlots.Add((item.Room, item.Date));
                     cancelledCount++;
                 }
             }
             Store.Check(cancelledCount > 0, "这组周期预约没有可取消的记录");
-            if (isAdmin && !string.Equals(b.Owner, caller, StringComparison.OrdinalIgnoreCase)) {
-                s.TryNotifyUser(b.Owner, "booking", "周期预约已被管理员整组取消", $"您预约的 {s.RoomLabel(b.Room)} 周期预约（共 {cancelledCount} 周）已被管理员整组取消释放。", "bookings", b.Id.ToString());
+            if (!isOwner) {
+                s.TryNotifyUser(b.Owner, "booking", "周期预约已被管理员整组取消",
+                    $"您预约的 {s.RoomLabel(b.Room)} 周期预约（共 {cancelledCount} 周）已被取消释放（原因：{reason}）。", "bookings", b.Id.ToString());
             }
         } else {
-            s.Bookings[i] = b with { Status = "已取消" };
+            var slotStart = State.SlotTimestamp(b.Date, b.Start);
+            var slotEnd = State.SlotTimestamp(b.Date, b.End);
+            // A7: 已开始的已通过预约取消时转为「提前结束释放剩余时段」，避免浪费未用时长
+            if (effStatus == "已通过" && now >= slotStart && now < slotEnd) {
+                var localNow = now.ToOffset(CampusClock.ZoneOffset);
+                int nowMin = localNow.Hour * 60 + localNow.Minute;
+                int newEnd = Math.Clamp(Math.Max(b.Start + 5, nowMin), b.Start + 5, b.End);
+                var ts = now.ToString("O", CultureInfo.InvariantCulture);
+                s.Bookings[i] = b with {
+                    End = newEnd,
+                    CheckedInAt = string.IsNullOrEmpty(b.CheckedInAt) ? ts : b.CheckedInAt,
+                    ReviewReason = reason.Length > 0 ? $"提前结束：{reason}" : $"已于 {State.FormatClock(newEnd)} 提前结束释放剩余时段"
+                };
+                s.RecordBookingEvent("booking", b.Id, "early_end", "已通过", "已通过", callerName, caller?.Role ?? "", $"开始后提前释放至 {State.FormatClock(newEnd)}", now);
+                endedEarly = true;
+            } else {
+                s.Bookings[i] = b with { Status = "已取消", ReviewReason = reason };
+                s.RecordBookingEvent("booking", b.Id, "cancel", effStatus, "已取消", callerName, caller?.Role ?? "", reason, now);
+            }
             freedSlots.Add((b.Room, b.Date));
             cancelledCount = 1;
-            if (isAdmin && !string.Equals(b.Owner, caller, StringComparison.OrdinalIgnoreCase)) {
-                s.TryNotifyUser(b.Owner, "booking", "预约已被管理员取消", $"您预约的 {s.RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {State.FormatClock(b.Start)}-{State.FormatClock(b.End)}）已被取消释放。", "bookings", b.Id.ToString());
+            if (!isOwner) {
+                s.TryNotifyUser(b.Owner, "booking", "预约已被审核人/管理员取消",
+                    $"您预约的 {s.RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {State.FormatClock(b.Start)}-{State.FormatClock(b.End)}）已被取消释放（原因：{reason}）。", "bookings", b.Id.ToString());
             }
         }
 
-        s.RecordAudit(caller, isAdmin ? "admin" : (s.FindUser(caller)?.Role ?? ""), "booking.cancel", "booking", b.Id.ToString(),
-            $"取消预约 {s.RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {State.FormatClock(b.Start)}-{State.FormatClock(b.End)}，申请人 {b.Owner}，共 {cancelledCount} 条）");
-        // Immediately check & promote waitlisted users waiting on all freed room & date slots (F-10)
+        s.RecordAudit(callerName, caller?.Role ?? (isAdmin ? "admin" : ""), endedEarly ? "booking.early_end" : "booking.cancel", "booking", b.Id.ToString(),
+            $"{(endedEarly ? "提前结束释放" : "取消")}预约 {s.RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {State.FormatClock(b.Start)}-{State.FormatClock(b.End)}，申请人 {b.Owner}，共 {cancelledCount} 条{(reason.Length > 0 ? $"，原因：{reason}" : "")}）");
         foreach (var (rm, dt) in freedSlots) {
             s.PromoteWaitlistForRoomDate(rm, dt, now);
         }
@@ -1583,53 +2027,154 @@ app.MapPost(ApiRoutes.BookCancel, (CancelBookingInput f, HttpContext c) => {
         nextUpdatedAt = s.UpdatedAt;
     }, bumpVersion: false);
 
-    return Results.Ok(new { version = nextVer, updatedAt = nextUpdatedAt, cancelledCount });
+    return Results.Ok(new { version = nextVer, updatedAt = nextUpdatedAt, cancelledCount, endedEarly });
 }).RequireAuthorization();
 
-// Join Waitlist when a room slot is occupied; automatically promotes & notifies upon cancellation/release (F-10, F-14)
-app.MapPost(ApiRoutes.Waitlist, (BookingInput f, HttpContext c) => db.Change(s => {
+// A25: Server-persisted personal booking templates (replaces local-only fake default templates & cross-device drift)
+app.MapPost(ApiRoutes.BookTemplate, (BookingTemplateInput f, HttpContext c) => {
     var now = CampusClock.Now;
-    var today = CampusClock.Today;
-    var callerUser = s.FindUser(c.User.Identity?.Name);
-    Store.Permit(callerUser != null && callerUser.IsActive, "当前账号不可用");
-    Store.Permit(callerUser!.Role != "observer", "只读观察员账号仅限浏览与统计查阅，不可加入教室候补队列");
-    s.SweepExpiredBookings(now);
-    var roomObj = s.Rooms.FirstOrDefault(r => r.Id == f.Room);
-    Store.Check(roomObj != null, "教室不存在");
-    Store.Check(s.IsBookableRoom(roomObj!), "只有教室、自习室、研讨室和图书馆可以预约");
-    Store.Check(f.Date >= today, "请选择今天或以后的日期");
-    Store.Check(f.Date <= today.AddDays(s.BookingAdvanceDays), $"仅支持候补未来 {s.BookingAdvanceDays} 天内的时段");
-    Store.Slot(f.Start, f.End);
-    if (f.Date == today) {
-        Store.Check(f.Start > CampusClock.MinutesNow, "不能候补今天已开始或已过去的时段");
-    }
-    if (!c.User.IsInRole("admin")) {
-        var examEv = s.ExamOn(f.Date);
-        Store.Check(examEv == null || !s.IsTeachingRoom(roomObj!),
-            $"日期 {f.Date:yyyy-MM-dd} 处于考试周（{examEv?.Title}），教学教室不开放候补预约");
-    }
-    Store.Text(f.Purpose, max: 260, label: "候补用途");
-    var owner = c.User.Identity!.Name!;
-    Store.Check(s.Conflict(f.Room, f.Date, f.Start, f.End, now), "当前时段处于空闲状态，可直接提交预约无需候补");
-    Store.Check(!s.Bookings.Any(b => string.Equals(b.Owner, owner, StringComparison.OrdinalIgnoreCase) && b.Room == f.Room && b.Date == f.Date && b.Start < f.End && b.End > f.Start && s.IsBookingOccupying(b, now)), "您在该时段已有生效或待审预约");
-    Store.Check(!s.Waitlists.Any(w => string.Equals(w.Owner, owner, StringComparison.OrdinalIgnoreCase) && w.Status == "候补中" && w.Room == f.Room && w.Date == f.Date && w.Start < f.End && w.End > f.Start), "您已在该时段的候补队列中");
-    var myWaitCount = s.Waitlists.Count(w => string.Equals(w.Owner, owner, StringComparison.OrdinalIgnoreCase) && w.Status == "候补中");
-    Store.Check(myWaitCount < 5, "每人最多同时保留 5 条候补申请");
+    object? resp = null;
+    db.Change(s => {
+        var callerName = c.User.Identity?.Name ?? "";
+        var caller = s.FindUser(callerName);
+        Store.Permit(caller != null && caller.IsActive, "当前账号不可用");
+        Store.Permit(caller!.Role != "observer", "只读观察员不可保存预约模板");
 
-    var wid = Guid.NewGuid();
-    s.Waitlists.Add(new(wid, f.Room, f.Date, f.Start, f.End, f.Purpose.Trim(), owner, "候补中", now));
-    s.TryNotifyUser(owner, "booking", "已加入教室候补队列", $"您已加入 {s.RoomLabel(f.Room)}（{f.Date:yyyy-MM-dd} {State.FormatClock(f.Start)}-{State.FormatClock(f.End)}）候补，一旦原占用释放将立即通知并为您自动递补。", "bookings", wid.ToString());
-})).RequireAuthorization();
+        var action = string.IsNullOrWhiteSpace(f.Action) ? "upsert" : f.Action.Trim().ToLowerInvariant();
+        if (action == "delete") {
+            var id = (f.Id ?? "").Trim();
+            Store.Check(id.Length > 0, "请指定要删除的模板 ID");
+            int removed = s.BookingTemplates.RemoveAll(t => string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase) && string.Equals(t.Owner, caller.Name, StringComparison.OrdinalIgnoreCase));
+            Store.Check(removed > 0, "模板不存在或无权删除");
+            resp = new { ok = true, action = "delete", id };
+            return;
+        }
+
+        Store.Text(f.Title, max: 64, label: "模板名称");
+        var roomObj = s.Rooms.FirstOrDefault(r => r.Id == (f.RoomId ?? "").Trim());
+        Store.Check(roomObj != null && s.IsBookableRoom(roomObj), "模板所选教室不存在或不开放预约");
+        int start = f.Start ?? s.OpenStartMinutes;
+        int end = f.End ?? Math.Min(s.OpenEndMinutes, start + 90);
+        Store.Slot(start, end);
+        Store.Check(start >= s.OpenStartMinutes && end <= s.OpenEndMinutes, $"模板时段须在开放时间 {State.FormatClock(s.OpenStartMinutes)}-{State.FormatClock(s.OpenEndMinutes)} 内");
+        var cleanPurpose = State.StripBookingSystemSuffix(f.Purpose);
+        Store.Text(cleanPurpose, max: 260, label: "模板用途");
+        var mode = s.EffectiveRoomBookingMode(roomObj!);
+        int attendees = mode == "seat" ? 1 : Math.Clamp(f.AttendeeCount ?? 1, 1, roomObj!.Capacity);
+
+        var idKey = string.IsNullOrWhiteSpace(f.Id) ? Guid.NewGuid().ToString("N")[..12] : f.Id.Trim();
+        Store.Check(idKey.Length is >= 2 and <= 64, "模板 ID 长度无效");
+        var idx = s.BookingTemplates.FindIndex(t => string.Equals(t.Id, idKey, StringComparison.OrdinalIgnoreCase) && string.Equals(t.Owner, caller.Name, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0) {
+            int myCount = s.BookingTemplates.Count(t => string.Equals(t.Owner, caller.Name, StringComparison.OrdinalIgnoreCase));
+            Store.Check(myCount < 12, "每人最多保存 12 个常用预约模板，请先删除旧模板");
+            var created = new BookingTemplate(idKey, caller.Name, f.Title!.Trim(), roomObj!.Id, start, end, cleanPurpose, attendees, now);
+            s.BookingTemplates.Add(created);
+            resp = new { ok = true, action = "create", template = created };
+        } else {
+            var updated = new BookingTemplate(s.BookingTemplates[idx].Id, caller.Name, f.Title!.Trim(), roomObj!.Id, start, end, cleanPurpose, attendees, now);
+            s.BookingTemplates[idx] = updated;
+            resp = new { ok = true, action = "update", template = updated };
+        }
+    });
+    return Results.Ok(resp ?? new { ok = true });
+}).RequireAuthorization();
+
+// Join Waitlist when a room slot is full/occupied; unified with EvaluateRoomAvailability, queueRank, max-2 same-time cross-room cap, and confirmation window promotion (A14-A17)
+app.MapPost(ApiRoutes.Waitlist, (BookingInput f, HttpContext c) => {
+    var now = CampusClock.Now;
+    object? resp = null;
+    db.Change(s => {
+        var callerUser = s.FindUser(c.User.Identity?.Name);
+        Store.Permit(callerUser != null && callerUser.IsActive, "当前账号不可用");
+        Store.Permit(callerUser!.Role != "observer", "只读观察员账号仅限浏览与统计查阅，不可加入教室候补队列");
+        s.SweepExpiredBookings(now);
+
+        var (nsCnt, cdUntil) = s.GetUserNoShowStatus(callerUser.Name, now);
+        if (cdUntil.HasValue && callerUser.Role != "admin") {
+            throw new InvalidDataException($"您近 30 天内有 {nsCnt} 次未签到爽约记录，冷却期至 {cdUntil.Value:yyyy-MM-dd}，期间暂停加入候补");
+        }
+
+        var roomObj = s.Rooms.FirstOrDefault(r => r.Id == f.Room);
+        Store.Check(roomObj != null, "教室不存在");
+        var mode = s.EffectiveRoomBookingMode(roomObj!);
+        int reqSeats = mode == "seat" ? 1 : (f.AttendeeCount ?? 1);
+        var cleanPurpose = State.StripBookingSystemSuffix(f.Purpose);
+        Store.Text(cleanPurpose, max: 260, label: "候补用途");
+
+        var avail = s.EvaluateRoomAvailability(roomObj, f.Date, f.Start, f.End, now,
+            requestedSeats: reqSeats,
+            enforceTimeAndHorizonRules: true,
+            allowAdminOverride: callerUser.Role == "admin" && f.AdminOverride == true,
+            enforceExamRule: true);
+        if (avail.Available) {
+            throw new InvalidDataException(mode == "seat"
+                ? $"当前时段尚有 {avail.RemainingSeats}/{avail.Capacity} 个空闲座位，可直接预约无需候补"
+                : "当前时段处于空闲状态，可直接提交预约无需候补");
+        }
+        Store.Check(avail.CanWaitlist, avail.Reason);
+
+        var owner = callerUser.Name;
+        // A16: 本人同时间段在任意房间已有预约时不允许再候补
+        Store.Check(!s.Bookings.Any(b => string.Equals(b.Owner, owner, StringComparison.OrdinalIgnoreCase) && b.Date == f.Date && b.Start < f.End && b.End > f.Start && s.IsBookingOccupying(b, now)),
+            "您在该时段已有生效或待审预约，不可同时段重复候补");
+        Store.Check(!s.Waitlists.Any(w => string.Equals(w.Owner, owner, StringComparison.OrdinalIgnoreCase) && w.Status is "候补中" or "待确认递补" && w.Room == f.Room && w.Date == f.Date && w.Start < f.End && w.End > f.Start),
+            "您已在该房间同时段的候补队列中");
+        // A16: 同时间段跨房间最多候补 2 间
+        var sameTimeWaitCount = s.Waitlists.Count(w => string.Equals(w.Owner, owner, StringComparison.OrdinalIgnoreCase) && w.Status is "候补中" or "待确认递补" && w.Date == f.Date && w.Start < f.End && w.End > f.Start);
+        Store.Check(sameTimeWaitCount < 2, "同一时间段最多同时候补 2 间教室，其中一间确认递补后其余重叠候补将自动取消");
+        var myWaitCount = s.Waitlists.Count(w => string.Equals(w.Owner, owner, StringComparison.OrdinalIgnoreCase) && w.Status is "候补中" or "待确认递补");
+        Store.Check(myWaitCount < 5, "每人最多同时保留 5 条活跃候补申请");
+
+        var wid = Guid.NewGuid();
+        var entry = new WaitlistEntry(wid, f.Room, f.Date, f.Start, f.End, cleanPurpose, owner, "候补中", now, reqSeats, "", "");
+        s.Waitlists.Add(entry);
+        s.RecordBookingEvent("waitlist", wid, "waitlist_join", "", "候补中", owner, callerUser.Role, cleanPurpose, now);
+        var (rank, total) = s.GetWaitlistQueuePosition(entry, now);
+        s.TryNotifyUser(owner, "booking", "已加入教室候补队列",
+            $"您已加入 {s.RoomLabel(f.Room)}（{f.Date:yyyy-MM-dd} {State.FormatClock(f.Start)}-{State.FormatClock(f.End)}）候补队列，当前排第 {rank}/{total} 位；一旦释放空位将向您发送限时确认通知。",
+            "bookings", wid.ToString());
+        resp = new { ok = true, id = wid, queueRank = rank, queueTotal = total, serverTime = now.ToString("O", CultureInfo.InvariantCulture) };
+    });
+    return Results.Ok(resp ?? new { ok = true });
+}).RequireAuthorization();
+
+// A14 + A16: Confirm or decline a waitlist promotion offer within the confirmation window
+app.MapPost(ApiRoutes.WaitlistConfirm, (WaitlistConfirmInput f, HttpContext c) => {
+    var now = CampusClock.Now;
+    object? resp = null;
+    db.Change(s => {
+        var caller = s.FindUser(c.User.Identity?.Name);
+        Store.Permit(caller != null && caller.IsActive, "当前账号不可用");
+        s.SweepExpiredBookings(now);
+        var (created, autoCancelled) = s.ConfirmWaitlistOffer(f.Id, f.Decision ?? "confirm", caller!, now);
+        resp = new {
+            ok = true,
+            decision = (f.Decision ?? "confirm").Trim().ToLowerInvariant(),
+            bookingId = created?.Id,
+            bookingStatus = created?.Status ?? "",
+            autoCancelledOverlapWaitlists = autoCancelled,
+            message = created != null
+                ? $"递补确认成功！预约已{(created.Status == "已通过" ? "自动生效" : "进入审核")}{(autoCancelled > 0 ? $"，并自动取消 {autoCancelled} 条同时段其他候补" : "")}"
+                : "已放弃本次递补，名额已顺延给下一位候补人",
+            serverTime = now.ToString("O", CultureInfo.InvariantCulture)
+        };
+    });
+    return Results.Ok(resp ?? new { ok = true });
+}).RequireAuthorization();
 
 app.MapPost(ApiRoutes.WaitlistCancel, (IdInput f, HttpContext c) => db.Change(s => {
+    var now = CampusClock.Now;
     var i = s.Waitlists.FindIndex(w => w.Id == f.Id);
-    Store.Check(i >= 0 && s.Waitlists[i].Status == "候补中", "候补记录不存在或状态已变化");
+    Store.Check(i >= 0 && s.Waitlists[i].Status is "候补中" or "待确认递补", "候补记录不存在或状态已变化");
     var caller = c.User.Identity?.Name ?? "";
-    Store.Check(c.User.IsInRole("admin") || string.Equals(s.Waitlists[i].Owner, caller, StringComparison.OrdinalIgnoreCase), "无权取消他人候补");
+    var callerAcc = s.FindUser(caller);
+    Store.Permit(c.User.IsInRole("admin") || string.Equals(s.Waitlists[i].Owner, caller, StringComparison.OrdinalIgnoreCase), "无权取消他人候补");
     var w = s.Waitlists[i];
-    s.Waitlists[i] = w with { Status = "已取消" };
-    // 暂缓中的队首退出后，后面的候补可能马上能递补
-    s.PromoteWaitlistForRoomDate(w.Room, w.Date, CampusClock.Now);
+    var prevSt = w.Status;
+    s.Waitlists[i] = w with { Status = "已取消", OfferedUntil = "" };
+    s.RecordBookingEvent("waitlist", w.Id, "waitlist_cancel", prevSt, "已取消", caller, callerAcc?.Role ?? "", "主动取消候补", now);
+    s.PromoteWaitlistForRoomDate(w.Room, w.Date, now);
 })).RequireAuthorization();
 
 // B7: Enhanced repair submission with category, urgency, optional compressed photo, and duplicate open-ticket warning
@@ -3234,18 +3779,45 @@ app.MapPost(ApiRoutes.AdminClassDelete, (KeyInput f, HttpContext http) => db.Cha
 
 app.MapPost(ApiRoutes.AdminBooking, (Decision d, HttpContext c) => {
     if (!TryGetPermittedCaller(db, c, "booking:approve", out var caller)) return Results.Forbid();
-    return db.Change(s => {
+    int processedCount = 0;
+    long nextVer = 0;
+    string nextUpdatedAt = "";
+    db.Change(s => {
         var now = CampusClock.Now;
         s.SweepExpiredBookings(now);
-        s.ReviewPendingBooking(d.Id, d.Status, caller!, now);
-    });
+        var currentCaller = s.FindUser(caller!.Name)!;
+        var anchor = s.Bookings.FirstOrDefault(b => b.Id == d.Id);
+        Store.Check(anchor != null, "预约记录不存在");
+
+        if (d.ApplySeries == true && !string.IsNullOrEmpty(anchor!.SeriesId)) {
+            var targets = s.Bookings
+                .Where(b => b.SeriesId == anchor.SeriesId
+                    && (d.Status == "已撤销"
+                        ? (s.EffectiveBookingStatus(b, now) == "已通过" && !State.BookingEnded(b, now))
+                        : s.EffectiveBookingStatus(b, now) is "待审核" or "需补充说明"))
+                .Select(b => b.Id)
+                .ToList();
+            Store.Check(targets.Count > 0, "该周期预约组内没有符合条件的记录");
+            foreach (var tid in targets) {
+                s.ReviewPendingBooking(tid, d.Status, currentCaller, now, reason: d.Reason, requireReason: true, adminOverride: d.AdminOverride == true);
+                processedCount++;
+            }
+        } else {
+            s.ReviewPendingBooking(d.Id, d.Status, currentCaller, now, reason: d.Reason, requireReason: true, adminOverride: d.AdminOverride == true);
+            processedCount = 1;
+        }
+        s.TouchVersion();
+        nextVer = s.Version;
+        nextUpdatedAt = s.UpdatedAt;
+    }, bumpVersion: false);
+    return Results.Ok(new { ok = true, version = nextVer, updatedAt = nextUpdatedAt, processedCount });
 }).RequireAuthorization();
 
 app.MapPost(ApiRoutes.AdminBookingBatch, (BatchDecision d, HttpContext c) => {
     if (!TryGetPermittedCaller(db, c, "booking:approve", out var caller)) return Results.Forbid();
     var ids = (d.Ids ?? []).Distinct().ToList();
     Store.Check(ids.Count is >= 1 and <= 200, "请选择 1 至 200 条申请");
-    Store.Check(d.Status is "已通过" or "已拒绝", "审核结果只能是通过或拒绝");
+    Store.Check(d.Status is "已通过" or "已拒绝" or "需补充说明" or "已撤销", "审核结果仅支持已通过、已拒绝、需补充说明或已撤销");
     var results = new List<object>();
     int forbiddenCount = 0;
     long nextVer = 0;
@@ -3253,9 +3825,10 @@ app.MapPost(ApiRoutes.AdminBookingBatch, (BatchDecision d, HttpContext c) => {
     db.Change(s => {
         var now = CampusClock.Now;
         s.SweepExpiredBookings(now);
+        var currentCaller = s.FindUser(caller!.Name)!;
         foreach (var id in ids) {
             try {
-                s.ReviewPendingBooking(id, d.Status, caller!, now);
+                s.ReviewPendingBooking(id, d.Status, currentCaller, now, reason: d.Reason, requireReason: true);
                 results.Add(new { id, ok = true, error = "" });
             } catch (ForbiddenAccessException ex) {
                 forbiddenCount++;
@@ -3302,17 +3875,35 @@ app.MapPost(ApiRoutes.AdminRepair, (RepairDecision d, HttpContext c) => {
         if (d.Status == "已完成") {
             s.SweepAndPromoteAllWaitlists(now);
         } else {
-            // 维修期间落在该空间的已通过预约和候补，提醒当事人另做安排
+            // A19: 维修期间落在该空间的待审核预约自动退回取消（避免占坑），已通过预约与候补及时通知
             bool Affected(string room, DateOnly date, int start, int end) {
                 if (!(room == cur.Room || (cur.Room == "" && s.Rooms.Any(x => x.Id == room && x.Building == cur.Building)))) return false;
                 var day0 = new DateTimeOffset(date.Year, date.Month, date.Day, 0, 0, 0, CampusClock.ZoneOffset);
                 return day0.AddMinutes(end) > now && day0.AddMinutes(start) < parsedExp;
             }
-            foreach (var b in s.Bookings.Where(b => b.Status == "已通过" && Affected(b.Room, b.Date, b.Start, b.End)).ToList()) {
-                s.TryNotifyUser(b.Owner, "booking", "预约教室进入维修", $"您预约的 {s.RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {State.FormatClock(b.Start)}-{State.FormatClock(b.End)}）所在空间正在维修{extra}，届时可能无法使用，请留意或改约。", "bookings", b.Id.ToString());
+            for (int bi = 0; bi < s.Bookings.Count; bi++) {
+                var bk = s.Bookings[bi];
+                var bSt = s.EffectiveBookingStatus(bk, now);
+                if (bSt is not ("待审核" or "需补充说明") || !Affected(bk.Room, bk.Date, bk.Start, bk.End)) continue;
+                var mReason = $"因教室设施进入维修{extra}已自动退回";
+                s.Bookings[bi] = bk with { Status = "因维护取消", ReviewReason = mReason };
+                s.RecordBookingEvent("booking", bk.Id, "preempt_maintenance", bSt, "因维护取消", caller!.Name, caller.Role, mReason, now);
+                s.TryNotifyUser(bk.Owner, "booking", "待审预约因教室维护已自动取消",
+                    $"您申请预约的 {s.RoomLabel(bk.Room)}（{bk.Date:yyyy-MM-dd} {State.FormatClock(bk.Start)}-{State.FormatClock(bk.End)}）{mReason}，请另选其他空闲空间。", "bookings", bk.Id.ToString());
             }
-            foreach (var w in s.Waitlists.Where(w => w.Status == "候补中" && Affected(w.Room, w.Date, w.Start, w.End)).ToList()) {
-                s.TryNotifyUser(w.Owner, "booking", "候补教室进入维修", $"您候补的 {s.RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {State.FormatClock(w.Start)}-{State.FormatClock(w.End)}）所在空间正在维修{extra}，维修期间不会递补。", "bookings", w.Id.ToString());
+            foreach (var b in s.Bookings.Where(b => b.Status == "已通过" && Affected(b.Room, b.Date, b.Start, b.End)).ToList()) {
+                s.TryNotifyUser(b.Owner, "booking", "预约教室进入维修", $"您已通过的预约 {s.RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {State.FormatClock(b.Start)}-{State.FormatClock(b.End)}）所在空间正在维修{extra}，届时可能无法使用，请留意或原地改期。", "bookings", b.Id.ToString());
+            }
+            for (int wi = 0; wi < s.Waitlists.Count; wi++) {
+                var w = s.Waitlists[wi];
+                if (!Affected(w.Room, w.Date, w.Start, w.End)) continue;
+                if (w.Status == "待确认递补") {
+                    s.Waitlists[wi] = w with { Status = "候补中", OfferedUntil = "", SkipReason = $"因空间进入维修{extra}暂停递补" };
+                    s.RecordBookingEvent("waitlist", w.Id, "preempt_maintenance", "待确认递补", "候补中", caller!.Name, caller.Role, "维修暂停递补", now);
+                    s.TryNotifyUser(w.Owner, "booking", "候补递补因维修暂停", $"您待确认的 {s.RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {State.FormatClock(w.Start)}-{State.FormatClock(w.End)}）进入维修{extra}，已保留排位待完工后重新递补。", "bookings", w.Id.ToString());
+                } else if (w.Status == "候补中") {
+                    s.TryNotifyUser(w.Owner, "booking", "候补教室进入维修", $"您候补的 {s.RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {State.FormatClock(w.Start)}-{State.FormatClock(w.End)}）所在空间正在维修{extra}，维修期间不会递补。", "bookings", w.Id.ToString());
+                }
             }
         }
     });
@@ -4326,15 +4917,48 @@ management.MapPost(ApiRoutes.AdminSemesterArchive, (SemesterArchiveInput f, Http
             s.SetMeta("semester.examStartWeek", f.NextExamStartWeek.Value.ToString(CultureInfo.InvariantCulture));
         }
         if (f.ClearCurrentSemesterData == true) {
+            // A29: 清空旧学期预约/候补前先通知有未来有效预约或活跃候补的师生，不静默清空
+            var affectedOwners = s.Bookings
+                .Where(b => s.IsBookingOccupying(b, now))
+                .Select(b => b.Owner)
+                .Concat(s.Waitlists.Where(w => w.Status is "候补中" or "待确认递补").Select(w => w.Owner))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            foreach (var ao in affectedOwners) {
+                s.TryNotifyUser(ao, "booking", "学期归档换期：原学期预约与候补已结算清空",
+                    $"管理员已归档旧学期「{archivedName}」并启用新学期，您在旧学期中尚未使用的预约与候补记录已统一结算清空，请按新学期校历重新安排。",
+                    "bookings", archiveId.ToString());
+            }
             s.Courses.Clear();
             s.Bookings.Clear();
             s.Waitlists.Clear();
             s.CalendarEvents.Clear();
             s.SetMeta("seed.calendarInitialized", "1");
-        } else if (f.NextStartDate.HasValue || f.NextTotalWeeks.HasValue || f.NextExamStartWeek.HasValue) {
-            // 学期起止或考试周变了：与手动改学期一样复检现有预约并通知，再重新递补候补
-            s.AuditCalendarAndSemesterImpact(now, notifyOwners: true);
-            s.SweepAndPromoteAllWaitlists(now);
+        } else {
+            // A29: 不清空时自动结算旧学期残留的过期待审与历史活跃候补，防止跨学期脏状态滞留
+            var nextSemStart = s.SemesterStartMonday;
+            for (int bi = 0; bi < s.Bookings.Count; bi++) {
+                var bk = s.Bookings[bi];
+                if (bk.Status is "待审核" or "需补充说明" && bk.Date < nextSemStart) {
+                    var prevSt = bk.Status;
+                    s.Bookings[bi] = bk with { Status = "已过期", ReviewReason = $"旧学期「{archivedName}」归档结算" };
+                    s.RecordBookingEvent("booking", bk.Id, "archive_settle", prevSt, "已过期", actor, "admin", "旧学期归档自动结算", now);
+                    s.TryNotifyUser(bk.Owner, "booking", "旧学期未审预约已归档结算",
+                        $"您在旧学期「{archivedName}」申请的 {s.RoomLabel(bk.Room)}（{bk.Date:yyyy-MM-dd}）已随学期归档自动结算关闭。", "bookings", bk.Id.ToString());
+                }
+            }
+            for (int wi = 0; wi < s.Waitlists.Count; wi++) {
+                var wl = s.Waitlists[wi];
+                if (wl.Status is "候补中" or "待确认递补" && wl.Date < nextSemStart) {
+                    var prevSt = wl.Status;
+                    s.Waitlists[wi] = wl with { Status = "已过期", OfferedUntil = "", SkipReason = $"旧学期「{archivedName}」归档结算" };
+                    s.RecordBookingEvent("waitlist", wl.Id, "archive_settle", prevSt, "已过期", actor, "admin", "旧学期归档自动结算", now);
+                }
+            }
+            if (f.NextStartDate.HasValue || f.NextTotalWeeks.HasValue || f.NextExamStartWeek.HasValue) {
+                s.AuditCalendarAndSemesterImpact(now, notifyOwners: true);
+                s.SweepAndPromoteAllWaitlists(now);
+            }
         }
         // 班级的 Grade 存的是入学届（如 2023），学年推进不改变入学届，因此「年级递进」不再改写该字段
         s.RecordAudit(actor, "admin", "semester.archive", "semester", archiveId.ToString(),
@@ -4463,7 +5087,7 @@ app.MapPost(ApiRoutes.SsoCallback, (SsoCallbackInput f) => Results.Json(new {
     implemented = false
 }, statusCode: 501));
 
-// E7: Dynamic Operational Configuration Center (incl. Encrypted Read-Only LLM Config)
+// E7 + A4 + A28: Dynamic Operational Configuration Center (incl. Stage 3 booking bounds, downward transition notice & Encrypted Read-Only LLM Config)
 management.MapGet(ApiRoutes.AdminConfig, () => Results.Ok(db.Read(s => {
     var hasStoredKey = !string.IsNullOrWhiteSpace(s.GetMeta("ops.llmApiKeyEnc"));
     var hasEnvKey = s.HasEnvLlmKey;
@@ -4471,6 +5095,18 @@ management.MapGet(ApiRoutes.AdminConfig, () => Results.Ok(db.Read(s => {
         bookingAdvanceDays = s.BookingAdvanceDays,
         maxPendingBookings = s.MaxPendingBookingQuota,
         pendingExpireHours = s.PendingBookingExpireHours,
+        openStartMin = s.OpenStartMinutes,
+        openEndMin = s.OpenEndMinutes,
+        minBookingMinutes = s.MinBookingMinutes,
+        maxBookingMinutes = s.MaxBookingMinutes,
+        maxFutureBookings = s.MaxFutureBookingQuota,
+        maxWeeklyBookingMinutes = s.MaxWeeklyBookingMinutes,
+        maxDailyBookingRooms = s.MaxDailyBookingRooms,
+        waitlistConfirmMinutes = s.WaitlistConfirmMinutes,
+        noShowThreshold = s.NoShowThreshold,
+        noShowCooldownDays = s.NoShowCooldownDays,
+        checkinGraceMinutes = s.CheckinGraceMinutes,
+        seatAutoApprove = s.SeatAutoApprove,
         announcementMaxChars = s.AnnouncementMaxChars,
         aiRatePerMin = s.AiQueryRatePerMin,
         weatherLat = s.WeatherLocation.Lat,
@@ -4486,75 +5122,150 @@ management.MapGet(ApiRoutes.AdminConfig, () => Results.Ok(db.Read(s => {
     };
 })));
 
-management.MapPost(ApiRoutes.AdminConfig, (OpsConfigInput f, HttpContext c) => db.Change(s => {
-    if (f.BookingAdvanceDays.HasValue) {
-        Store.Check(f.BookingAdvanceDays.Value is >= 7 and <= 365, "预约提前天数上限须在 7 至 365 天之间");
-        s.SetMeta("ops.bookingAdvanceDays", f.BookingAdvanceDays.Value.ToString(CultureInfo.InvariantCulture));
-    }
-    if (f.MaxPendingBookings.HasValue) {
-        Store.Check(f.MaxPendingBookings.Value is >= 1 and <= 50, "单人待审预约配额须在 1 至 50 条之间");
-        s.SetMeta("ops.maxPendingBookings", f.MaxPendingBookings.Value.ToString(CultureInfo.InvariantCulture));
-    }
-    if (f.PendingExpireHours.HasValue) {
-        Store.Check(f.PendingExpireHours.Value is >= 1 and <= 168, "待审预约自动过期时长须在 1 至 168 小时之间");
-        s.SetMeta("ops.pendingExpireHours", f.PendingExpireHours.Value.ToString(CultureInfo.InvariantCulture));
-    }
-    if (f.AnnouncementMaxChars.HasValue) {
-        Store.Check(f.AnnouncementMaxChars.Value is >= 200 and <= 10000, "公告正文字数上限须在 200 至 10000 字之间");
-        s.SetMeta("ops.announcementMaxChars", f.AnnouncementMaxChars.Value.ToString(CultureInfo.InvariantCulture));
-    }
-    if (f.AiRatePerMin.HasValue) {
-        Store.Check(f.AiRatePerMin.Value is >= 5 and <= State.MaxAiQueryRatePerMin, $"智能问答频率上限须在 5 至 {State.MaxAiQueryRatePerMin} 次/分钟之间");
-        s.SetMeta("ops.aiRatePerMin", f.AiRatePerMin.Value.ToString(CultureInfo.InvariantCulture));
-    }
-    if (f.LlmEnabled.HasValue) {
-        s.SetMeta("ops.llmEnabled", f.LlmEnabled.Value ? "1" : "0");
-    }
-    if (f.ClearWeatherCoord == true && !f.WeatherLat.HasValue && !f.WeatherLon.HasValue) {
-        // 删除手动坐标，回到环境变量或默认坐标
-        s.Meta.RemoveAll(m => m.Key is "ops.weatherLat" or "ops.weatherLon");
-    } else if (f.WeatherLat.HasValue || f.WeatherLon.HasValue) {
-        Store.Check(f.WeatherLat is >= -90 and <= 90 && f.WeatherLon is >= -180 and <= 180, "天气坐标须同时填写纬度（-90 至 90）和经度（-180 至 180）");
-        s.SetMeta("ops.weatherLat", f.WeatherLat!.Value.ToString("0.####", CultureInfo.InvariantCulture));
-        s.SetMeta("ops.weatherLon", f.WeatherLon!.Value.ToString("0.####", CultureInfo.InvariantCulture));
-    }
-    if (f.WeatherCity != null) {
-        Store.Check(f.WeatherCity.Trim().Length <= 20, "城市名称不能超过 20 字");
-        s.SetMeta("ops.weatherCity", f.WeatherCity.Trim());
-    }
-    if (f.LlmEndpoint != null) {
-        var ep = f.LlmEndpoint.Trim();
-        if (ep.Length > 0) {
-            var epError = State.ValidateLlmEndpoint(ep);
-            Store.Check(epError == null, epError ?? "");
+management.MapPost(ApiRoutes.AdminConfig, (OpsConfigInput f, HttpContext c) => {
+    var transitionNotes = new List<string>();
+    long nextVer = 0;
+    db.Change(s => {
+        var now = CampusClock.Now;
+        var today = CampusClock.Today;
+        int prevAdvance = s.BookingAdvanceDays;
+        int prevPending = s.MaxPendingBookingQuota;
+        int prevFuture = s.MaxFutureBookingQuota;
+        int prevOpenStart = s.OpenStartMinutes;
+        int prevOpenEnd = s.OpenEndMinutes;
+        int prevMaxDur = s.MaxBookingMinutes;
+
+        if (f.BookingAdvanceDays.HasValue) {
+            Store.Check(f.BookingAdvanceDays.Value is >= 7 and <= 365, "预约提前天数上限须在 7 至 365 天之间");
+            s.SetMeta("ops.bookingAdvanceDays", f.BookingAdvanceDays.Value.ToString(CultureInfo.InvariantCulture));
         }
-        s.SetMeta("ops.llmEndpoint", ep);
-    }
-    if (f.LlmModel != null) {
-        Store.Check(f.LlmModel.Trim().Length <= 120, "模型名称不能超过 120 字");
-        s.SetMeta("ops.llmModel", f.LlmModel.Trim());
-    }
-    if (f.ClearLlmKey == true) {
-        s.Meta.RemoveAll(m => m.Key == "ops.llmApiKeyEnc");
-        s.SetMeta("ops.llmApiKeyCleared", "1");
-    } else if (!string.IsNullOrWhiteSpace(f.LlmApiKey)) {
-        var raw = f.LlmApiKey.Trim();
-        Store.Check(raw.Length <= 256, "LLM API Key 长度不能超过 256 字符");
-        s.SetMeta("ops.llmApiKeyEnc", llmKeyProtector.Protect(raw));
-        s.Meta.RemoveAll(m => m.Key == "ops.llmApiKeyCleared");
-    }
-    if (f.LatestAppVersion != null) {
-        var ver = State.NormalizeReleaseSemVer(f.LatestAppVersion);
-        if (string.IsNullOrWhiteSpace(f.LatestAppVersion)) {
-            s.Meta.RemoveAll(m => m.Key == "ops.latestAppVersion");
-        } else {
-            Store.Check(ver != null, "客户端最新正式版本号须为 X.Y.Z 三段纯数字格式（如 1.2.1），不含预发布后缀");
-            s.SetMeta("ops.latestAppVersion", ver!);
+        if (f.MaxPendingBookings.HasValue) {
+            Store.Check(f.MaxPendingBookings.Value is >= 1 and <= 50, "单人待审预约配额须在 1 至 50 条之间");
+            s.SetMeta("ops.maxPendingBookings", f.MaxPendingBookings.Value.ToString(CultureInfo.InvariantCulture));
         }
-    }
-    s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "config.update", "ops_config", "global",
-        $"更新运营规则配置（提前{s.BookingAdvanceDays}天、配额{s.MaxPendingBookingQuota}条、过期{s.PendingBookingExpireHours}h、AI限流{s.AiQueryRatePerMin}/m、LLM启用={s.IsLlmEnabled()}、App版本={s.LatestAppVersion}）");
-}));
+        if (f.PendingExpireHours.HasValue) {
+            Store.Check(f.PendingExpireHours.Value is >= 1 and <= 168, "待审预约自动过期时长须在 1 至 168 小时之间");
+            s.SetMeta("ops.pendingExpireHours", f.PendingExpireHours.Value.ToString(CultureInfo.InvariantCulture));
+        }
+        if (f.OpenStartMin.HasValue || f.OpenEndMin.HasValue) {
+            int nextStart = f.OpenStartMin ?? s.OpenStartMinutes;
+            int nextEnd = f.OpenEndMin ?? s.OpenEndMinutes;
+            Store.Check(nextStart is >= 360 and <= 1260 && nextEnd is >= 540 and <= 1440 && nextEnd - nextStart >= 60,
+                "开放时间须在 06:00-24:00 之间且结束时间晚于开始时间至少 60 分钟");
+            s.SetMeta("ops.openStartMin", nextStart.ToString(CultureInfo.InvariantCulture));
+            s.SetMeta("ops.openEndMin", nextEnd.ToString(CultureInfo.InvariantCulture));
+        }
+        if (f.MinBookingMinutes.HasValue || f.MaxBookingMinutes.HasValue) {
+            int nextMin = f.MinBookingMinutes ?? s.MinBookingMinutes;
+            int nextMax = f.MaxBookingMinutes ?? s.MaxBookingMinutes;
+            Store.Check(nextMin is >= 15 and <= 240 && nextMax is >= 30 and <= 720 && nextMax >= nextMin,
+                "单次预约时长下限须 15-240 分钟、上限须 30-720 分钟且上限不小于下限");
+            s.SetMeta("ops.minBookingMinutes", nextMin.ToString(CultureInfo.InvariantCulture));
+            s.SetMeta("ops.maxBookingMinutes", nextMax.ToString(CultureInfo.InvariantCulture));
+        }
+        if (f.MaxFutureBookings.HasValue) {
+            Store.Check(f.MaxFutureBookings.Value is >= 1 and <= 100, "单人未来有效预约总条数上限须在 1 至 100 之间");
+            s.SetMeta("ops.maxFutureBookings", f.MaxFutureBookings.Value.ToString(CultureInfo.InvariantCulture));
+        }
+        if (f.MaxWeeklyBookingMinutes.HasValue) {
+            Store.Check(f.MaxWeeklyBookingMinutes.Value is >= 60 and <= 5000, "单人每周预约总时长上限须在 60 至 5000 分钟之间");
+            s.SetMeta("ops.maxWeeklyBookingMinutes", f.MaxWeeklyBookingMinutes.Value.ToString(CultureInfo.InvariantCulture));
+        }
+        if (f.MaxDailyBookingRooms.HasValue) {
+            Store.Check(f.MaxDailyBookingRooms.Value is >= 1 and <= 20, "单人单日最多预约不同房间数须在 1 至 20 之间");
+            s.SetMeta("ops.maxDailyBookingRooms", f.MaxDailyBookingRooms.Value.ToString(CultureInfo.InvariantCulture));
+        }
+        if (f.WaitlistConfirmMinutes.HasValue) {
+            Store.Check(f.WaitlistConfirmMinutes.Value is >= 5 and <= 360, "候补递补确认窗口须在 5 至 360 分钟之间");
+            s.SetMeta("ops.waitlistConfirmMinutes", f.WaitlistConfirmMinutes.Value.ToString(CultureInfo.InvariantCulture));
+        }
+        if (f.NoShowThreshold.HasValue) {
+            Store.Check(f.NoShowThreshold.Value is >= 1 and <= 10, "30 天爽约冷却触发次数须在 1 至 10 次之间");
+            s.SetMeta("ops.noShowThreshold", f.NoShowThreshold.Value.ToString(CultureInfo.InvariantCulture));
+        }
+        if (f.NoShowCooldownDays.HasValue) {
+            Store.Check(f.NoShowCooldownDays.Value is >= 1 and <= 60, "爽约冷却天数须在 1 至 60 天之间");
+            s.SetMeta("ops.noShowCooldownDays", f.NoShowCooldownDays.Value.ToString(CultureInfo.InvariantCulture));
+        }
+        if (f.SeatAutoApprove.HasValue) {
+            s.SetMeta("ops.seatAutoApprove", f.SeatAutoApprove.Value ? "1" : "0");
+        }
+        if (f.AnnouncementMaxChars.HasValue) {
+            Store.Check(f.AnnouncementMaxChars.Value is >= 200 and <= 10000, "公告正文字数上限须在 200 至 10000 字之间");
+            s.SetMeta("ops.announcementMaxChars", f.AnnouncementMaxChars.Value.ToString(CultureInfo.InvariantCulture));
+        }
+        if (f.AiRatePerMin.HasValue) {
+            Store.Check(f.AiRatePerMin.Value is >= 5 and <= State.MaxAiQueryRatePerMin, $"智能问答频率上限须在 5 至 {State.MaxAiQueryRatePerMin} 次/分钟之间");
+            s.SetMeta("ops.aiRatePerMin", f.AiRatePerMin.Value.ToString(CultureInfo.InvariantCulture));
+        }
+        if (f.LlmEnabled.HasValue) {
+            s.SetMeta("ops.llmEnabled", f.LlmEnabled.Value ? "1" : "0");
+        }
+        if (f.ClearWeatherCoord == true && !f.WeatherLat.HasValue && !f.WeatherLon.HasValue) {
+            s.Meta.RemoveAll(m => m.Key is "ops.weatherLat" or "ops.weatherLon");
+        } else if (f.WeatherLat.HasValue || f.WeatherLon.HasValue) {
+            Store.Check(f.WeatherLat is >= -90 and <= 90 && f.WeatherLon is >= -180 and <= 180, "天气坐标须同时填写纬度（-90 至 90）和经度（-180 至 180）");
+            s.SetMeta("ops.weatherLat", f.WeatherLat!.Value.ToString("0.####", CultureInfo.InvariantCulture));
+            s.SetMeta("ops.weatherLon", f.WeatherLon!.Value.ToString("0.####", CultureInfo.InvariantCulture));
+        }
+        if (f.WeatherCity != null) {
+            Store.Check(f.WeatherCity.Trim().Length <= 20, "城市名称不能超过 20 字");
+            s.SetMeta("ops.weatherCity", f.WeatherCity.Trim());
+        }
+        if (f.LlmEndpoint != null) {
+            var ep = f.LlmEndpoint.Trim();
+            if (ep.Length > 0) {
+                var epError = State.ValidateLlmEndpoint(ep);
+                Store.Check(epError == null, epError ?? "");
+            }
+            s.SetMeta("ops.llmEndpoint", ep);
+        }
+        if (f.LlmModel != null) {
+            Store.Check(f.LlmModel.Trim().Length <= 120, "模型名称不能超过 120 字");
+            s.SetMeta("ops.llmModel", f.LlmModel.Trim());
+        }
+        if (f.ClearLlmKey == true) {
+            s.Meta.RemoveAll(m => m.Key == "ops.llmApiKeyEnc");
+            s.SetMeta("ops.llmApiKeyCleared", "1");
+        } else if (!string.IsNullOrWhiteSpace(f.LlmApiKey)) {
+            var raw = f.LlmApiKey.Trim();
+            Store.Check(raw.Length <= 256, "LLM API Key 长度不能超过 256 字符");
+            s.SetMeta("ops.llmApiKeyEnc", llmKeyProtector.Protect(raw));
+            s.Meta.RemoveAll(m => m.Key == "ops.llmApiKeyCleared");
+        }
+        if (f.LatestAppVersion != null) {
+            var ver = State.NormalizeReleaseSemVer(f.LatestAppVersion);
+            if (string.IsNullOrWhiteSpace(f.LatestAppVersion)) {
+                s.Meta.RemoveAll(m => m.Key == "ops.latestAppVersion");
+            } else {
+                Store.Check(ver != null, "客户端最新正式版本号须为 X.Y.Z 三段纯数字格式（如 1.2.1），不含预发布后缀");
+                s.SetMeta("ops.latestAppVersion", ver!);
+            }
+        }
+
+        // A28: 运营阈值收紧时显式统计存量未来有效预约影响（遵循平滑过渡原则：不追溯作废已通过存量，仅对新提交生效）
+        var futureActive = s.Bookings.Where(b => b.Date >= today && s.IsBookingOccupying(b, now)).ToList();
+        if (s.BookingAdvanceDays < prevAdvance) {
+            int overAdvance = futureActive.Count(b => b.Date > today.AddDays(s.BookingAdvanceDays));
+            if (overAdvance > 0) transitionNotes.Add($"提前天数收窄至 {s.BookingAdvanceDays} 天：现有 {overAdvance} 条更远期预约保留有效，新提交将按新上限执行");
+        }
+        if (s.OpenStartMinutes > prevOpenStart || s.OpenEndMinutes < prevOpenEnd || s.MaxBookingMinutes < prevMaxDur) {
+            int overWindow = futureActive.Count(b => b.Start < s.OpenStartMinutes || b.End > s.OpenEndMinutes || (b.End - b.Start) > s.MaxBookingMinutes);
+            if (overWindow > 0) transitionNotes.Add($"开放时段/时长收紧：现有 {overWindow} 条存量预约按祖父条款保留有效，新预约将受新规则约束");
+        }
+        if (s.MaxPendingBookingQuota < prevPending || s.MaxFutureBookingQuota < prevFuture) {
+            int overQuotaUsers = futureActive.GroupBy(b => b.Owner, StringComparer.OrdinalIgnoreCase)
+                .Count(g => g.Count() > s.MaxFutureBookingQuota || g.Count(x => s.EffectiveBookingStatus(x, now) == "待审核") > s.MaxPendingBookingQuota);
+            if (overQuotaUsers > 0) transitionNotes.Add($"配额收紧：当前有 {overQuotaUsers} 名用户存量预约超过新上限，其已有预约不受影响，需消耗至上限以下方可新增");
+        }
+
+        s.RecordAudit(c.User.Identity?.Name ?? "admin", "admin", "config.update", "ops_config", "global",
+            $"更新运营规则配置（开放{State.FormatClock(s.OpenStartMinutes)}-{State.FormatClock(s.OpenEndMinutes)}、单次{s.MinBookingMinutes}-{s.MaxBookingMinutes}m、提前{s.BookingAdvanceDays}天、待审{s.MaxPendingBookingQuota}/总有效{s.MaxFutureBookingQuota}/周{s.MaxWeeklyBookingMinutes}m、按座免审={s.SeatAutoApprove}、App版本={s.LatestAppVersion}{(transitionNotes.Count > 0 ? $"；过渡提示：{string.Join("；", transitionNotes)}" : "")}）");
+        s.TouchVersion();
+        nextVer = s.Version;
+    }, bumpVersion: false);
+    return Results.Ok(new { ok = true, version = nextVer, transitionNotice = string.Join("；", transitionNotes), transitionNotes });
+});
 
 var web = RuntimePaths.ResolveWebRoot(Environment.GetEnvironmentVariable("CAMPUS_WEB_ROOT"), builder.Environment.ContentRootPath, AppContext.BaseDirectory);
 var indexHtmlPath = Path.Combine(web, "index.html");
@@ -4599,7 +5310,7 @@ app.Run();
 
 // --- Domain Records ---
 record IdInput(Guid Id);
-record CancelBookingInput(Guid Id, bool? CancelSeries = false);
+record CancelBookingInput(Guid Id, bool? CancelSeries = false, string? Reason = null);
 record KeyInput(string Id);
 record AdminUserDeleteInput(string Id, string? ConfirmName = null, bool? PreviewOnly = false);
 record RoleChange(string Name, string Role, string? ClassId = null, string[]? DepartmentIds = null, bool? ClearManualGrants = false);
@@ -4716,7 +5427,7 @@ sealed record PendingSnapshotRestorePayload(string SnapshotName);
 sealed record PendingAdminPermissionsPayload(string Name, string NextRole, string NextClassId, string[]? DepartmentIds, GrantChangeInput[]? Grants, string? LegacyPermissions, bool ClearManualGrants, string Reason);
 record Building(string Id, string Name, string Kind, int Floors, double X, double Z);
 record BuildingInput(string Id, string Name, string Kind, int Floors, double? X = null, double? Z = null, bool? IsNew = false);
-record Room(string Id, string Building, int Floor, string Name, int Capacity, string Kind, string Equipment);
+record Room(string Id, string Building, int Floor, string Name, int Capacity, string Kind, string Equipment, string BookingMode = "");
 record SchoolClass(string Id, string Name, string Grade, string Department, string DepartmentId = "", string HeadTeacherId = "", int Active = 1);
 record ClassInput(string Id, string Name, string Grade, string? Department = null, bool? IsEdit = null, string? DepartmentId = null, string? HeadTeacherId = null, bool? Active = null, bool? PreviewOnly = false, string? DepartmentCode = null);
 record Course(string Id, string Room, int Day, int Start, int End, string Name, string ClassId, string TeacherId, string Teacher, int StartWeek, int EndWeek, int WeekType);
@@ -4727,14 +5438,20 @@ record CalendarEventInput(Guid? Id, string Title, DateOnly StartDate, DateOnly E
 record SemesterInput(string Name, DateOnly StartDate, int TotalWeeks, int? ExamStartWeek = null);
 record ImportInput(Room[]? Rooms, CourseInput[]? Courses, ClassInput[]? Classes, DateOnly? SemesterStartDate = null);
 record ImportItemResult(string Type, int Row, string Key, bool Ok, string Message);
-record BookingInput(string Room, DateOnly Date, int Start, int End, string Purpose, int? RepeatWeeks = null);
-record Booking(Guid Id, string Room, DateOnly Date, int Start, int End, string Purpose, string Owner, string Status, DateTimeOffset Created, string SeriesId);
-record WaitlistEntry(Guid Id, string Room, DateOnly Date, int Start, int End, string Purpose, string Owner, string Status, DateTimeOffset Created);
+record BookingInput(string Room, DateOnly Date, int Start, int End, string Purpose, int? RepeatWeeks = null, int? AttendeeCount = null, bool? AllowPartial = false, bool? AdminOverride = false, string? OverrideReason = null);
+record BookingUpdateInput(Guid Id, string? Action = null, string? Room = null, DateOnly? Date = null, int? Start = null, int? End = null, string? Purpose = null, int? AttendeeCount = null, bool? AdminOverride = false, string? OverrideReason = null);
+record BookingTemplateInput(string? Action = "upsert", string? Id = null, string? Title = null, string? RoomId = null, int? Start = null, int? End = null, string? Purpose = null, int? AttendeeCount = null);
+record WaitlistConfirmInput(Guid Id, string? Decision = "confirm");
+record Booking(Guid Id, string Room, DateOnly Date, int Start, int End, string Purpose, string Owner, string Status, DateTimeOffset Created, string SeriesId, int AttendeeCount = 1, string ReviewReason = "", string ReviewedBy = "", string ReviewedAt = "", string CheckedInAt = "");
+record WaitlistEntry(Guid Id, string Room, DateOnly Date, int Start, int End, string Purpose, string Owner, string Status, DateTimeOffset Created, int AttendeeCount = 1, string OfferedUntil = "", string SkipReason = "");
+record BookingEvent(Guid Id, string TargetKind, string TargetId, string EventType, string FromStatus, string ToStatus, string Actor, string ActorRole, string Reason, int IsOverride, DateTimeOffset Created);
+record BookingTemplate(string Id, string Owner, string Title, string RoomId, int Start, int End, string Purpose, int AttendeeCount, DateTimeOffset UpdatedAt);
+readonly record struct RoomAvailabilityResult(bool Available, string Mode, int Capacity, int PeakOccupiedSeats, int RemainingSeats, string Code, string Reason, bool CanWaitlist);
 record RepairInput(string Building, string? Room, string Note, string? Category = "其他", string? Urgency = "一般", string? PhotoData = "", bool? AllowDuplicate = false);
 record Repair(Guid Id, string Building, string Room, string Note, string Owner, DateTimeOffset Created, string Status, string ExpectedEnd, string Category = "其他", string Urgency = "一般", string PhotoData = "", int Rating = 0, string Feedback = "");
 record RepairRateInput(Guid Id, int Rating, string? Feedback = "");
-record Decision(Guid Id, string Status);
-record BatchDecision(List<Guid>? Ids, string Status);
+record Decision(Guid Id, string Status, string? Reason = null, bool? ApplySeries = false, bool? AdminOverride = false);
+record BatchDecision(List<Guid>? Ids, string Status, string? Reason = null);
 record RepairDecision(Guid Id, string Status, string? ExpectedEnd = null);
 record RegisterInput(string Name, string Password, string? Role, string RealName, string Code, string? ClassId, string? Phone, string? CaptchaId = null, string? CaptchaCode = null);
 record ProfileInput(string? RealName, string? Phone, string? CurrentPassword = null, string? Reason = null);
@@ -4781,7 +5498,18 @@ record OpsConfigInput(
     double? WeatherLon = null,
     string? WeatherCity = null,
     bool? ClearWeatherCoord = false,
-    string? LatestAppVersion = null);
+    string? LatestAppVersion = null,
+    int? OpenStartMin = null,
+    int? OpenEndMin = null,
+    int? MinBookingMinutes = null,
+    int? MaxBookingMinutes = null,
+    int? MaxFutureBookings = null,
+    int? MaxWeeklyBookingMinutes = null,
+    int? MaxDailyBookingRooms = null,
+    int? WaitlistConfirmMinutes = null,
+    int? NoShowThreshold = null,
+    int? NoShowCooldownDays = null,
+    bool? SeatAutoApprove = null);
 record SsoCallbackInput(string? Provider = null, string? Ticket = null, string? State = null);
 
 record Account(string Name, string Role, string RealName, string Code, string ClassId, string Phone, string Salt, string Hash, int SessionVersion, int MustChangePassword, string Permissions = "", string Status = "active", string DisableReason = "", string DisabledAt = "") {
@@ -5457,6 +6185,8 @@ class State {
     public List<Room> Rooms { get; set; } = [];
     public List<Course> Courses { get; set; } = [];
     public List<Booking> Bookings { get; set; } = [];
+    public List<BookingEvent> BookingEvents { get; set; } = [];
+    public List<BookingTemplate> BookingTemplates { get; set; } = [];
     public List<WaitlistEntry> Waitlists { get; set; } = [];
     public List<Repair> Repairs { get; set; } = [];
     public List<SchoolClass> Classes { get; set; } = [];
@@ -5490,6 +6220,33 @@ class State {
     public bool RequireNameChangeReview =>
         !string.Equals(GetMeta("ops.requireNameChangeReview"), "0", StringComparison.OrdinalIgnoreCase)
         && !string.Equals(GetMeta("ops.requireNameChangeReview"), "false", StringComparison.OrdinalIgnoreCase);
+
+    // Stage 3 (A1-A30) 预约容量模型与运营参数（Meta 为唯一持久化真源）
+    public int OpenStartMinutes =>
+        int.TryParse(GetMeta("ops.openStartMin"), out var v) ? Math.Clamp(v, 360, 1260) : 480;
+    public int OpenEndMinutes =>
+        int.TryParse(GetMeta("ops.openEndMin"), out var v) ? Math.Clamp(v, Math.Max(OpenStartMinutes + 60, 540), 1440) : 1350;
+    public int MinBookingMinutes =>
+        int.TryParse(GetMeta("ops.minBookingMinutes"), out var v) ? Math.Clamp(v, 15, 240) : 30;
+    public int MaxBookingMinutes =>
+        int.TryParse(GetMeta("ops.maxBookingMinutes"), out var v) ? Math.Clamp(v, Math.Max(MinBookingMinutes, 30), 720) : 240;
+    public int MaxFutureBookingQuota =>
+        int.TryParse(GetMeta("ops.maxFutureBookings"), out var v) ? Math.Clamp(v, 1, 100) : 12;
+    public int MaxWeeklyBookingMinutes =>
+        int.TryParse(GetMeta("ops.maxWeeklyBookingMinutes"), out var v) ? Math.Clamp(v, 60, 5000) : 1200;
+    public int MaxDailyBookingRooms =>
+        int.TryParse(GetMeta("ops.maxDailyBookingRooms"), out var v) ? Math.Clamp(v, 1, 20) : 3;
+    public int WaitlistConfirmMinutes =>
+        int.TryParse(GetMeta("ops.waitlistConfirmMinutes"), out var v) ? Math.Clamp(v, 5, 360) : 30;
+    public int NoShowThreshold =>
+        int.TryParse(GetMeta("ops.noShowThreshold"), out var v) ? Math.Clamp(v, 1, 10) : 2;
+    public int NoShowCooldownDays =>
+        int.TryParse(GetMeta("ops.noShowCooldownDays"), out var v) ? Math.Clamp(v, 1, 60) : 7;
+    public int CheckinGraceMinutes =>
+        int.TryParse(GetMeta("ops.checkinGraceMinutes"), out var v) ? Math.Clamp(v, 10, 120) : 30;
+    public bool SeatAutoApprove =>
+        !string.Equals(GetMeta("ops.seatAutoApprove"), "0", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(GetMeta("ops.seatAutoApprove"), "false", StringComparison.OrdinalIgnoreCase);
 
     public WeatherLocation WeatherLocation {
         get {
@@ -7552,7 +8309,7 @@ class State {
             : "";
 
         var roBuildings = Buildings.Select(b => new RoBuilding(b.Id, b.Name, b.Kind, b.Floors, b.X, b.Z)).ToList();
-        var roRooms = Rooms.Select(r => new RoRoom(r.Id, r.Building, r.Floor, r.Name, r.Capacity, r.Kind, r.Equipment)).ToList();
+        var roRooms = Rooms.Select(r => new RoRoom(r.Id, r.Building, r.Floor, r.Name, r.Capacity, r.Kind, r.Equipment, EffectiveRoomBookingMode(r))).ToList();
         var roClasses = Classes.Select(c => new RoClass(c.Id, c.Name, c.Grade, ClassDepartmentName(c))).ToList();
         var teacherAccounts = Users.Where(x => x.Role == "teacher").ToList();
         // 游客看不到教师登录账号：用仅在本次快照内有效的代号关联课程与教师
@@ -7577,13 +8334,18 @@ class State {
                         b.Id, b.Room, b.Date, b.Start, b.End,
                         detailAllowed ? b.Purpose : "已预约时段",
                         detailAllowed ? b.Owner : "",
-                        EffectiveBookingStatus(b, now), b.Created);
+                        EffectiveBookingStatus(b, now), b.Created, Math.Max(1, b.AttendeeCount));
                 })
                 .ToList()
             : Bookings
                 .Where(b => IsBookingOccupying(b, now))
-                .Select(b => new RoBooking(b.Id, b.Room, b.Date, b.Start, b.End, "已预约时段", "", EffectiveBookingStatus(b, now), b.Created))
+                .Select(b => new RoBooking(b.Id, b.Room, b.Date, b.Start, b.End, "已预约时段", "", EffectiveBookingStatus(b, now), b.Created, Math.Max(1, b.AttendeeCount)))
                 .ToList();
+        var activeWaitlistOffers = Waitlists
+            .Where(w => IsWaitlistOfferActive(w, now))
+            .Select(w => new RoBooking(w.Id, w.Room, w.Date, w.Start, w.End, "候补确认占用", "", "待确认递补", w.Created, Math.Max(1, w.AttendeeCount)))
+            .ToList();
+        if (activeWaitlistOffers.Count > 0) roBookings.AddRange(activeWaitlistOffers);
         var roRepairs = Repairs
             .Where(r => canReadRepairs
                 || (signed && string.Equals(r.Owner, caller!.Name, StringComparison.OrdinalIgnoreCase))
@@ -7609,7 +8371,7 @@ class State {
             hasGlobalBookingView,
             canReadRepairs,
             roBuildings, roRooms, roClasses, roTeachers, roCourses, roBookings, roRepairs, roAnnouncements, roCalendar,
-            BookingAdvanceDays);
+            BookingAdvanceDays, OpenStartMinutes, OpenEndMinutes);
     }
 
     public static string FormatClock(int m) => $"{(m / 60):D2}:{(m % 60):D2}";
@@ -7668,14 +8430,64 @@ class State {
     public bool IsBookableRoom(Room r) =>
         BookableRoomKinds.Contains(r.Kind) && Buildings.Any(b => b.Id == r.Building && b.Kind == "教学");
 
+    /// H1 + A5: 房间预约容量模式唯一规范化口径（Rooms.BookingMode 为持久化真源，未迁移内存样本按 Kind 推导）。
+    public static string NormalizeRoomBookingMode(string? mode, string kind, bool isBookable) {
+        if (!isBookable) return "";
+        var m = (mode ?? "").Trim().ToLowerInvariant();
+        if (m is "seat" or "exclusive") return m;
+        return kind is "图书馆" or "自习室" ? "seat" : "exclusive";
+    }
+
+    public string EffectiveRoomBookingMode(Room r) =>
+        NormalizeRoomBookingMode(r.BookingMode, r.Kind, IsBookableRoom(r));
+
+    /// A21: 考试周仅收归「独占型教学教室（教室/多媒体教室/研讨室）」作考场；按座预约的图书馆与全部自习室保持开放！
+    public bool IsExamReservedRoom(Room r) =>
+        IsBookableRoom(r) && EffectiveRoomBookingMode(r) == "exclusive" && IsTeachingRoom(r);
+
+    /// A26: 剥离系统自动拼接的周期/候补后缀，防止「再次预约」反复叠加后缀污染用途文案。
+    public static string StripBookingSystemSuffix(string? raw) {
+        var text = (raw ?? "").Trim();
+        if (text.Length == 0) return "";
+        while (true) {
+            var next = System.Text.RegularExpressions.Regex.Replace(
+                text,
+                @"(（(周期第\d+/\d+周|候补自动递补|候补确认递补|已改期|已补充重提)）)\s*$",
+                "").Trim();
+            if (next == text) return text;
+            text = next;
+        }
+    }
+
+    public void RecordBookingEvent(string targetKind, Guid targetId, string eventType, string fromStatus, string toStatus,
+        string actor, string actorRole, string reason, DateTimeOffset now, bool isOverride = false) {
+        BookingEvents.Add(new BookingEvent(
+            Guid.NewGuid(),
+            targetKind,
+            targetId.ToString(),
+            eventType,
+            fromStatus ?? "",
+            toStatus ?? "",
+            actor,
+            actorRole ?? "",
+            (reason ?? "").Length > 480 ? reason![..480] : (reason ?? ""),
+            isOverride ? 1 : 0,
+            now));
+        if (BookingEvents.Count > 5000) {
+            BookingEvents.RemoveRange(0, BookingEvents.Count - 5000);
+        }
+    }
+
     /// 房间改动后不再开放预约：与删教室同一口径，仍有待审或已生效预约就拒绝；候补随之失效并通知候补人。
     public void RetireRoomBookability(string rid, DateTimeOffset now) {
         var bkCnt = Bookings.Count(b => b.Room == rid && IsBookingOccupying(b, now));
         Store.Check(bkCnt == 0, $"修改后 {RoomLabel(rid)} 将不再开放预约，但仍有 {bkCnt} 条待审或已生效预约，请先取消预约");
         for (int i = 0; i < Waitlists.Count; i++) {
             var w = Waitlists[i];
-            if (w.Room != rid || w.Status != "候补中") continue;
-            Waitlists[i] = w with { Status = "已失效" };
+            if (w.Room != rid || w.Status is not ("候补中" or "待确认递补")) continue;
+            var prevSt = w.Status;
+            Waitlists[i] = w with { Status = "已失效", OfferedUntil = "", SkipReason = "房间已不再开放预约" };
+            RecordBookingEvent("waitlist", w.Id, "retire_room", prevSt, "已失效", "system", "system", "房间调整为不开放预约", now);
             TryNotifyUser(w.Owner, "booking", "候补已失效", $"您候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）已调整为不开放预约，候补自动失效。", "bookings", w.Id.ToString());
         }
     }
@@ -7917,17 +8729,35 @@ class State {
         int courseBookingOverlaps = 0;
         int examBookingConflicts = 0;
         int holidayBookingConflicts = 0;
-        foreach (var b in Bookings) {
+        int autoCancelledPending = 0;
+
+        for (int i = 0; i < Bookings.Count; i++) {
+            var b = Bookings[i];
             if (b.Date < today || !IsBookingOccupying(b, now)) continue;
+            var effStatus = EffectiveBookingStatus(b, now);
+            bool isPendingLike = effStatus is "待审核" or "需补充说明";
             var clash = Courses.FirstOrDefault(c => c.Room == b.Room && IsCourseActiveOnDate(c, b.Date) && c.Start < b.End && c.End > b.Start);
             if (clash != null) {
                 courseBookingOverlaps++;
+                if (isPendingLike) {
+                    var reason = $"因学期或校历调整后与课程《{clash.Name}》冲突已自动取消";
+                    Bookings[i] = b with { Status = "因校历取消", ReviewReason = reason };
+                    RecordBookingEvent("booking", b.Id, "preempt_calendar", effStatus, "因校历取消", "system", "system", reason, now);
+                    autoCancelledPending++;
+                    UnversionedMutations++;
+                    if (notifyOwners) {
+                        TryNotifyUserOnce(b.Owner, "booking", "待审预约因课表校历调整已自动取消",
+                            $"您申请的 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）{reason}，请另选空闲时段重新预约。",
+                            "bookings", b.Id.ToString());
+                    }
+                    continue;
+                }
                 if (notifyOwners) {
                     TryNotifyUserOnce(
                         b.Owner,
                         "booking",
                         "预约与调整后的课程冲突",
-                        $"您预约的 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）与调整后的课程《{clash.Name}》（{FormatClock(clash.Start)}-{FormatClock(clash.End)}）时段重叠，请联系管理员协调或改约。",
+                        $"您已通过的 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）与调整后的课程《{clash.Name}》（{FormatClock(clash.Start)}-{FormatClock(clash.End)}）时段重叠，请联系管理员协调或改期。",
                         "bookings",
                         b.Id.ToString());
                 }
@@ -7947,18 +8777,53 @@ class State {
                 }
             }
             var exm = ExamOn(b.Date);
-            if (owner?.Role != "admin" && roomMap.TryGetValue(b.Room, out var rm) && IsTeachingRoom(rm) && exm != null) {
+            if (owner?.Role != "admin" && roomMap.TryGetValue(b.Room, out var rm) && IsExamReservedRoom(rm) && exm != null) {
                 examBookingConflicts++;
+                if (isPendingLike) {
+                    var reason = $"因落入考试周「{exm.Title}」（教学教室统一用于考场）已自动取消";
+                    Bookings[i] = b with { Status = "因校历取消", ReviewReason = reason };
+                    RecordBookingEvent("booking", b.Id, "preempt_calendar", effStatus, "因校历取消", "system", "system", reason, now);
+                    autoCancelledPending++;
+                    UnversionedMutations++;
+                    if (notifyOwners) {
+                        TryNotifyUserOnce(b.Owner, "booking", $"待审预约因考试周调整已自动取消：{exm.Title}",
+                            $"您申请的教学楼教室 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）{reason}，考试周期间图书馆与自习室座位仍正常开放。",
+                            "bookings", b.Id.ToString());
+                    }
+                    continue;
+                }
                 if (notifyOwners) {
                     TryNotifyUserOnce(
                         b.Owner,
                         "booking",
                         $"校历考试周冲突提醒：{exm.Title}",
-                        $"您预约的教学楼教室 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）落入考试周「{exm.Title}」，请配合管理员协调改期或取消。",
+                        $"您已通过的教学楼教室预约 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）落入考试周「{exm.Title}」，请配合管理员协调改期或取消。",
                         "bookings",
                         b.Id.ToString());
                 }
             }
+        }
+        // 同步清理与调整后课程或考试周冲突的候补
+        for (int i = 0; i < Waitlists.Count; i++) {
+            var w = Waitlists[i];
+            if (w.Date < today || w.Status is not ("候补中" or "待确认递补")) continue;
+            var owner = FindUser(w.Owner);
+            bool courseHit = Courses.Any(c => c.Room == w.Room && IsCourseActiveOnDate(c, w.Date) && c.Start < w.End && c.End > w.Start);
+            bool examHit = owner?.Role != "admin" && roomMap.TryGetValue(w.Room, out var wrm) && IsExamReservedRoom(wrm) && ExamOn(w.Date) != null;
+            if (!courseHit && !examHit) continue;
+            var reason = courseHit ? "校历调整后该时段已有排课" : "校历调整后该时段落入考试周考场占用";
+            var prevSt = w.Status;
+            Waitlists[i] = w with { Status = "已失效", OfferedUntil = "", SkipReason = reason };
+            RecordBookingEvent("waitlist", w.Id, "preempt_calendar", prevSt, "已失效", "system", "system", reason, now);
+            UnversionedMutations++;
+            if (notifyOwners) {
+                TryNotifyUserOnce(w.Owner, "booking", "候补因校历调整已失效",
+                    $"您候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）因{reason}已自动失效。",
+                    "bookings", w.Id.ToString());
+            }
+        }
+        if (autoCancelledPending > 0) {
+            warnings.Add($"已自动退回 {autoCancelledPending} 条与新课表/考试周冲突的待审核预约并通知申请人");
         }
         if (courseBookingOverlaps > 0) {
             warnings.Add($"检测到 {courseBookingOverlaps} 条未来有效预约与调整后的课程排期产生时段重叠，请管理员前往预约列表核查协调");
@@ -7967,7 +8832,7 @@ class State {
             warnings.Add($"检测到 {holidayBookingConflicts} 条未来有效预约落入法定停课假期区间，已提醒预约人核查确认");
         }
         if (examBookingConflicts > 0) {
-            warnings.Add($"检测到 {examBookingConflicts} 条非管理员教学楼预约落入考试周区间，请管理员核查是否需要取消或改期");
+            warnings.Add($"检测到 {examBookingConflicts} 条非管理员独占教学教室预约落入考试周区间，请管理员核查是否需要取消或改期");
         }
         return warnings;
     }
@@ -8083,23 +8948,322 @@ class State {
 
     public static int Day(DateOnly d) => ((int)d.DayOfWeek + 6) % 7 + 1;
 
-    public string EffectiveBookingStatus(Booking b, DateTimeOffset now) {
-        if (b.Status != "待审核") return b.Status;
-        var today = DateOnly.FromDateTime(now.ToOffset(CampusClock.ZoneOffset).DateTime);
-        var nowMin = now.ToOffset(CampusClock.ZoneOffset).Hour * 60 + now.ToOffset(CampusClock.ZoneOffset).Minute;
-        if ((now - b.Created) > PendingBookingTtl || b.Date < today || (b.Date == today && b.End <= nowMin)) {
-            return "已过期";
+    public static DateTimeOffset SlotTimestamp(DateOnly date, int minutes) =>
+        new DateTimeOffset(date.Year, date.Month, date.Day, 0, 0, 0, CampusClock.ZoneOffset).AddMinutes(minutes);
+
+    /// A1 + A2: 与开场距离耦合的动态待审有效期（临近开场<2h最快30分钟释放、2~24h取半程下限2h、>24h取配置上限）。
+    public DateTimeOffset ComputePendingBookingDeadline(Booking b) {
+        var slotStart = SlotTimestamp(b.Date, b.Start);
+        var slotEnd = SlotTimestamp(b.Date, b.End);
+        var dist = slotStart - b.Created;
+        var maxTtl = PendingBookingTtl;
+        TimeSpan ttl;
+        if (dist <= TimeSpan.Zero) {
+            return slotEnd;
+        } else if (dist <= TimeSpan.FromHours(2)) {
+            ttl = TimeSpan.FromMinutes(Math.Min(30.0, Math.Max(15.0, dist.TotalMinutes * 0.6)));
+        } else if (dist <= TimeSpan.FromHours(24)) {
+            ttl = TimeSpan.FromMinutes(Math.Min(maxTtl.TotalMinutes, Math.Max(120.0, dist.TotalMinutes * 0.5)));
+        } else {
+            ttl = maxTtl;
         }
-        return "待审核";
+        var deadline = b.Created.Add(ttl);
+        if (dist >= TimeSpan.FromHours(1)) {
+            var preStartCutoff = slotStart.AddMinutes(-15);
+            if (deadline > preStartCutoff) deadline = preStartCutoff;
+        }
+        if (deadline > slotEnd) deadline = slotEnd;
+        return deadline;
     }
 
-    /// 他人在重叠时段仍在候补：空出的时段先归候补队列，直接预约不能插队。
+    public bool IsWaitlistOfferActive(WaitlistEntry w, DateTimeOffset now) {
+        if (w.Status != "待确认递补") return false;
+        if (SlotPassed(w.Date, w.Start, now)) return false;
+        if (TryParseGrantExpiry(w.OfferedUntil, out var until)) {
+            return until > now;
+        }
+        return false;
+    }
+
+    public string EffectiveBookingStatus(Booking b, DateTimeOffset now) {
+        if (b.Status is not ("待审核" or "需补充说明")) return b.Status;
+        var today = DateOnly.FromDateTime(now.ToOffset(CampusClock.ZoneOffset).DateTime);
+        var nowMin = now.ToOffset(CampusClock.ZoneOffset).Hour * 60 + now.ToOffset(CampusClock.ZoneOffset).Minute;
+        if (b.Date < today || (b.Date == today && b.End <= nowMin)) {
+            return "已过期";
+        }
+        var deadline = ComputePendingBookingDeadline(b);
+        if (now > deadline) {
+            return "已过期";
+        }
+        return b.Status;
+    }
+
+    /// 他人在重叠时段仍在候补或待确认递补：空出的时段先归候补队列，直接预约不能插队。
     public bool HasOtherQueuedWaitlist(string room, DateOnly date, int start, int end, string owner) =>
-        Waitlists.Any(w => w.Status == "候补中" && w.Room == room && w.Date == date && w.Start < end && w.End > start
+        Waitlists.Any(w => w.Status is "候补中" or "待确认递补" && w.Room == room && w.Date == date && w.Start < end && w.End > start
             && !string.Equals(w.Owner, owner, StringComparison.OrdinalIgnoreCase));
 
     public bool IsBookingOccupying(Booking b, DateTimeOffset now) =>
-        !BookingEnded(b, now) && EffectiveBookingStatus(b, now) is "待审核" or "已通过";
+        !BookingEnded(b, now) && EffectiveBookingStatus(b, now) is "待审核" or "已通过" or "需补充说明";
+
+    /// H3 + A4 + A5 + A8 + A21: 全系统唯一房间可用性演算引擎（供提交、改期、审批、候补、找房与只读投影统一复用）。
+    public RoomAvailabilityResult EvaluateRoomAvailability(
+        Room? room,
+        DateOnly date,
+        int start,
+        int end,
+        DateTimeOffset now,
+        int requestedSeats = 1,
+        Guid? skipBookingId = null,
+        Guid? skipWaitlistId = null,
+        bool enforceTimeAndHorizonRules = false,
+        bool allowAdminOverride = false,
+        bool enforceExamRule = false) {
+        if (room == null) {
+            return new(false, "", 0, 0, 0, "invalid_room", "教室不存在", false);
+        }
+        if (!IsBookableRoom(room)) {
+            return new(false, "", room.Capacity, room.Capacity, 0, "not_bookable", "只有教学楼内的教室、自习室、研讨室和图书馆开放预约", false);
+        }
+        var mode = EffectiveRoomBookingMode(room);
+        int reqSeats = mode == "seat" ? 1 : Math.Max(1, requestedSeats);
+        if (requestedSeats < 1 || requestedSeats > room.Capacity) {
+            return new(false, mode, room.Capacity, 0, room.Capacity, "capacity_exceeded",
+                mode == "seat" ? "按座预约每人每次仅可预约 1 个座位" : $"预计人数须在 1 至房间容量上限 {room.Capacity} 人之间", false);
+        }
+
+        var localNow = now.ToOffset(CampusClock.ZoneOffset);
+        var today = DateOnly.FromDateTime(localNow.DateTime);
+        var nowMin = localNow.Hour * 60 + localNow.Minute;
+
+        if (enforceTimeAndHorizonRules) {
+            if (start < 0 || end > 1440 || start >= end) {
+                return new(false, mode, room.Capacity, 0, room.Capacity, "outside_hours", "时段起止时间无效", false);
+            }
+            if (!allowAdminOverride) {
+                if (start < OpenStartMinutes || end > OpenEndMinutes) {
+                    return new(false, mode, room.Capacity, 0, room.Capacity, "outside_hours",
+                        $"预约时段须在开放时间 {FormatClock(OpenStartMinutes)}-{FormatClock(OpenEndMinutes)} 内", false);
+                }
+                int dur = end - start;
+                if (dur < MinBookingMinutes || dur > MaxBookingMinutes) {
+                    return new(false, mode, room.Capacity, 0, room.Capacity, "duration_bounds",
+                        $"单次预约时长须在 {MinBookingMinutes} 至 {MaxBookingMinutes} 分钟之间", false);
+                }
+            }
+            if (date < today || (date == today && start <= nowMin)) {
+                return new(false, mode, room.Capacity, 0, room.Capacity, "past_slot", "不能预约今天已开始或已过去的时段", false);
+            }
+            if (!allowAdminOverride) {
+                var maxDate = today.AddDays(BookingAdvanceDays);
+                if (date > maxDate) {
+                    return new(false, mode, room.Capacity, 0, room.Capacity, "horizon",
+                        $"仅支持提前预约未来 {BookingAdvanceDays} 天内的时段（最晚 {maxDate:yyyy-MM-dd}）", false);
+                }
+                if (Meta.Any(m => m.Key == "semester.startDate")) {
+                    var semEnd = SemesterStartMonday.AddDays(TotalWeeks * 7 - 1);
+                    if (today <= semEnd && date > semEnd) {
+                        return new(false, mode, room.Capacity, 0, room.Capacity, "horizon",
+                            $"不支持跨学期预约（当前学期截至 {semEnd:yyyy-MM-dd}）", false);
+                    }
+                }
+                if (mode == "exclusive" && HolidayOn(date) is { } hol) {
+                    return new(false, mode, room.Capacity, 0, room.Capacity, "holiday",
+                        $"日期 {date:yyyy-MM-dd} 为法定停课假期「{hol.Title}」，教学教室暂不开放包场预约（图书馆/自习室仍可按座预约）", false);
+                }
+            }
+        }
+
+        if (enforceExamRule && !allowAdminOverride && ExamOn(date) is { } exam && IsExamReservedRoom(room)) {
+            return new(false, mode, room.Capacity, room.Capacity, 0, "exam_reserved",
+                $"处于考试周（{exam.Title}），独占教学教室已统一用于考场安排（图书馆与自习室座位照常开放）", false);
+        }
+
+        if (IsRoomInMaintenanceOverlap(room.Id, date, start, end, now)) {
+            return new(false, mode, room.Capacity, room.Capacity, 0, "maintenance", "该时段教室处于维修维护中", true);
+        }
+        if (Courses.Any(c => c.Room == room.Id && IsCourseActiveOnDate(c, date) && c.Start < end && c.End > start)) {
+            return new(false, mode, room.Capacity, room.Capacity, 0, "course", "该时段已被教学课表占用", false);
+        }
+
+        // Sweep-line peak concurrent occupancy over [start, end)
+        var deltas = new List<(int Minute, int Delta)>();
+        bool hasAnyOccupying = false;
+        foreach (var b in Bookings) {
+            if (b.Id == skipBookingId || b.Room != room.Id || b.Date != date) continue;
+            if (b.Start >= end || b.End <= start) continue;
+            if (!IsBookingOccupying(b, now)) continue;
+            hasAnyOccupying = true;
+            int wStart = Math.Max(start, b.Start);
+            int wEnd = Math.Min(end, b.End);
+            int seats = mode == "seat" ? Math.Max(1, b.AttendeeCount) : room.Capacity;
+            deltas.Add((wStart, seats));
+            deltas.Add((wEnd, -seats));
+        }
+        foreach (var w in Waitlists) {
+            if (w.Id == skipWaitlistId || w.Room != room.Id || w.Date != date) continue;
+            if (w.Start >= end || w.End <= start) continue;
+            if (!IsWaitlistOfferActive(w, now)) continue;
+            hasAnyOccupying = true;
+            int wStart = Math.Max(start, w.Start);
+            int wEnd = Math.Min(end, w.End);
+            int seats = mode == "seat" ? Math.Max(1, w.AttendeeCount) : room.Capacity;
+            deltas.Add((wStart, seats));
+            deltas.Add((wEnd, -seats));
+        }
+
+        int peak = 0;
+        if (mode == "exclusive") {
+            peak = hasAnyOccupying ? room.Capacity : 0;
+        } else if (deltas.Count > 0) {
+            // Release events (-seats) before acquire events (+seats) at the exact same minute boundary
+            deltas.Sort((a, b) => a.Minute != b.Minute ? a.Minute.CompareTo(b.Minute) : a.Delta.CompareTo(b.Delta));
+            int cur = 0;
+            foreach (var (_, delta) in deltas) {
+                cur += delta;
+                if (cur > peak) peak = cur;
+            }
+        }
+        int remaining = Math.Max(0, room.Capacity - peak);
+
+        if (mode == "exclusive") {
+            if (hasAnyOccupying) {
+                return new(false, mode, room.Capacity, room.Capacity, 0, "occupied", "该时段已被其他预约占用", true);
+            }
+            return new(true, mode, room.Capacity, 0, room.Capacity, "ok", "可包场预约", false);
+        }
+
+        if (remaining < reqSeats) {
+            return new(false, mode, room.Capacity, peak, 0, "insufficient_seats",
+                $"该时段 {RoomLabel(room.Id)} 座位已满（{peak}/{room.Capacity} 座已占），可加入候补队列", true);
+        }
+        return new(true, mode, room.Capacity, peak, remaining, "ok", $"按座可约（剩余 {remaining}/{room.Capacity} 座）", false);
+    }
+
+    public RoomAvailabilityResult EvaluateRoomAvailability(string roomId, DateOnly date, int start, int end, DateTimeOffset now,
+        int requestedSeats = 1, Guid? skipBookingId = null, Guid? skipWaitlistId = null, bool enforceTimeAndHorizonRules = false, bool allowAdminOverride = false, bool enforceExamRule = false) =>
+        EvaluateRoomAvailability(Rooms.FirstOrDefault(r => r.Id == roomId), date, start, end, now, requestedSeats, skipBookingId, skipWaitlistId, enforceTimeAndHorizonRules, allowAdminOverride, enforceExamRule);
+
+    /// A7: 统计近 30 天爽约次数与冷却截止日（单一真源直接从 Bookings 聚合，不落冗余列）。
+    public (int NoShowCount, DateOnly? CooldownUntil) GetUserNoShowStatus(string owner, DateTimeOffset now) {
+        var today = DateOnly.FromDateTime(now.ToOffset(CampusClock.ZoneOffset).DateTime);
+        var windowStart = today.AddDays(-30);
+        var recent = Bookings
+            .Where(b => string.Equals(b.Owner, owner, StringComparison.OrdinalIgnoreCase)
+                && b.Status == "未签到爽约"
+                && b.Date >= windowStart)
+            .OrderByDescending(b => b.Date)
+            .ToList();
+        if (recent.Count < NoShowThreshold) return (recent.Count, null);
+        var until = recent[0].Date.AddDays(NoShowCooldownDays);
+        return (recent.Count, today < until ? until : null);
+    }
+
+    /// A3 + A7 + A9: 多维预约配额、本人跨房重叠与爽约冷却统一校验（返回 null 表示通过）。
+    public string? ValidateUserBookingQuotas(
+        Account user,
+        IReadOnlyList<(string Room, DateOnly Date, int Start, int End, bool WillAutoApprove)> planned,
+        DateTimeOffset now,
+        Guid? skipBookingId = null,
+        bool allowAdminOverride = false,
+        bool isPeriodicSeries = false) {
+        if (allowAdminOverride && user.Role == "admin") return null;
+
+        var (noShowCount, cooldownUntil) = GetUserNoShowStatus(user.Name, now);
+        if (cooldownUntil.HasValue) {
+            return $"您近 30 天内有 {noShowCount} 次未签到爽约记录，预约权限已进入冷却期至 {cooldownUntil.Value:yyyy-MM-dd}，期间暂停提交新预约与候补";
+        }
+
+        var myOccupying = Bookings
+            .Where(b => b.Id != skipBookingId
+                && string.Equals(b.Owner, user.Name, StringComparison.OrdinalIgnoreCase)
+                && IsBookingOccupying(b, now))
+            .ToList();
+
+        // 1. 待审核配额（A9：周期预约按 1 组待审单元计，避免 1 条周期预约吃满配额）
+        int addingPendingUnits = planned.Any(p => !p.WillAutoApprove)
+            ? (isPeriodicSeries ? 1 : planned.Count(p => !p.WillAutoApprove))
+            : 0;
+        if (addingPendingUnits > 0) {
+            var existingPending = myOccupying.Where(b => EffectiveBookingStatus(b, now) is "待审核" or "需补充说明").ToList();
+            int existingSeriesUnits = existingPending.Where(b => !string.IsNullOrEmpty(b.SeriesId)).Select(b => b.SeriesId).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            int existingSingleUnits = existingPending.Count(b => string.IsNullOrEmpty(b.SeriesId));
+            int currentPendingUnits = existingSeriesUnits + existingSingleUnits;
+            if (currentPendingUnits + addingPendingUnits > MaxPendingBookingQuota) {
+                return $"当前已有 {currentPendingUnits} 项待审核预约，本次申请将超出待审核配额上限（最多同时 {MaxPendingBookingQuota} 项待审）";
+            }
+        }
+
+        // 2. 未来有效预约总条数上限（待审核 + 已通过）
+        if (myOccupying.Count + planned.Count > MaxFutureBookingQuota) {
+            return $"当前已有 {myOccupying.Count} 条未来有效预约，本次申请 {planned.Count} 条将超出每人最多 {MaxFutureBookingQuota} 条有效预约上限";
+        }
+
+        // 3. 本人同时段跨房重叠禁令
+        foreach (var p in planned) {
+            var overlap = myOccupying.FirstOrDefault(b => b.Date == p.Date && b.Start < p.End && b.End > p.Start);
+            if (overlap != null) {
+                return $"您在 {p.Date:yyyy-MM-dd} {FormatClock(overlap.Start)}-{FormatClock(overlap.End)} 已有 {RoomLabel(overlap.Room)} 的预约，同一时段不可跨房间重复预约";
+            }
+        }
+
+        // 4. 单日不同房间数上限
+        foreach (var grp in planned.GroupBy(p => p.Date)) {
+            var rooms = myOccupying.Where(b => b.Date == grp.Key).Select(b => b.Room).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in grp) rooms.Add(p.Room);
+            if (rooms.Count > MaxDailyBookingRooms) {
+                return $"您在 {grp.Key:yyyy-MM-dd} 预约的不同房间数将达到 {rooms.Count} 间，超出单日最多 {MaxDailyBookingRooms} 间的上限";
+            }
+        }
+
+        // 5. 每自然周总预约时长上限
+        foreach (var grp in planned.GroupBy(p => AlignMonday(p.Date))) {
+            var weekStart = grp.Key;
+            var weekEnd = weekStart.AddDays(6);
+            int existingMinutes = myOccupying
+                .Where(b => b.Date >= weekStart && b.Date <= weekEnd)
+                .Sum(b => Math.Max(0, b.End - b.Start));
+            int addingMinutes = grp.Sum(p => Math.Max(0, p.End - p.Start));
+            if (existingMinutes + addingMinutes > MaxWeeklyBookingMinutes) {
+                return $"您在本周（{weekStart:MM-dd} 至 {weekEnd:MM-dd}）累计预约时长将达 {existingMinutes + addingMinutes} 分钟，超出每周上限 {MaxWeeklyBookingMinutes} 分钟";
+            }
+        }
+
+        return null;
+    }
+
+    /// A20: 本人课表冲突提示（非阻断提醒，帮助师生避免预约与自己上课/授课撞车）。
+    public string[] DetectPersonalScheduleConflicts(Account? user, DateOnly date, int start, int end) {
+        if (user == null || !user.IsActive) return [];
+        var hits = new List<string>();
+        if (user.Role == "student" && !string.IsNullOrWhiteSpace(user.ClassId)) {
+            foreach (var c in Courses.Where(c => string.Equals(c.ClassId, user.ClassId, StringComparison.OrdinalIgnoreCase)
+                && IsCourseActiveOnDate(c, date) && c.Start < end && c.End > start)) {
+                hits.Add($"与您班级课程《{c.Name}》（{date:yyyy-MM-dd} {FormatClock(c.Start)}-{FormatClock(c.End)} · {RoomLabel(c.Room)}）时段重叠");
+            }
+        } else if (user.Role == "teacher") {
+            foreach (var c in Courses.Where(c => string.Equals(c.TeacherId, user.Name, StringComparison.OrdinalIgnoreCase)
+                && IsCourseActiveOnDate(c, date) && c.Start < end && c.End > start)) {
+                hits.Add($"与您授课课程《{c.Name}》（{date:yyyy-MM-dd} {FormatClock(c.Start)}-{FormatClock(c.End)} · {RoomLabel(c.Room)}）时段重叠");
+            }
+        }
+        return hits.Distinct().ToArray();
+    }
+
+    /// A16: 派生候补在对应房间与日期中的当前排队序号（单一真源，绝不冗余落库）。
+    public (int Rank, int Total) GetWaitlistQueuePosition(WaitlistEntry target, DateTimeOffset now) {
+        if (target.Status is not ("候补中" or "待确认递补")) return (0, 0);
+        var queue = Waitlists
+            .Where(w => w.Room == target.Room && w.Date == target.Date
+                && w.Start < target.End && w.End > target.Start
+                && (w.Status == "候补中" || IsWaitlistOfferActive(w, now)))
+            .OrderBy(w => w.Status == "待确认递补" ? 0 : 1)
+            .ThenBy(w => w.Created)
+            .ToList();
+        int idx = queue.FindIndex(w => w.Id == target.Id);
+        return idx >= 0 ? (idx + 1, queue.Count) : (0, queue.Count);
+    }
 
     /// 预约类通知在对应预约已结束、已被处理（审批人视角）或已不存在时转入历史，不再计入未读。
     public static bool NotificationExpired(NotificationItem n, IReadOnlyDictionary<Guid, Booking> bookings,
@@ -8107,10 +9271,10 @@ class State {
         if (n.Kind != "booking" || !Guid.TryParse(n.TargetId, out var id)) return false;
         if (bookings.TryGetValue(id, out var b)) {
             if (BookingEnded(b, now)) return true;
-            return !string.Equals(n.Recipient, b.Owner, StringComparison.OrdinalIgnoreCase) && b.Status != "待审核";
+            return !string.Equals(n.Recipient, b.Owner, StringComparison.OrdinalIgnoreCase) && b.Status is not ("待审核" or "需补充说明");
         }
         if (waitlists.TryGetValue(id, out var w)) {
-            return w.Status != "候补中" || SlotPassed(w.Date, w.Start, now);
+            return w.Status is not ("候补中" or "待确认递补") || SlotPassed(w.Date, w.Start, now);
         }
         return true;
     }
@@ -8123,51 +9287,151 @@ class State {
         return date < today || (date == today && minute <= local.Hour * 60 + local.Minute);
     }
 
-    /// 单条与批量审批共用：状态校验与范围校验全部通过后才落改动，越权抛 ForbiddenAccessException(403)，业务不满足抛 InvalidDataException(400)。
-    public void ReviewPendingBooking(Guid id, string status, Account caller, DateTimeOffset now) {
+    /// 单条与批量审批共用（A10/A11/A12）：支持通过、拒绝、退回补充说明及撤销已通过预约；越权抛 403，业务不满足抛 400。
+    public void ReviewPendingBooking(Guid id, string status, Account caller, DateTimeOffset now,
+        string? reason = null, bool requireReason = false, bool adminOverride = false) {
         var i = Bookings.FindIndex(b => b.Id == id);
-        Store.Check(i >= 0 && Bookings[i].Status == "待审核" && status is "已通过" or "已拒绝", "申请状态已变化或已过期");
+        Store.Check(i >= 0, "预约记录不存在");
         var b = Bookings[i];
+        var effStatus = EffectiveBookingStatus(b, now);
+        var cleanReason = (reason ?? "").Trim();
+        Store.Check(cleanReason.Length <= 300, "审核或撤销理由不能超过 300 字");
+
         // A10: 自审禁令对全体审核人生效
-        Store.Check(!string.Equals(b.Owner, caller.Name, StringComparison.OrdinalIgnoreCase), "不能审核自己提交的预约，请由其他审核人处理");
-        Store.Permit(CanApproveBooking(caller, b, now), "无权跨院系或超范围审核该预约申请");
+        Store.Check(!string.Equals(b.Owner, caller.Name, StringComparison.OrdinalIgnoreCase), "不能审核或撤销自己提交的预约，请由其他审核人处理");
+        Store.Permit(CanApproveBooking(caller, b, now), "无权跨院系或超范围处理该预约申请");
+
+        if (status == "已撤销") {
+            // A12: 审核人可撤销尚未结束的已通过预约，必填原因并通知申请人 + 释放候补
+            Store.Check(effStatus == "已通过" && !BookingEnded(b, now), "仅尚未结束的已通过预约支持撤销");
+            Store.Check(!requireReason || cleanReason.Length >= 2, "撤销已通过预约须填写不少于 2 字的原因说明");
+            Bookings[i] = b with {
+                Status = "已撤销",
+                ReviewReason = cleanReason,
+                ReviewedBy = caller.Name,
+                ReviewedAt = now.ToString("O", CultureInfo.InvariantCulture)
+            };
+            RecordBookingEvent("booking", b.Id, "revoke", "已通过", "已撤销", caller.Name, caller.Role, cleanReason, now);
+            TryNotifyUser(b.Owner, "booking", "已通过的预约已被审核人撤销",
+                $"您预约的 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）已被审核人撤销{(cleanReason.Length > 0 ? $"，原因：{cleanReason}" : "")}。",
+                "bookings", b.Id.ToString());
+            RecordAudit(caller.Name, caller.Role, "booking.revoke", "booking", b.Id.ToString(),
+                $"撤销已通过预约 {RoomLabel(b.Room)} ({b.Date:yyyy-MM-dd})，原因：{cleanReason}", "{\"status\":\"已通过\"}", "{\"status\":\"已撤销\"}");
+            PromoteWaitlistForRoomDate(b.Room, b.Date, now);
+            return;
+        }
+
+        Store.Check(effStatus is "待审核" or "需补充说明" && status is "已通过" or "已拒绝" or "需补充说明", "申请状态已变化或已过期");
+        if (requireReason && status is "已拒绝" or "需补充说明") {
+            Store.Check(cleanReason.Length >= 2, $"{(status == "已拒绝" ? "拒绝预约" : "退回补充说明")}须填写不少于 2 字的原因说明");
+        }
+
         if (status == "已通过") {
-            Store.Check(!Conflict(b.Room, b.Date, b.Start, b.End, now, b.Id), "时段存在冲突，无法通过");
             var ownerAcc = FindUser(b.Owner);
             Store.Check(ownerAcc != null && ownerAcc.IsActive, "申请人账号已停用或不存在，无法通过");
             var roomObj = Rooms.FirstOrDefault(r => r.Id == b.Room);
             Store.Check(roomObj != null && IsBookableRoom(roomObj), "该房间已不开放预约，无法通过");
-            var examEv = ExamOn(b.Date);
-            Store.Check(ownerAcc!.Role == "admin" || examEv == null || roomObj == null || !IsTeachingRoom(roomObj),
-                $"该日处于考试周（{examEv?.Title}），教学教室统一用于考场安排，无法通过");
+            bool overrideFlag = adminOverride && caller.Role == "admin";
+            var avail = EvaluateRoomAvailability(roomObj, b.Date, b.Start, b.End, now,
+                requestedSeats: Math.Max(1, b.AttendeeCount),
+                skipBookingId: b.Id,
+                enforceTimeAndHorizonRules: false,
+                allowAdminOverride: overrideFlag || ownerAcc!.Role == "admin",
+                enforceExamRule: true);
+            Store.Check(avail.Available, avail.Code == "exam_reserved" ? avail.Reason : $"时段存在冲突，无法通过：{avail.Reason}");
         }
-        Bookings[i] = b with { Status = status };
-        TryNotifyUser(b.Owner, "booking", $"预约审核结果：{status}", $"您预约的 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）已审核为「{status}」。", "bookings", b.Id.ToString());
-        RecordAudit(caller.Name, caller.Role, "booking.review", "booking", b.Id.ToString(), $"审核预约 {RoomLabel(b.Room)} ({b.Date:yyyy-MM-dd})：{status}", "{\"status\":\"待审核\"}", $"{{\"status\":\"{status}\"}}");
+
+        Bookings[i] = b with {
+            Status = status,
+            ReviewReason = cleanReason,
+            ReviewedBy = caller.Name,
+            ReviewedAt = now.ToString("O", CultureInfo.InvariantCulture)
+        };
+        var evType = status switch {
+            "已通过" => "approve",
+            "已拒绝" => "reject",
+            _ => "return_for_info"
+        };
+        RecordBookingEvent("booking", b.Id, evType, effStatus, status, caller.Name, caller.Role, cleanReason, now, isOverride: adminOverride && caller.Role == "admin");
+        var reasonSuffix = cleanReason.Length > 0 ? $"（说明：{cleanReason}）" : "";
+        var titleText = status == "需补充说明" ? "预约申请需补充说明" : $"预约审核结果：{status}";
+        var bodyText = status == "需补充说明"
+            ? $"您预约的 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）被退回补充说明{reasonSuffix}，请修改用途或人数后重新提交。"
+            : $"您预约的 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）已审核为「{status}」{reasonSuffix}。";
+        TryNotifyUser(b.Owner, "booking", titleText, bodyText, "bookings", b.Id.ToString());
+        RecordAudit(caller.Name, caller.Role, "booking.review", "booking", b.Id.ToString(),
+            $"审核预约 {RoomLabel(b.Room)} ({b.Date:yyyy-MM-dd})：{status}{reasonSuffix}", $"{{\"status\":\"{effStatus}\"}}", $"{{\"status\":\"{status}\"}}");
         if (status == "已拒绝") {
             PromoteWaitlistForRoomDate(b.Room, b.Date, now);
         }
     }
 
     public int SweepExpiredBookings(DateTimeOffset now) {
-        var today = DateOnly.FromDateTime(now.ToOffset(CampusClock.ZoneOffset).DateTime);
-        var nowMin = now.ToOffset(CampusClock.ZoneOffset).Hour * 60 + now.ToOffset(CampusClock.ZoneOffset).Minute;
+        var localNow = now.ToOffset(CampusClock.ZoneOffset);
+        var today = DateOnly.FromDateTime(localNow.DateTime);
+        var nowMin = localNow.Hour * 60 + localNow.Minute;
         int mutations = 0;
 
+        // 1. 过期未审 / 未补充预约（A1 + A2 动态 TTL）
         for (int i = 0; i < Bookings.Count; i++) {
-            if (Bookings[i].Status == "待审核" && EffectiveBookingStatus(Bookings[i], now) == "已过期") {
-                var b = Bookings[i];
-                Bookings[i] = b with { Status = "已过期" };
+            var b = Bookings[i];
+            if (b.Status is "待审核" or "需补充说明" && EffectiveBookingStatus(b, now) == "已过期") {
+                var prevSt = b.Status;
+                Bookings[i] = b with { Status = "已过期", ReviewReason = string.IsNullOrEmpty(b.ReviewReason) ? "超过动态审核/补充有效期自动过期释放" : b.ReviewReason };
+                RecordBookingEvent("booking", b.Id, "expire", prevSt, "已过期", "system", "system", "动态有效期届满自动释放", now);
                 mutations++;
                 TryNotifyUser(b.Owner, "booking", "预约申请已过期",
                     $"您预约的 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）未在有效期内审核，已自动过期。",
                     "bookings", b.Id.ToString());
             }
         }
+
+        // 2. A7 签到超时爽约判定 & A27 开始前 30 分钟提醒
+        for (int i = 0; i < Bookings.Count; i++) {
+            var b = Bookings[i];
+            if (b.Status != "已通过") continue;
+            var slotStart = SlotTimestamp(b.Date, b.Start);
+            var slotEnd = SlotTimestamp(b.Date, b.End);
+            // 开始前 30 分钟提醒（每人每条预约仅提醒一次）
+            if (now >= slotStart.AddMinutes(-30) && now < slotStart) {
+                int beforeN = Notifications.Count;
+                TryNotifyUserOnce(b.Owner, "booking", "预约即将开始（请按时签到）",
+                    $"您预约的 {RoomLabel(b.Room)} 将于 {FormatClock(b.Start)} 开始（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}），请提前或开场 {CheckinGraceMinutes} 分钟内完成签到，未签到将记为爽约并释放剩余时段。",
+                    "bookings", b.Id.ToString());
+                if (Notifications.Count > beforeN) mutations++;
+            }
+            // 未签到爽约自动释放（仅对开场前已生效且未签到的当前周期预约生效；历史存量通过 CheckedInAt="migrated" 豁免）
+            if (string.IsNullOrEmpty(b.CheckedInAt) && b.Created < slotStart) {
+                var graceCutoff = slotStart.AddMinutes(Math.Min(CheckinGraceMinutes, Math.Max(10, b.End - b.Start)));
+                if (now >= graceCutoff && now <= slotEnd.AddDays(1)) {
+                    Bookings[i] = b with { Status = "未签到爽约", ReviewReason = $"开场超过 {CheckinGraceMinutes} 分钟未签到，系统已自动释放时段" };
+                    RecordBookingEvent("booking", b.Id, "noshow", "已通过", "未签到爽约", "system", "system",
+                        $"开场后 {CheckinGraceMinutes} 分钟未签到自动释放", now);
+                    mutations++;
+                    var (nsCnt, cdUntil) = GetUserNoShowStatus(b.Owner, now);
+                    var cdNote = cdUntil.HasValue ? $" 您近 30 天已累计 {nsCnt} 次爽约，账号已进入冷却期至 {cdUntil.Value:yyyy-MM-dd}。" : $" 近 30 天累计 {nsCnt}/{NoShowThreshold} 次爽约。";
+                    TryNotifyUser(b.Owner, "booking", "预约未签到已自动释放（记爽约）",
+                        $"您预约的 {RoomLabel(b.Room)}（{b.Date:yyyy-MM-dd} {FormatClock(b.Start)}-{FormatClock(b.End)}）开场超时未签到，时段已自动释放给其他同学。{cdNote}",
+                        "bookings", b.Id.ToString());
+                }
+            }
+        }
+
+        // 3. A14 候补待确认递补超时自动顺延 & 过时候补过期
         for (int i = 0; i < Waitlists.Count; i++) {
             var w = Waitlists[i];
+            if (w.Status == "待确认递补" && !IsWaitlistOfferActive(w, now)) {
+                Waitlists[i] = w with { Status = "已过期", OfferedUntil = "", SkipReason = "递补确认窗口超时未确认，已自动顺延下一位" };
+                RecordBookingEvent("waitlist", w.Id, "waitlist_offer_expired", "待确认递补", "已过期", "system", "system", "超过确认窗口未确认", now);
+                mutations++;
+                TryNotifyUser(w.Owner, "booking", "候补递补确认已超时",
+                    $"您候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）未在确认窗口内接受递补，系统已自动顺延给下一位候补人。",
+                    "bookings", w.Id.ToString());
+                continue;
+            }
             if (w.Status == "候补中" && (w.Date < today || (w.Date == today && w.Start <= nowMin))) {
                 Waitlists[i] = w with { Status = "已过期" };
+                RecordBookingEvent("waitlist", w.Id, "waitlist_expire", "候补中", "已过期", "system", "system", "超过预约开始时间", now);
                 mutations++;
                 TryNotifyUser(
                     w.Owner,
@@ -8178,7 +9442,8 @@ class State {
                     w.Id.ToString());
             }
         }
-        // Sweep all active waitlists so freed slots from expired bookings OR expired maintenance repairs are promoted
+
+        // Sweep all active waitlists so freed slots from expired bookings, no-shows, timed-out offers, OR expired maintenance repairs are promoted
         mutations += SweepAndPromoteAllWaitlists(now);
         mutations += NotifyDueScheduledAnnouncements(now);
         mutations += SweepExpiringPermissionGrants(now);
@@ -8211,14 +9476,16 @@ class State {
         for (int i = 0; i < Bookings.Count; i++) {
             var b = Bookings[i];
             if (string.Equals(b.Owner, name, StringComparison.OrdinalIgnoreCase) && b.Date >= today && IsBookingOccupying(b, now)) {
-                Bookings[i] = b with { Status = "已取消" };
+                Bookings[i] = b with { Status = "已取消", ReviewReason = "账号已停用自动释放" };
+                RecordBookingEvent("booking", b.Id, "cancel_disabled", b.Status, "已取消", "system", "system", "账号停用自动释放", now);
                 UnversionedMutations++;
             }
         }
         for (int i = 0; i < Waitlists.Count; i++) {
             var w = Waitlists[i];
-            if (string.Equals(w.Owner, name, StringComparison.OrdinalIgnoreCase) && w.Status == "候补中") {
-                Waitlists[i] = w with { Status = "已取消" };
+            if (string.Equals(w.Owner, name, StringComparison.OrdinalIgnoreCase) && w.Status is "候补中" or "待确认递补") {
+                Waitlists[i] = w with { Status = "已取消", OfferedUntil = "" };
+                RecordBookingEvent("waitlist", w.Id, "cancel_disabled", w.Status, "已取消", "system", "system", "账号停用自动取消候补", now);
                 UnversionedMutations++;
             }
         }
@@ -8227,7 +9494,7 @@ class State {
 
     public int SweepAndPromoteAllWaitlists(DateTimeOffset now) {
         var activeKeys = Waitlists
-            .Where(w => w.Status == "候补中")
+            .Where(w => w.Status is "候补中" or "待确认递补")
             .Select(w => (w.Room, w.Date))
             .Distinct()
             .ToList();
@@ -8238,12 +9505,26 @@ class State {
         return totalPromoted;
     }
 
+    /// A14 + A15 + A16: 候补递补确认窗口 + 非阻塞透明顺延（队首超配额/本人冲突时不冻结时段，保留其排位并将空位发给下一位合格候补）。
     public int PromoteWaitlistForRoomDate(string room, DateOnly date, DateTimeOffset now) {
-        var today = DateOnly.FromDateTime(now.ToOffset(CampusClock.ZoneOffset).DateTime);
-        var nowMin = now.ToOffset(CampusClock.ZoneOffset).Hour * 60 + now.ToOffset(CampusClock.ZoneOffset).Minute;
+        var localNow = now.ToOffset(CampusClock.ZoneOffset);
+        var today = DateOnly.FromDateTime(localNow.DateTime);
+        var nowMin = localNow.Hour * 60 + localNow.Minute;
         var roomObj = Rooms.FirstOrDefault(r => r.Id == room);
-        var examEv = ExamOn(date);
-        int promoted = 0;
+        int offered = 0;
+
+        // 先回收已超时的待确认递补
+        for (int i = 0; i < Waitlists.Count; i++) {
+            var w = Waitlists[i];
+            if (w.Room == room && w.Date == date && w.Status == "待确认递补" && !IsWaitlistOfferActive(w, now)) {
+                Waitlists[i] = w with { Status = "已过期", OfferedUntil = "", SkipReason = "递补确认超时已自动顺延" };
+                RecordBookingEvent("waitlist", w.Id, "waitlist_offer_expired", "待确认递补", "已过期", "system", "system", "递补确认窗口超时", now);
+                UnversionedMutations++;
+                TryNotifyUser(w.Owner, "booking", "候补递补确认已超时",
+                    $"您候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）未在规定时间内确认，已自动顺延给下一位候补人。",
+                    "bookings", w.Id.ToString());
+            }
+        }
 
         var candidates = Waitlists
             .Select((w, idx) => (w, idx))
@@ -8251,12 +9532,11 @@ class State {
             .OrderBy(x => x.w.Created)
             .ToList();
 
-        // 排在前面但暂缓递补的时段：后排与之重叠的候补不得插队
-        var heldSlots = new List<(int Start, int End)>();
         foreach (var (w, idx) in candidates) {
             // 1. Expire started waitlists
             if (w.Date < today || (w.Date == today && w.Start <= nowMin)) {
-                Waitlists[idx] = w with { Status = "已过期" };
+                Waitlists[idx] = w with { Status = "已过期", OfferedUntil = "" };
+                RecordBookingEvent("waitlist", w.Id, "waitlist_expire", "候补中", "已过期", "system", "system", "超过开始时间", now);
                 UnversionedMutations++;
                 TryNotifyUser(
                     w.Owner,
@@ -8271,66 +9551,160 @@ class State {
             // 2. Validate room and owner account still exist & active
             var ownerAcc = FindUser(w.Owner);
             if (roomObj == null || !IsBookableRoom(roomObj) || ownerAcc == null || !ownerAcc.IsActive) {
-                Waitlists[idx] = w with { Status = "已失效" };
+                Waitlists[idx] = w with { Status = "已失效", OfferedUntil = "", SkipReason = "房间不可预约或账号已停用" };
+                RecordBookingEvent("waitlist", w.Id, "waitlist_invalid", "候补中", "已失效", "system", "system", "房间或账号失效", now);
                 UnversionedMutations++;
                 continue;
             }
 
-            // 3. Respect exam-period block for non-admin teaching-room requests
-            if (ownerAcc.Role != "admin" && examEv != null && IsTeachingRoom(roomObj)) {
+            var reqSeats = Math.Max(1, w.AttendeeCount);
+            var mode = EffectiveRoomBookingMode(roomObj);
+            var avail = EvaluateRoomAvailability(roomObj, w.Date, w.Start, w.End, now,
+                requestedSeats: reqSeats,
+                skipWaitlistId: w.Id,
+                enforceTimeAndHorizonRules: false,
+                allowAdminOverride: ownerAcc.Role == "admin",
+                enforceExamRule: true);
+            if (!avail.Available) {
                 continue;
             }
 
-            if (heldSlots.Any(h => w.Start < h.End && h.Start < w.End)) {
-                continue;
-            }
-
-            // 4. Respect dynamic pending booking quota (E7)
-            if (ownerAcc.Role != "admin") {
-                int quota = MaxPendingBookingQuota;
-                int pendingCnt = Bookings.Count(b =>
-                    string.Equals(b.Owner, ownerAcc.Name, StringComparison.OrdinalIgnoreCase)
-                    && EffectiveBookingStatus(b, now) == "待审核");
-                if (pendingCnt >= quota) {
-                    if (Conflict(w.Room, w.Date, w.Start, w.End, now)) continue;
-                    heldSlots.Add((w.Start, w.End));
-                    var wid = w.Id.ToString();
-                    const string heldTitle = "候补暂缓递补（待审核额度已满）";
-                    if (!Notifications.Any(n => n.TargetId == wid && n.Title == heldTitle)) {
-                        UnversionedMutations++;
-                        TryNotifyUser(
-                            w.Owner,
-                            "booking",
-                            heldTitle,
-                            $"{RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）已释放空位，但您当前待审核预约已达上限（{quota} 条），系统已为您保留排位并暂缓递补，待审核数下降后自动递补。",
-                            "bookings",
-                            wid);
-                    }
-                    continue;
+            // 3. A15 + A16: 队首如超配额、处于冷却期或本人同时间已有其他房间预约，不冻结时段，透明记录跳过原因并继续考察下一位
+            bool autoApproveSeat = mode == "seat" && SeatAutoApprove;
+            var quotaErr = ValidateUserBookingQuotas(
+                ownerAcc,
+                [(w.Room, w.Date, w.Start, w.End, autoApproveSeat)],
+                now);
+            if (quotaErr != null) {
+                var skipText = $"已透明顺延下一位（保留您当前排位）：{quotaErr}";
+                if (w.SkipReason != skipText) {
+                    Waitlists[idx] = w with { SkipReason = skipText };
+                    RecordBookingEvent("waitlist", w.Id, "waitlist_skip", "候补中", "候补中", "system", "system", quotaErr, now);
+                    UnversionedMutations++;
+                    TryNotifyUserOnce(
+                        w.Owner,
+                        "booking",
+                        "候补空位已透明顺延（保留排位）",
+                        $"{RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）刚释放空位，但因「{quotaErr}」暂无法向您发出递补，系统已保留您的排位并将本次空位顺延给下一位候补人。",
+                        "bookings",
+                        w.Id.ToString());
                 }
+                continue;
             }
 
-            if (!Conflict(w.Room, w.Date, w.Start, w.End, now)) {
-                var newBookingId = Guid.NewGuid();
-                Waitlists[idx] = w with { Status = "已递补" };
-                var promotedBooking = new Booking(newBookingId, w.Room, w.Date, w.Start, w.End, $"{w.Purpose}（候补自动递补）", w.Owner, "待审核", now, "");
-                Bookings.Add(promotedBooking);
-                promoted++;
-                TryNotifyUser(
-                    w.Owner,
-                    "booking",
-                    "候补房间已释放并自动递补",
-                    $"您候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）原占用已释放，系统已自动为您生成预约申请（待审核有效期 {PendingBookingExpireHours} 小时）。",
-                    "bookings",
-                    newBookingId.ToString());
-                NotifyBookingReviewers(
-                    promotedBooking,
-                    "候补预约自动递补待审核",
-                    $"{w.Owner} 候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）已自动递补为待审核预约。",
-                    now);
+            // 4. A14: 发出带确认窗口的「待确认递补」邀约（锁位但不制造未经本人确认的双重等待）
+            var slotStart = SlotTimestamp(w.Date, w.Start);
+            var minutesUntilStart = (slotStart - now).TotalMinutes;
+            double offerMinutes = Math.Min(WaitlistConfirmMinutes, Math.Max(5.0, minutesUntilStart - 5.0));
+            if (minutesUntilStart <= 5.0) offerMinutes = Math.Max(1.0, minutesUntilStart);
+            var offerUntil = now.AddMinutes(offerMinutes);
+            Waitlists[idx] = w with {
+                Status = "待确认递补",
+                OfferedUntil = offerUntil.ToString("O", CultureInfo.InvariantCulture),
+                SkipReason = ""
+            };
+            RecordBookingEvent("waitlist", w.Id, "waitlist_offer", "候补中", "待确认递补", "system", "system",
+                $"释放空位发出递补确认邀约，截止 {offerUntil:yyyy-MM-dd HH:mm}", now);
+            offered++;
+            UnversionedMutations++;
+            TryNotifyUser(
+                w.Owner,
+                "booking",
+                "候补已空出，请限时确认接受递补",
+                $"您候补的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）已释放空位！请在 {offerUntil:HH:mm} 前前往「预约管理」点击「确认接受递补」{(autoApproveSeat ? "（确认后立即自动生效）" : "（确认后快速生成预约）")}，超时将自动顺延下一位。",
+                "bookings",
+                w.Id.ToString());
+        }
+        return offered;
+    }
+
+    /// A14 + A16: 候补人确认接受或主动放弃「待确认递补」（确认后直接按房间策略转正/提交，并自动取消本人同时间其他房间的重叠候补）。
+    public (Booking? CreatedBooking, int AutoCancelledOverlapWaitlists) ConfirmWaitlistOffer(Guid waitlistId, string decision, Account caller, DateTimeOffset now) {
+        var idx = Waitlists.FindIndex(w => w.Id == waitlistId);
+        Store.Check(idx >= 0, "候补记录不存在");
+        var w = Waitlists[idx];
+        Store.Permit(caller.Role == "admin" || string.Equals(w.Owner, caller.Name, StringComparison.OrdinalIgnoreCase), "无权操作他人的候补记录");
+        Store.Check(w.Status == "待确认递补", $"该候补当前状态为「{w.Status}」，无需确认");
+        if (!IsWaitlistOfferActive(w, now)) {
+            Waitlists[idx] = w with { Status = "已过期", OfferedUntil = "", SkipReason = "递补确认窗口已超时" };
+            RecordBookingEvent("waitlist", w.Id, "waitlist_offer_expired", "待确认递补", "已过期", "system", "system", "确认时已超窗口", now);
+            PromoteWaitlistForRoomDate(w.Room, w.Date, now);
+            throw new InvalidDataException("递补确认窗口已超时，名额已顺延给下一位候补人");
+        }
+
+        var dec = (decision ?? "confirm").Trim().ToLowerInvariant();
+        Store.Check(dec is "confirm" or "decline", "决定类型须为 confirm（确认接受）或 decline（主动放弃）");
+        if (dec == "decline") {
+            Waitlists[idx] = w with { Status = "已取消", OfferedUntil = "", SkipReason = "候补人主动放弃本次递补" };
+            RecordBookingEvent("waitlist", w.Id, "waitlist_decline", "待确认递补", "已取消", caller.Name, caller.Role, "主动放弃递补", now);
+            RecordAudit(caller.Name, caller.Role, "waitlist.decline", "waitlist", w.Id.ToString(), $"放弃递补 {RoomLabel(w.Room)} ({w.Date:yyyy-MM-dd})");
+            PromoteWaitlistForRoomDate(w.Room, w.Date, now);
+            return (null, 0);
+        }
+
+        var ownerAcc = FindUser(w.Owner);
+        Store.Check(ownerAcc != null && ownerAcc.IsActive, "候补人账号已停用，无法确认递补");
+        var roomObj = Rooms.FirstOrDefault(r => r.Id == w.Room);
+        Store.Check(roomObj != null && IsBookableRoom(roomObj), "目标房间已不开放预约");
+        var mode = EffectiveRoomBookingMode(roomObj!);
+        var reqSeats = Math.Max(1, w.AttendeeCount);
+        var avail = EvaluateRoomAvailability(roomObj, w.Date, w.Start, w.End, now,
+            requestedSeats: reqSeats,
+            skipWaitlistId: w.Id,
+            enforceTimeAndHorizonRules: false,
+            allowAdminOverride: ownerAcc!.Role == "admin",
+            enforceExamRule: true);
+        Store.Check(avail.Available, $"当前时段可用性已变化：{avail.Reason}");
+
+        // A14: 候补递补确认后，按座模式直接已通过；独占教室直接快速转正为「已通过」（避免递补后再次经历漫长审核等待！）
+        bool directApprove = mode == "seat" ? SeatAutoApprove : true;
+        var quotaErr = ValidateUserBookingQuotas(ownerAcc, [(w.Room, w.Date, w.Start, w.End, directApprove)], now);
+        Store.Check(quotaErr == null, quotaErr ?? "预约配额校验未通过");
+
+        var newBookingId = Guid.NewGuid();
+        var finalStatus = directApprove ? "已通过" : "待审核";
+        var cleanPurpose = StripBookingSystemSuffix(w.Purpose);
+        var created = new Booking(
+            newBookingId, w.Room, w.Date, w.Start, w.End,
+            cleanPurpose, w.Owner, finalStatus, now, "",
+            reqSeats,
+            directApprove ? "候补确认后快速自动生效" : "",
+            directApprove ? "system" : "",
+            directApprove ? now.ToString("O", CultureInfo.InvariantCulture) : "",
+            "");
+        Bookings.Add(created);
+        Waitlists[idx] = w with { Status = "已递补", OfferedUntil = "", SkipReason = "" };
+        RecordBookingEvent("waitlist", w.Id, "waitlist_confirm", "待确认递补", "已递补", caller.Name, caller.Role, $"确认接受递补，生成预约 {newBookingId}", now);
+        RecordBookingEvent("booking", newBookingId, directApprove ? "auto_approve" : "create", "", finalStatus, caller.Name, caller.Role, "由候补确认递补生成", now);
+
+        // A16: 自动取消本人同日期、重叠时段在其他房间的候补，避免一人多占
+        int autoCancelled = 0;
+        var affectedOtherRooms = new HashSet<(string Room, DateOnly Date)>();
+        for (int k = 0; k < Waitlists.Count; k++) {
+            var other = Waitlists[k];
+            if (other.Id == w.Id || !string.Equals(other.Owner, w.Owner, StringComparison.OrdinalIgnoreCase)) continue;
+            if (other.Date == w.Date && other.Start < w.End && other.End > w.Start && other.Status is "候补中" or "待确认递补") {
+                var prevSt = other.Status;
+                Waitlists[k] = other with { Status = "已取消", OfferedUntil = "", SkipReason = "同时间其他房间候补已确认生效，自动取消" };
+                RecordBookingEvent("waitlist", other.Id, "auto_cancel_overlap", prevSt, "已取消", "system", "system", "本人同时段其他候补已确认", now);
+                affectedOtherRooms.Add((other.Room, other.Date));
+                autoCancelled++;
             }
         }
-        return promoted;
+        foreach (var (rm, dt) in affectedOtherRooms) {
+            PromoteWaitlistForRoomDate(rm, dt, now);
+        }
+
+        TryNotifyUser(w.Owner, "booking", directApprove ? "候补递补已确认生效" : "候补递补已提交待审",
+            $"您确认接受的 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}）已{(directApprove ? "正式生效，请按时签到使用" : "进入审核流程")}{(autoCancelled > 0 ? $"；同时已自动取消您同时段的 {autoCancelled} 条其他房间候补" : "")}。",
+            "bookings", newBookingId.ToString());
+        if (!directApprove) {
+            NotifyBookingReviewers(created, "候补确认预约待审核",
+                $"{w.Owner} 确认候补 {RoomLabel(w.Room)}（{w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}），请及时审核。", now);
+        }
+        RecordAudit(caller.Name, caller.Role, "waitlist.confirm", "booking", newBookingId.ToString(),
+            $"确认候补递补 {RoomLabel(w.Room)} ({w.Date:yyyy-MM-dd} {FormatClock(w.Start)}-{FormatClock(w.End)}) -> {finalStatus}");
+        return (created, autoCancelled);
     }
 
     public bool IsRepairCurrentlyOrFutureActive(Repair r, DateTimeOffset now) {
@@ -8341,23 +9715,26 @@ class State {
         return true;
     }
 
-    public bool IsRoomInMaintenanceAt(string room, DateOnly date, int start, DateTimeOffset now) {
-        var slotStart = new DateTimeOffset(date.Year, date.Month, date.Day, 0, 0, 0, CampusClock.ZoneOffset).AddMinutes(start);
+    public bool IsRoomInMaintenanceOverlap(string room, DateOnly date, int start, int end, DateTimeOffset now) {
+        var slotStart = SlotTimestamp(date, start);
+        var slotEnd = SlotTimestamp(date, end);
         return Repairs.Any(r => {
             if (r.Status != "处理中") return false;
             bool matchRoom = r.Room == room || (r.Room == "" && Rooms.Any(x => x.Id == room && x.Building == r.Building));
             if (!matchRoom) return false;
             if (CampusClock.TryParseExpectedEnd(r.ExpectedEnd, out var exp)) {
-                return exp > now && slotStart < exp;
+                return exp > now && slotEnd > now && slotStart < exp;
             }
-            return true;
+            return slotEnd > now;
         });
     }
 
+    public bool IsRoomInMaintenanceAt(string room, DateOnly date, int start, DateTimeOffset now) =>
+        IsRoomInMaintenanceOverlap(room, date, start, start + 1, now);
+
+    /// H3: 统一委托至唯一可用性引擎 EvaluateRoomAvailability（彻底消灭多处平行判断）。
     public bool Conflict(string room, DateOnly date, int start, int end, DateTimeOffset now, Guid? skip = null) =>
-        Courses.Any(c => c.Room == room && IsCourseActiveOnDate(c, date) && c.Start < end && c.End > start)
-        || Bookings.Any(b => b.Id != skip && b.Room == room && b.Date == date && b.Start < end && b.End > start && IsBookingOccupying(b, now))
-        || IsRoomInMaintenanceAt(room, date, start, now);
+        !EvaluateRoomAvailability(room, date, start, end, now, requestedSeats: 1, skipBookingId: skip).Available;
 
     public bool UpsertClass(SchoolClass c, bool isEditOnly, bool allowOverwrite = false, string actor = "admin") {
         var id = (c.Id ?? "").Trim();
@@ -8490,6 +9867,8 @@ class State {
         var nameTrim = r.Name.Trim();
         var kindTrim = r.Kind.Trim();
         var eqTrim = r.Equipment.Trim();
+        bool targetBookable = BookableRoomKinds.Contains(kindTrim) && Buildings.Any(b => b.Id == r.Building && b.Kind == "教学");
+        var modeTrim = NormalizeRoomBookingMode(r.BookingMode, kindTrim, targetBookable);
 
         if (id != "") {
             Store.Check(id.Length is >= 2 and <= 64, "教室 ID 需 2 至 64 字");
@@ -8500,7 +9879,7 @@ class State {
                 && x.Building == r.Building
                 && string.Equals(x.Name, nameTrim, StringComparison.OrdinalIgnoreCase));
             Store.Check(dup == null, $"同一建筑下教室编号重复：{nameTrim}");
-            var normalized = new Room(canonicalId, r.Building, r.Floor, nameTrim, r.Capacity, kindTrim, eqTrim);
+            var normalized = new Room(canonicalId, r.Building, r.Floor, nameTrim, r.Capacity, kindTrim, eqTrim, modeTrim);
             if (existingIdx >= 0) {
                 if (Rooms[existingIdx] == normalized) return false;
                 var oldBuilding = Rooms[existingIdx].Building;
@@ -8521,12 +9900,12 @@ class State {
         var duplicate = Rooms.FirstOrDefault(x => x.Building == r.Building && string.Equals(x.Name, nameTrim, StringComparison.OrdinalIgnoreCase));
         if (duplicate != null) {
             var dupIdx = Rooms.IndexOf(duplicate);
-            var updated = new Room(duplicate.Id, r.Building, r.Floor, nameTrim, r.Capacity, kindTrim, eqTrim);
+            var updated = new Room(duplicate.Id, r.Building, r.Floor, nameTrim, r.Capacity, kindTrim, eqTrim, modeTrim);
             if (Rooms[dupIdx] == updated) return false;
             Rooms[dupIdx] = updated;
             return true;
         }
-        Rooms.Add(new Room(Guid.NewGuid().ToString(), r.Building, r.Floor, nameTrim, r.Capacity, kindTrim, eqTrim));
+        Rooms.Add(new Room(Guid.NewGuid().ToString(), r.Building, r.Floor, nameTrim, r.Capacity, kindTrim, eqTrim, modeTrim));
         return true;
     }
 
@@ -8543,9 +9922,9 @@ class State {
         return wt;
     }
 
-    public (Course Saved, bool WasIdempotentSkip, bool ScheduleChanged) UpsertCourse(CourseInput f, bool sendIndividualNotifications) {
-        var now = CampusClock.Now;
-        var today = CampusClock.Today;
+    public (Course Saved, bool WasIdempotentSkip, bool ScheduleChanged) UpsertCourse(CourseInput f, bool sendIndividualNotifications, DateTimeOffset? nowOverride = null) {
+        var now = nowOverride ?? CampusClock.Now;
+        var today = DateOnly.FromDateTime(now.ToOffset(CampusClock.ZoneOffset).DateTime);
         var id = (f.Id ?? "").Trim();
         Store.Check(!string.IsNullOrWhiteSpace(f.Name) && f.Name.Trim().Length <= 300, "缺少或无效字段：课程名称 (name)");
 
@@ -8610,9 +9989,12 @@ class State {
             $"教室时段冲突：{RoomLabel(roomId)} 在 {WeekdayLabel(f.Day)} {FormatClock(f.Start)}-{FormatClock(f.End)}（第{startWeek}-{endWeek}周·{WeekTypeText(weekType)}）已有课程");
 
         var candidateForBookingCheck = new Course("__chk__", roomId, f.Day, f.Start, f.End, nameTrim, classId, teacherId, teacherDisplay, startWeek, endWeek, weekType);
+        // A18: 排课优先级高于待审预约——仅已通过预约需先协调撤销，待审核/需补充预约与候补在排课落库后自动退回并通知申请人！
         Store.Check(
-            !Bookings.Any(x => x.Room == roomId && x.Date >= today && x.Start < f.End && x.End > f.Start && IsBookingOccupying(x, now) && IsCourseActiveOnDate(candidateForBookingCheck, x.Date)),
-            "教室时段冲突：该教室在对应教学周日期已有生效预约");
+            !Bookings.Any(x => x.Room == roomId && x.Date >= today && x.Start < f.End && x.End > f.Start
+                && EffectiveBookingStatus(x, now) == "已通过" && !BookingEnded(x, now)
+                && IsCourseActiveOnDate(candidateForBookingCheck, x.Date)),
+            "教室时段冲突：该教室在对应教学周日期已有已通过生效预约，请先撤销或改期后再排课");
 
         // 2. Same teacher conflict (week-aware & odd/even-aware!)
         Store.Check(
@@ -8623,6 +10005,33 @@ class State {
         Store.Check(
             !Courses.Any(x => x.Id != excludeId && string.Equals(x.ClassId, classId, StringComparison.OrdinalIgnoreCase) && x.Day == f.Day && x.Start < f.End && x.End > f.Start && WeeksOverlap(startWeek, endWeek, weekType, x.StartWeek, x.EndWeek, x.WeekType)),
             $"班级课表冲突：{cls.Name}（{classId}）在该周次与时段已有其他课程");
+
+        // A18: 校验全部通过后，自动退回与本课程时段重叠的待审核/需补充预约与候补，避免待审预约挡排课
+        for (int bi = 0; bi < Bookings.Count; bi++) {
+            var bk = Bookings[bi];
+            if (bk.Room != roomId || bk.Date < today || bk.Start >= f.End || bk.End <= f.Start) continue;
+            var bSt = EffectiveBookingStatus(bk, now);
+            if (bSt is not ("待审核" or "需补充说明")) continue;
+            if (!IsCourseActiveOnDate(candidateForBookingCheck, bk.Date)) continue;
+            var preemptReason = $"因教学排课《{nameTrim}》优先占用已自动退回";
+            Bookings[bi] = bk with { Status = "因排课取消", ReviewReason = preemptReason };
+            RecordBookingEvent("booking", bk.Id, "preempt_course", bSt, "因排课取消", "system", "system", preemptReason, now);
+            TryNotifyUser(bk.Owner, "booking", "待审预约因教学排课优先已自动退回",
+                $"您申请的 {RoomLabel(bk.Room)}（{bk.Date:yyyy-MM-dd} {FormatClock(bk.Start)}-{FormatClock(bk.End)}）{preemptReason}，请另选空闲教室或时段。",
+                "bookings", bk.Id.ToString());
+        }
+        for (int wi = 0; wi < Waitlists.Count; wi++) {
+            var wl = Waitlists[wi];
+            if (wl.Room != roomId || wl.Date < today || wl.Start >= f.End || wl.End <= f.Start) continue;
+            if (wl.Status is not ("候补中" or "待确认递补")) continue;
+            if (!IsCourseActiveOnDate(candidateForBookingCheck, wl.Date)) continue;
+            var prevSt = wl.Status;
+            Waitlists[wi] = wl with { Status = "已失效", OfferedUntil = "", SkipReason = $"因教学排课《{nameTrim}》占用已失效" };
+            RecordBookingEvent("waitlist", wl.Id, "preempt_course", prevSt, "已失效", "system", "system", $"因教学排课《{nameTrim}》占用", now);
+            TryNotifyUser(wl.Owner, "booking", "候补因教学排课已失效",
+                $"您候补的 {RoomLabel(wl.Room)}（{wl.Date:yyyy-MM-dd} {FormatClock(wl.Start)}-{FormatClock(wl.End)}）因新增课程《{nameTrim}》占用已自动失效。",
+                "bookings", wl.Id.ToString());
+        }
 
         var canonicalId = existingIdx >= 0 ? Courses[existingIdx].Id : (id == "" ? Guid.NewGuid().ToString() : id);
         var normalized = new Course(
@@ -8795,6 +10204,7 @@ class Store : IDisposable {
         BackupBeforeRoomsMigration();
         BackupBeforeStage1Migration();
         BackupBeforeStage2Migration();
+        BackupBeforeStage3Migration();
         db.Transaction(true, () => {
             var existing = Load();
             if (existing.Users.Count == 0) {
@@ -8810,6 +10220,31 @@ class Store : IDisposable {
             }
             return true;
         });
+    }
+
+    /// Stage 3 预约容量模型与扩展字段迁移前自动落快照及 JSON 逻辑备份（同时保护 SQLite 与 MySQL，§5.1 / H5）。
+    void BackupBeforeStage3Migration() {
+        var pending = db.Transaction(false, () => {
+            var st = Load();
+            return st.Users.Count > 0 && st.GetMeta("migration.stage3BookingModelApplied") != "1" ? st : null;
+        });
+        if (pending == null) return;
+        var snap = TryCreateAutoSnapshot("pre-stage3-booking");
+        Console.WriteLine(snap != null
+            ? $"[迁移] Stage 3 预约容量模型迁移前已自动快照：{snap}"
+            : "[迁移] 当前为 MySQL 模式，正在导出 Stage 3 迁移前房间/预约/候补逻辑备份 JSON");
+        try {
+            var backupPayload = new {
+                createdAt = CampusClock.Now.ToString("O", CultureInfo.InvariantCulture),
+                rooms = pending.Rooms,
+                bookings = pending.Bookings,
+                waitlists = pending.Waitlists
+            };
+            var path = Path.Combine(snapshotsDir, $"stage3-pre-booking-{CampusClock.Now:yyyyMMdd-HHmmss}.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(backupPayload, new JsonSerializerOptions { WriteIndented = true }));
+        } catch (Exception ex) {
+            Console.Error.WriteLine($"[迁移警告] 写出 Stage 3 逻辑备份失败：{ex.Message}");
+        }
     }
 
     /// Stage 2 权限授权物化与 Users.Permissions 退役前自动落快照及 JSON 逻辑备份（同时保护 SQLite 与 MySQL，§5.1 / §8.8）。
@@ -9041,6 +10476,7 @@ class Store : IDisposable {
             state.SyncPresetPermissionGrants(u, seedNow);
         }
         state.SetMeta("migration.stage2GrantsApplied", "1");
+        MigrateStage3BookingModel(state);
 
         foreach (var acc in new[] { "admin", "teacher01", "student01" }) {
             state.TryNotifyUser(acc, "announce", "欢迎使用校园数字孪生管理系统", "NTP 标准授时、学期周次校历、周课表网格与空教室智能找房已全面启用。", "announcements");
@@ -9199,6 +10635,9 @@ class Store : IDisposable {
             changed = true;
         }
         if (MigrateStage2PermissionGrants(state)) {
+            changed = true;
+        }
+        if (MigrateStage3BookingModel(state)) {
             changed = true;
         }
 
@@ -9473,6 +10912,73 @@ class Store : IDisposable {
         return true;
     }
 
+    /// Stage 3 (A1-A30 / H1 / §5.8): 回填 Rooms.BookingMode 唯一真源（图书馆/自习室->seat，教室/研讨室->exclusive），豁免存量已结束预约不追溯爽约，并生成存量冲突核对摘要。
+    public static bool MigrateStage3BookingModel(State state) {
+        var now = CampusClock.Now;
+        bool firstRun = state.GetMeta("migration.stage3BookingModelApplied") != "1";
+        bool changed = false;
+        int seatRooms = 0, exclusiveRooms = 0, backfilledRooms = 0;
+
+        for (int i = 0; i < state.Rooms.Count; i++) {
+            var r = state.Rooms[i];
+            var targetMode = state.EffectiveRoomBookingMode(r);
+            if (targetMode == "seat") seatRooms++;
+            else if (targetMode == "exclusive") exclusiveRooms++;
+            if (r.BookingMode != targetMode) {
+                state.Rooms[i] = r with { BookingMode = targetMode };
+                backfilledRooms++;
+                changed = true;
+            }
+        }
+
+        // §5.8 新规则默认不追溯存量：将 Stage 3 启用前已通过的历史预约标记 CheckedInAt="migrated" 避免误判爽约
+        int exemptedLegacyBookings = 0;
+        var legacyConflicts = new List<string>();
+        var today = DateOnly.FromDateTime(now.ToOffset(CampusClock.ZoneOffset).DateTime);
+        for (int i = 0; i < state.Bookings.Count; i++) {
+            var b = state.Bookings[i];
+            var next = b;
+            if (next.AttendeeCount < 1) {
+                next = next with { AttendeeCount = 1 };
+            }
+            if (firstRun && next.Status == "已通过" && string.IsNullOrEmpty(next.CheckedInAt)) {
+                next = next with { CheckedInAt = "migrated" };
+                exemptedLegacyBookings++;
+            }
+            if (firstRun && next.Date >= today && next.Status == "已通过") {
+                var rm = state.Rooms.FirstOrDefault(r => r.Id == next.Room);
+                if (rm != null) {
+                    if (next.Start < state.OpenStartMinutes || next.End > state.OpenEndMinutes) {
+                        legacyConflicts.Add($"{state.RoomLabel(next.Room)} {next.Date:yyyy-MM-dd} {State.FormatClock(next.Start)}-{State.FormatClock(next.End)}（超出开放时段，已保留存量）");
+                    } else if ((next.End - next.Start) > state.MaxBookingMinutes) {
+                        legacyConflicts.Add($"{state.RoomLabel(next.Room)} {next.Date:yyyy-MM-dd}（单次时长 {next.End - next.Start} 分钟超出上限，已保留存量）");
+                    }
+                }
+            }
+            if (next != b) {
+                state.Bookings[i] = next;
+                changed = true;
+            }
+        }
+        for (int i = 0; i < state.Waitlists.Count; i++) {
+            if (state.Waitlists[i].AttendeeCount < 1) {
+                state.Waitlists[i] = state.Waitlists[i] with { AttendeeCount = 1 };
+                changed = true;
+            }
+        }
+
+        if (firstRun) {
+            state.SetMeta("migration.stage3BookingModelApplied", "1");
+            var summary = $"按座空间={seatRooms}间，包场独占空间={exclusiveRooms}间，回填房间={backfilledRooms}间，存量已通过免追溯爽约={exemptedLegacyBookings}条，存量未来预约与新规则差异={legacyConflicts.Count}条"
+                + (legacyConflicts.Count > 0 ? $"（{string.Join("；", legacyConflicts.Take(5))}）" : "");
+            state.SetMeta("migration.stage3Summary", summary);
+            state.RecordAudit("system", "admin", "migration.stage3_booking_model", "system", "stage3",
+                $"完成 Stage 3 预约容量模型与状态机迁移：{summary}");
+            changed = true;
+        }
+        return changed;
+    }
+
     static State LoadFrom(ICampusDatabase source) => new() {
         Departments = source.Rows<Department>("Departments"),
         Users = source.Rows<Account>("Users"),
@@ -9488,6 +10994,8 @@ class Store : IDisposable {
         Rooms = source.Rows<Room>("Rooms"),
         Courses = source.Rows<Course>("Courses"),
         Bookings = source.Rows<Booking>("Bookings"),
+        BookingEvents = source.Rows<BookingEvent>("BookingEvents"),
+        BookingTemplates = source.Rows<BookingTemplate>("BookingTemplates"),
         Waitlists = source.Rows<WaitlistEntry>("Waitlists"),
         Repairs = source.Rows<Repair>("Repairs"),
         Classes = source.Rows<SchoolClass>("Classes"),
@@ -9518,6 +11026,8 @@ class Store : IDisposable {
         Rooms = [.. old.Rooms],
         Courses = [.. old.Courses],
         Bookings = [.. old.Bookings],
+        BookingEvents = [.. old.BookingEvents],
+        BookingTemplates = [.. old.BookingTemplates],
         Waitlists = [.. old.Waitlists],
         Repairs = [.. old.Repairs],
         Classes = [.. old.Classes],
@@ -9558,6 +11068,8 @@ class Store : IDisposable {
         var oldNotifs = PruneDeleted("Notifications", old.Notifications, current.Notifications, x => x.Id);
         var oldEvacs = PruneDeleted("EvacuationPlans", old.EvacuationPlans, current.EvacuationPlans, x => x.Id);
         var oldWaits = PruneDeleted("Waitlists", old.Waitlists, current.Waitlists, x => x.Id);
+        var oldBookingTemplates = PruneDeleted("BookingTemplates", old.BookingTemplates, current.BookingTemplates, x => x.Id);
+        var oldBookingEvents = PruneDeleted("BookingEvents", old.BookingEvents, current.BookingEvents, x => x.Id);
         var oldBooks = PruneDeleted("Bookings", old.Bookings, current.Bookings, x => x.Id);
         var oldRepairs = PruneDeleted("Repairs", old.Repairs, current.Repairs, x => x.Id);
         var oldCourses = PruneDeleted("Courses", old.Courses, current.Courses, x => x.Id);
@@ -9593,6 +11105,8 @@ class Store : IDisposable {
         db.Sync("Rooms", oldRooms, current.Rooms);
         db.Sync("Courses", oldCourses, current.Courses);
         db.Sync("Bookings", oldBooks, current.Bookings);
+        db.Sync("BookingEvents", oldBookingEvents, current.BookingEvents);
+        db.Sync("BookingTemplates", oldBookingTemplates, current.BookingTemplates);
         db.Sync("Waitlists", oldWaits, current.Waitlists);
         db.Sync("Repairs", oldRepairs, current.Repairs);
         db.Sync("Announcements", oldAnns, current.Announcements);

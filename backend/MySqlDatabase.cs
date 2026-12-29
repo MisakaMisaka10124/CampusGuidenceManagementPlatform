@@ -82,7 +82,7 @@ sealed class MySqlDatabase : ICampusDatabase {
     static readonly string[] OrderedTables = [
         "Departments", "Users", "AccountDepartments", "PermissionGrants", "PendingAdminActions",
         "StudentRosters", "RegistrationReviews", "CredentialIssues", "UserSessions", "ProfileChangeRequests",
-        "Buildings", "Rooms", "Classes", "Courses", "Bookings", "Repairs", "Announcements",
+        "Buildings", "Rooms", "Classes", "Courses", "Bookings", "BookingEvents", "BookingTemplates", "Repairs", "Announcements",
         "EvacuationPlans", "CalendarEvents", "Waitlists", "Notifications", "AuditLogs", "SemesterArchives", "ApiKeys", "Meta"
     ];
 
@@ -264,10 +264,12 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Capacity INT NOT NULL,
                     Kind VARCHAR(300) NOT NULL,
                     Equipment VARCHAR(300) NOT NULL,
+                    BookingMode VARCHAR(32) NOT NULL DEFAULT '',
                     UNIQUE KEY UQ_Building_Room (Building, Name),
                     CONSTRAINT FK_Rooms_Buildings FOREIGN KEY (Building) REFERENCES Buildings(Id)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
+            if (!HasColumn("Rooms", "BookingMode")) Execute("ALTER TABLE Rooms ADD COLUMN BookingMode VARCHAR(32) NOT NULL DEFAULT ''");
             Execute("""
                 CREATE TABLE IF NOT EXISTS Classes (
                     Id VARCHAR(64) PRIMARY KEY,
@@ -317,6 +319,11 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Status VARCHAR(32) NOT NULL,
                     Created VARCHAR(64) NOT NULL DEFAULT '2026-01-01T00:00:00+08:00',
                     SeriesId VARCHAR(64) NOT NULL DEFAULT '',
+                    AttendeeCount INT NOT NULL DEFAULT 1,
+                    ReviewReason VARCHAR(300) NOT NULL DEFAULT '',
+                    ReviewedBy VARCHAR(64) NOT NULL DEFAULT '',
+                    ReviewedAt VARCHAR(64) NOT NULL DEFAULT '',
+                    CheckedInAt VARCHAR(64) NOT NULL DEFAULT '',
                     KEY IDX_BookingSlots (Room, Date, Start, End),
                     KEY IDX_Bookings_Series (SeriesId),
                     CONSTRAINT FK_Bookings_Rooms FOREIGN KEY (Room) REFERENCES Rooms(Id),
@@ -325,6 +332,11 @@ sealed class MySqlDatabase : ICampusDatabase {
                 """);
             if (!HasColumn("Bookings", "Created")) Execute("ALTER TABLE Bookings ADD COLUMN Created VARCHAR(64) NOT NULL DEFAULT '2026-01-01T00:00:00+08:00'");
             if (!HasColumn("Bookings", "SeriesId")) Execute("ALTER TABLE Bookings ADD COLUMN SeriesId VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Bookings", "AttendeeCount")) Execute("ALTER TABLE Bookings ADD COLUMN AttendeeCount INT NOT NULL DEFAULT 1");
+            if (!HasColumn("Bookings", "ReviewReason")) Execute("ALTER TABLE Bookings ADD COLUMN ReviewReason VARCHAR(300) NOT NULL DEFAULT ''");
+            if (!HasColumn("Bookings", "ReviewedBy")) Execute("ALTER TABLE Bookings ADD COLUMN ReviewedBy VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Bookings", "ReviewedAt")) Execute("ALTER TABLE Bookings ADD COLUMN ReviewedAt VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Bookings", "CheckedInAt")) Execute("ALTER TABLE Bookings ADD COLUMN CheckedInAt VARCHAR(64) NOT NULL DEFAULT ''");
 
             Execute("""
                 CREATE TABLE IF NOT EXISTS Repairs (
@@ -407,8 +419,44 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Owner VARCHAR(64) NOT NULL,
                     Status VARCHAR(32) NOT NULL,
                     Created VARCHAR(64) NOT NULL,
+                    AttendeeCount INT NOT NULL DEFAULT 1,
+                    OfferedUntil VARCHAR(64) NOT NULL DEFAULT '',
+                    SkipReason VARCHAR(300) NOT NULL DEFAULT '',
                     CONSTRAINT FK_Waitlists_Rooms FOREIGN KEY (Room) REFERENCES Rooms(Id),
                     CONSTRAINT FK_Waitlists_Users FOREIGN KEY (Owner) REFERENCES Users(Name)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            if (!HasColumn("Waitlists", "AttendeeCount")) Execute("ALTER TABLE Waitlists ADD COLUMN AttendeeCount INT NOT NULL DEFAULT 1");
+            if (!HasColumn("Waitlists", "OfferedUntil")) Execute("ALTER TABLE Waitlists ADD COLUMN OfferedUntil VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("Waitlists", "SkipReason")) Execute("ALTER TABLE Waitlists ADD COLUMN SkipReason VARCHAR(300) NOT NULL DEFAULT ''");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS BookingEvents (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    TargetKind VARCHAR(32) NOT NULL,
+                    TargetId VARCHAR(64) NOT NULL,
+                    EventType VARCHAR(64) NOT NULL,
+                    FromStatus VARCHAR(32) NOT NULL DEFAULT '',
+                    ToStatus VARCHAR(32) NOT NULL DEFAULT '',
+                    Actor VARCHAR(64) NOT NULL,
+                    ActorRole VARCHAR(32) NOT NULL DEFAULT '',
+                    Reason VARCHAR(500) NOT NULL DEFAULT '',
+                    IsOverride INT NOT NULL DEFAULT 0,
+                    Created VARCHAR(64) NOT NULL,
+                    KEY IDX_BookingEvents_Target (TargetId, Created)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+            Execute("""
+                CREATE TABLE IF NOT EXISTS BookingTemplates (
+                    Id VARCHAR(64) PRIMARY KEY,
+                    Owner VARCHAR(64) NOT NULL,
+                    Title VARCHAR(128) NOT NULL,
+                    RoomId VARCHAR(64) NOT NULL,
+                    Start INT NOT NULL,
+                    End INT NOT NULL,
+                    Purpose VARCHAR(300) NOT NULL,
+                    AttendeeCount INT NOT NULL DEFAULT 1,
+                    UpdatedAt VARCHAR(64) NOT NULL,
+                    KEY IDX_BookingTemplates_Owner (Owner)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
             Execute("""

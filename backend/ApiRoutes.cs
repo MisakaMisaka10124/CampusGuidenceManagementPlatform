@@ -130,8 +130,11 @@ static class ApiRoutes {
     public const string TimetableIcs = Prefix + "/timetable/ics";
     public const string TeacherMyClasses = Prefix + "/teacher/my-classes";
     public const string Book = Prefix + "/book";
+    public const string BookUpdate = Prefix + "/book/update";
     public const string BookCancel = Prefix + "/book/cancel";
+    public const string BookTemplate = Prefix + "/book/template";
     public const string Waitlist = Prefix + "/waitlist";
+    public const string WaitlistConfirm = Prefix + "/waitlist/confirm";
     public const string WaitlistCancel = Prefix + "/waitlist/cancel";
     public const string Repair = Prefix + "/repair";
     public const string RepairRate = Prefix + "/repair/rate";

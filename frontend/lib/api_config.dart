@@ -78,8 +78,11 @@ class ApiPaths {
   static const String timetableIcs = 'timetable/ics';
   static const String teacherMyClasses = 'teacher/my-classes';
   static const String book = 'book';
+  static const String bookUpdate = 'book/update';
   static const String bookCancel = 'book/cancel';
+  static const String bookTemplate = 'book/template';
   static const String waitlist = 'waitlist';
+  static const String waitlistConfirm = 'waitlist/confirm';
   static const String waitlistCancel = 'waitlist/cancel';
   static const String repair = 'repair';
   static const String repairRate = 'repair/rate';

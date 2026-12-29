@@ -7,18 +7,22 @@ void Function(VoidCallback) guardSetter(BuildContext c, StateSetter set) =>
     };
 
 class _BookingTemplate {
+  final String id;
   final String title;
   final String roomId;
   final int start;
   final int end;
   final String purpose;
+  final int attendeeCount;
 
   const _BookingTemplate({
+    this.id = '',
     required this.title,
     required this.roomId,
     required this.start,
     required this.end,
     required this.purpose,
+    this.attendeeCount = 1,
   });
 }
 
@@ -4237,6 +4241,7 @@ extension WorkbenchAndTimetable on _Campus {
           'needBoard': recBoard,
           'fromBuildingId': recFromBld,
           'limit': 8,
+          'includeWaitlist': true,
         });
         final list = _mapRows(res['items']);
         if (closed || mySeq != recSeq) return;
@@ -4345,10 +4350,23 @@ extension WorkbenchAndTimetable on _Campus {
                     GlassButton(
                       compact: true,
                       primary: true,
-                      icon: Icons.meeting_room_outlined,
-                      text: '查看教室 / 预约',
+                      icon: it['waitlistOnly'] == true
+                          ? Icons.hourglass_top_rounded
+                          : Icons.meeting_room_outlined,
+                      text: it['waitlistOnly'] == true ? '查看 / 加入候补' : '查看教室 / 预约',
                       onPressed: () {
                         final rm = _roomById[rId]!;
+                        final qDate = DateTime.tryParse(safeStr(it['queryDate']));
+                        final qStart = safeInt(it['queryStart']);
+                        final qEnd = safeInt(it['queryEnd']);
+                        if (qDate != null && qStart > 0 && qEnd > qStart) {
+                          updateView(() {
+                            date = qDate;
+                            start = qStart;
+                            end = qEnd;
+                            _userPickedSlot = true;
+                          });
+                        }
                         closeFloating(dialogCtx);
                         schedule(rm);
                       },
@@ -6098,6 +6116,17 @@ extension WorkbenchAndTimetable on _Campus {
     final weatherLatCtrl = TextEditingController();
     final weatherLonCtrl = TextEditingController();
     final latestVerCtrl = TextEditingController();
+    final maxFutureCtrl = TextEditingController();
+    final maxWeeklyMinCtrl = TextEditingController();
+    final maxDailyRoomsCtrl = TextEditingController();
+    final openStartCtrl = TextEditingController();
+    final openEndCtrl = TextEditingController();
+    final minDurCtrl = TextEditingController();
+    final maxDurCtrl = TextEditingController();
+    final waitlistConfirmCtrl = TextEditingController();
+    final noShowThresholdCtrl = TextEditingController();
+    final noShowCooldownCtrl = TextEditingController();
+    bool seatAutoApproveFlag = true;
     String effectiveLatestVer = '';
     bool llmEnabled = false;
     String keySource = '';
@@ -6125,6 +6154,16 @@ extension WorkbenchAndTimetable on _Campus {
                 advCtrl.text = '${safeInt(res['bookingAdvanceDays'], 180)}';
                 quotaCtrl.text = '${safeInt(res['maxPendingBookings'], 8)}';
                 expCtrl.text = '${safeInt(res['pendingExpireHours'], 24)}';
+                maxFutureCtrl.text = '${safeInt(res['maxFutureBookings'], 12)}';
+                maxWeeklyMinCtrl.text = '${safeInt(res['maxWeeklyBookingMinutes'], 1200)}';
+                maxDailyRoomsCtrl.text = '${safeInt(res['maxDailyBookingRooms'], 3)}';
+                openStartCtrl.text = '${safeInt(res['openStartMin'], 480)}';
+                openEndCtrl.text = '${safeInt(res['openEndMin'], 1350)}';
+                minDurCtrl.text = '${safeInt(res['minBookingMinutes'], 30)}';
+                maxDurCtrl.text = '${safeInt(res['maxBookingMinutes'], 240)}';
+                waitlistConfirmCtrl.text = '${safeInt(res['waitlistConfirmMinutes'], 30)}';
+                noShowThresholdCtrl.text = '${safeInt(res['noShowThreshold'], 2)}';
+                noShowCooldownCtrl.text = '${safeInt(res['noShowCooldownDays'], 7)}';
                 annCtrl.text = '${safeInt(res['announcementMaxChars'], 2000)}';
                 aiRateCtrl.text = '${safeInt(res['aiRatePerMin'], 20)}';
                 llmEpCtrl.text = safeStr(res['llmEndpoint']);
@@ -6134,6 +6173,7 @@ extension WorkbenchAndTimetable on _Campus {
                 weatherLonCtrl.text = numText(res['weatherLon']);
                 latestVerCtrl.text = safeStr(res['configuredLatestAppVersion']);
                 setModalState(() {
+                  seatAutoApproveFlag = res['seatAutoApprove'] != false;
                   effectiveLatestVer = safeStr(res['latestAppVersion']);
                   llmEnabled = res['llmEnabled'] == true;
                   keySource = safeStr(res['llmKeySource']);
@@ -6198,6 +6238,108 @@ extension WorkbenchAndTimetable on _Campus {
                           ],
                         ),
                         const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: openStartCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '开放起始(分,480=8:00)'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: openEndCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '开放结束(分,1350=22:30)'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: minDurCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '最短预约时长(分)'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: maxDurCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '最长预约时长(分)'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: maxDailyRoomsCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '单日最多房数'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: maxFutureCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '单人有效预约总上限'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: maxWeeklyMinCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '每周总时长上限(分)'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: waitlistConfirmCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '候补确认窗口(分)'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: noShowThresholdCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '30天爽约冷却次数'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: noShowCooldownCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: '爽约冷却天数'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: seatAutoApproveFlag,
+                          onChanged: (v) => setModalState(() => seatAutoApproveFlag = v),
+                          title: label('按座空间（图书馆/自习室）免审自动生效', size: 13.5, weight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 4),
                         Row(
                           children: [
                             Expanded(
@@ -6331,6 +6473,16 @@ extension WorkbenchAndTimetable on _Campus {
                           final adv = intIn(advCtrl, '预约提前天数上限', 7, 365);
                           final quota = intIn(quotaCtrl, '单人待审配额', 1, 50);
                           final expH = intIn(expCtrl, '待审自动过期小时', 1, 168);
+                          final maxFut = intIn(maxFutureCtrl, '单人有效预约总上限', 1, 100);
+                          final maxWkMin = intIn(maxWeeklyMinCtrl, '每周总时长上限(分)', 60, 5000);
+                          final maxDayRm = intIn(maxDailyRoomsCtrl, '单日最多不同房间数', 1, 20);
+                          final openSt = intIn(openStartCtrl, '开放起始分钟', 360, 1260);
+                          final openEn = intIn(openEndCtrl, '开放结束分钟', 540, 1440);
+                          final minDur = intIn(minDurCtrl, '最短预约时长', 15, 240);
+                          final maxDur = intIn(maxDurCtrl, '最长预约时长', 30, 720);
+                          final wlConf = intIn(waitlistConfirmCtrl, '候补确认窗口(分)', 5, 360);
+                          final nsTh = intIn(noShowThresholdCtrl, '30天爽约冷却次数', 1, 10);
+                          final nsDays = intIn(noShowCooldownCtrl, '爽约冷却天数', 1, 60);
                           final annMax = intIn(annCtrl, '公告正文字数上限', 200, 10000);
                           final aiRate = intIn(aiRateCtrl, '智能问答每分钟限流次数', 5, 120);
                           final latText = weatherLatCtrl.text.trim();
@@ -6365,7 +6517,7 @@ extension WorkbenchAndTimetable on _Campus {
                             busy = true;
                             errMsg = '';
                           });
-                          final ok = await submit(ApiPaths.adminConfig, {
+                          final res = await submitForResult(ApiPaths.adminConfig, {
                             if (hasCoord) ...{
                               'weatherLat': lat,
                               'weatherLon': lon,
@@ -6375,6 +6527,17 @@ extension WorkbenchAndTimetable on _Campus {
                             'bookingAdvanceDays': adv,
                             'maxPendingBookings': quota,
                             'pendingExpireHours': expH,
+                            'maxFutureBookings': maxFut,
+                            'maxWeeklyBookingMinutes': maxWkMin,
+                            'maxDailyBookingRooms': maxDayRm,
+                            'openStartMin': openSt,
+                            'openEndMin': openEn,
+                            'minBookingMinutes': minDur,
+                            'maxBookingMinutes': maxDur,
+                            'waitlistConfirmMinutes': wlConf,
+                            'noShowThreshold': nsTh,
+                            'noShowCooldownDays': nsDays,
+                            'seatAutoApprove': seatAutoApproveFlag,
                             'announcementMaxChars': annMax,
                             'aiRatePerMin': aiRate,
                             'llmEnabled': llmEnabled,
@@ -6387,11 +6550,12 @@ extension WorkbenchAndTimetable on _Campus {
                           if (!c.mounted) return;
                           setModalState(() {
                             busy = false;
-                            if (!ok) errMsg = lastSubmitError;
+                            if (res == null) errMsg = lastSubmitError;
                           });
-                          if (ok) {
+                          if (res != null) {
                             Navigator.of(c).pop();
-                            message('运营规则已保存');
+                            final notice = safeStr(res['transitionNotice']);
+                            message(notice.isNotEmpty ? '运营规则已保存（$notice）' : '运营规则已保存');
                             _loadWeather();
                           }
                         },
@@ -6413,6 +6577,16 @@ extension WorkbenchAndTimetable on _Campus {
         llmKeyCtrl,
         weatherCityCtrl,
         weatherLatCtrl,
+        maxFutureCtrl,
+        maxWeeklyMinCtrl,
+        maxDailyRoomsCtrl,
+        openStartCtrl,
+        openEndCtrl,
+        minDurCtrl,
+        maxDurCtrl,
+        waitlistConfirmCtrl,
+        noShowThresholdCtrl,
+        noShowCooldownCtrl,
         weatherLonCtrl,
         latestVerCtrl,
       ]);
