@@ -12,7 +12,7 @@ frontend/
 ├── pubspec.yaml                  # 依赖声明、字体（Campus Sans）、三维资产打包配置与版本号（当前 1.2.1+121）
 ├── test/                         # 单元与组件测试（flutter test）：App 更新 SemVer 与链接守卫、账号规则、公告范围、预约模板、Cookie 合并、边缘右滑返回、格式化、键盘弹窗（含输入框焦点保留）、面板标题栏与模板卡片布局、导航数据、扫码、分享链接、照片压缩、授时
 ├── lib/
-│   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含四参权限视图、O(1) 索引缓存与局部刷新）、App 更新弹窗（§1）、锚定小窗（天气/问答/疏散）、全局搜索、分页通知中心（待办/全部 + 类别筛选 + 个人偏好与免打扰）、个人多设备会话管理与建筑目录
+│   ├── main.dart                 # 应用入口、Theme/Apple HIG 色板、主状态 _Campus（含四参权限视图、O(1) 索引缓存与局部刷新）、App 更新弹窗（§1）、锚定小窗（天气含30分钟覆盖到期/问答/无障碍校园导航与整栋维修提醒）、含班级与分类筛选的全局搜索、分页通知中心（待办/全部 + 类别筛选 + 个人偏好与免打扰）、个人多设备会话管理与建筑目录（含删除影响预览）
 │   ├── app_update.dart           # 语义化版本 SemVer 规范化比对、忽略本版策略、Android Release APK / iOS Releases 下载链接构造与平台弹窗判断（§1）
 │   ├── account_rules.dart        # 姓名（仅中文或英文字母）、大陆手机号、强口令（普通≥8位、管理员≥10位且防弱口令）校验
 │   ├── design.dart               # Apple HIG Liquid Glass 设计系统（HigTokens、CampusPalette、Glass、GlassCircleButton、GlassButton、GlassSelectField、GlassSegmentedControl、GlassDialog、SectionHeading、BookingTemplateTile、GlassSkeletonView、GlassEmptyState；`interceptScenePointers` 决定 `PointerInterceptor` 是否生效）

@@ -4,9 +4,26 @@
 
 ---
 
-## [v1.3.0 / 下一轮完整更新（Stage 0–5：更新推送、完整鉴权与全流程闭环）] 2026-12-29
+## [v1.3.0 / 下一轮完整更新（Stage 0–6 全部闭环：更新推送、完整鉴权、全流程与治理补全）] 2026-12-29
 
 > 本轮更新严格遵守「**数据来源单一性（H1）**」与「**最小改动**」原则，所有阶段均同步覆盖 SQLite / MySQL 双库、后端领域与接口、前端三端（Web / Android / iOS）闭环以及自动化单元测试（代码级验证，未做真机验证）。
+
+### Stage 6：导入治理、审计归档、AI 安全边界与体验收尾（C12–C28）
+- **批量导入差异预览、原子模式与幽灵课清理（C12–C14）**：`POST /api/admin/import` 新增 `previewOnly`（只读差异预览，不写库、不建快照、不发通知）、`atomic`（整批原子校验，任一行失败即中止）、`fullSyncCourses`（全表同步清理覆盖班级中缺失的幽灵课程并入审计与通知），批量课表通知走 10 分钟窗口聚合；`POST /api/admin/import-users` 新增 `previewOnly` 差异预览与 `updateExisting` 存量学生/教师资料更新（沿用原密码，不破坏激活凭证）。
+- **快照元数据与 MySQL 逻辑备份保护（C15–C16）**：SQLite 快照改为独立 `snapshot-meta.json` 元数据标记 `manual/auto` 分类保留（不再仅靠文件名猜测）；MySQL 模式执行批量导入与学期归档前自动导出 `snapshots/mysql-pre-*.json` 逻辑备份，导出失败直接中止高危操作。
+- **真·学期归档与考试周配置（C17）**：`SemesterArchives.SummaryJson` 完整封存课表快照、校历事件、考试周起始周与统计指标；归档弹窗补齐「考试周起始周」输入框与校验。
+- **分层审计保留与分页查阅（C18）**：`RecordAudit` 实施分层保留（高危安全/管理审计独立保留 5,000 条、业务 3,000 条、AI 问答 1,500 条），杜绝常规查询冲掉关键安全审计；`GET /api/admin/audit` 支持 `page/pageSize` 服务端分页，前端日志弹窗接入总条数与「加载更多」分页浏览。
+- **运营规则乐观锁（C19）**：`Meta["ops.configVersion"]` 跟踪配置版本，`POST /api/admin/config` 校验 `expectedConfigVersion`，多管理员并发修改时返回 `409 Conflict` 防止静默覆盖。
+- **AI 答案事实核验、来源标注与外发披露（C20–C21）**：`ReadOnlyKnowledgeService` 新增 `ValidateLlmAnswerAgainstFacts`（拦截安全违禁词或与本地规则条目矛盾的幻觉结论并自动回退）、返回 `answerSource / outboundLlmUsed / outboundDisclosure / validated`；新增 `localOnly` 开关允许用户强制仅用本地只读规则引擎，启用外部大模型时前端显式披露外发端点。
+- **严格访客隐私边界（C22）**：`GET /api/state` 与 `ToReadOnlySnapshot` 对未登录访客彻底剥离教师清单与课程教师姓名（保留教室占用与课程时段），杜绝通过公开状态重构教师个人课表。
+- **开放同步 API 密钥治理（C26）**：SQLite / MySQL `ApiKeys` 表增量新增 `ExpiresAt / AllowedIps / UseCount`；默认最小权限收窄为 `read:facilities`（有效期默认 90 天，支持 IP 白名单）；`/api/open/sync/snapshot` 强校验过期（`401`）与 IP 白名单（`403`），累计调用次数并记入 `apikey.sync` 审计。
+- **目录删除影响预览（C27）**：`AdminClassDelete / AdminBuildingDelete / AdminRoomDelete` 支持 `previewOnly: true` 返回关联依赖明细与停用替代建议，前端删除确认框实时展示影响计数并在有阻断依赖时提前提示。
+- **前端体验与安全透明度（C23–C25 / C28）**：
+  - 全局搜索新增「班级」检索入口、显示总匹配数、类别筛选胶囊与「展开剩余结果」；
+  - 应急疏散评估合并当日已通过预约 `attendeeCount`、明确标注「非实时传感器理论估算」，并展示集结点额定容量、负载百分比与超 85% 分流预警；
+  - 离线天气无历史实时读数时诚实返回无温度离线态（不再伪造晴朗 22°C）；手动覆盖昼夜/气象增加 30 分钟自动到期计时与一键恢复按钮；
+  - 校园步行导航新增「无障碍优先」选项、室外入口至室内电梯引导文案，以及目的地建筑整栋级维修封控提醒。
+- **单测**：新增 `Stage6GovernanceAndClosureTests.cs`，全量后端单测 182/182 通过，前端单测 54/54 通过。
 
 ### Stage 5：公告受众合一与统一通知中心（§8.6–§8.9 / B14–B25 / A27）
 - **双库表与迁移**：SQLite / MySQL `Announcements` 增量扩展 `TargetsJson / Status / AudienceCount / NotifiedAt / PinScope / PinExpiresAt / RequireConfirm / Version`；`Notifications` 增量扩展 `RefType / RefId / DedupKey / IsTodo / ResolvedAt / ReadAt / ExpiresAt / Priority`；新增 `AnnouncementAudiences`、`AnnouncementReads`、`NotificationPreferences` 三张表。迁移前自动生成 SQLite 快照与 JSON 逻辑备份；存量 `all` 公告迁为 `allLoggedIn`（未登录访客仅可见 `public`），补建受众快照并回填历史通知终态 `ResolvedAt`。

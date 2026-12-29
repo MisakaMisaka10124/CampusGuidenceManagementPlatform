@@ -2719,6 +2719,7 @@ extension WorkbenchAndTimetable on _Campus {
     String exportToken = '';
     bool busy = false;
     bool reportExported = false;
+    bool updateExisting = false;
 
     await showGlassModal<void>(
       barrierDismissible: false,
@@ -2922,12 +2923,63 @@ extension WorkbenchAndTimetable on _Campus {
                       ),
                     ),
                   ],
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: updateExisting,
+                    onChanged: busy
+                        ? null
+                        : (v) => setModalState(() => updateExisting = v ?? false),
+                    title: label('允许更新已存在学生/教师资料（沿用原密码，不破坏激活凭证）', size: 13),
+                  ),
                 ],
               ),
               actions: [
                 GlassButton(
                   text: '关闭',
                   onPressed: busy ? null : requestClose,
+                ),
+                GlassButton(
+                  icon: Icons.preview_rounded,
+                  text: '预览差异',
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          final List<RowData> users;
+                          try {
+                            users = _parseUsersCsv(ctrl.text);
+                          } on FormatException catch (e) {
+                            setModalState(() => summary = 'CSV 格式错误：${e.message}');
+                            return;
+                          }
+                          if (users.isEmpty) {
+                            message('请先粘贴或输入有效的 CSV 用户数据');
+                            return;
+                          }
+                          setModalState(() => busy = true);
+                          try {
+                            final res = await api.send(ApiPaths.adminImportUsers, {
+                              'users': users,
+                              'previewOnly': true,
+                              'updateExisting': updateExisting,
+                            });
+                            final rowsList = _mapRows(res['results']);
+                            if (!c.mounted) return;
+                            setModalState(() {
+                              busy = false;
+                              summary =
+                                  '【差异预览 · 未写库】预计新建 ${res['willCreate'] ?? 0} 人 · 更新 ${res['willUpdate'] ?? 0} 人 · 跳过 ${res['willSkip'] ?? 0} 人 · 失败 ${res['failed'] ?? 0} 人';
+                              reportRows = rowsList;
+                            });
+                          } catch (e) {
+                            if (c.mounted) {
+                              setModalState(() {
+                                busy = false;
+                                summary = e.toString().replaceFirst('Exception: ', '');
+                              });
+                            }
+                          }
+                        },
                 ),
                 GlassButton(
                   primary: true,
@@ -2967,6 +3019,7 @@ extension WorkbenchAndTimetable on _Campus {
                           try {
                             final res = await api.send(ApiPaths.adminImportUsers, {
                               'users': users,
+                              'updateExisting': updateExisting,
                             });
                             final rowsList = parseRows(res['results']);
                             final tok = safeStr(res['exportToken']);
@@ -3199,6 +3252,8 @@ extension WorkbenchAndTimetable on _Campus {
     List<RowData> reportRows = const [];
     String summary = '';
     bool busy = false;
+    bool fullSyncCourses = false;
+    bool atomicImport = false;
 
     await showGlassModal<void>(
       barrierDismissible: false,
@@ -3358,10 +3413,133 @@ extension WorkbenchAndTimetable on _Campus {
                       ),
                     ),
                   ],
+                  const SizedBox(height: 6),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: fullSyncCourses,
+                    onChanged: busy
+                        ? null
+                        : (v) => setModalState(() => fullSyncCourses = v ?? false),
+                    title: label('全表同步模式：清理本次覆盖班级中缺失的幽灵课程', size: 13),
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: atomicImport,
+                    onChanged: busy
+                        ? null
+                        : (v) => setModalState(() => atomicImport = v ?? false),
+                    title: label('整批原子校验：若任一行校验失败则中止且不发通知', size: 13),
+                  ),
                 ],
               ),
               actions: [
                 GlassButton(text: '关闭', onPressed: busy ? null : requestClose),
+                GlassButton(
+                  icon: Icons.preview_rounded,
+                  text: '差异预览',
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          final raw = ctrl.text.trim();
+                          if (raw.isEmpty) {
+                            message('请先粘贴 CSV 或 JSON 课表内容');
+                            return;
+                          }
+                          Map<String, dynamic> payload;
+                          try {
+                            if (raw.startsWith('{')) {
+                              final decoded = jsonDecode(raw);
+                              if (decoded is! Map) {
+                                throw const FormatException('JSON 顶层必须是对象');
+                              }
+                              payload = Map<String, dynamic>.from(decoded);
+                            } else {
+                              final lines = raw
+                                  .split(RegExp(r'\r?\n'))
+                                  .map((l) => l.trim())
+                                  .toList();
+                              final parsedCourses = <Map<String, dynamic>>[];
+                              for (int i = 0; i < lines.length; i++) {
+                                final line = lines[i];
+                                if (line.isEmpty ||
+                                    line.startsWith('#') ||
+                                    line.startsWith('课程名')) {
+                                  continue;
+                                }
+                                final rowIdx = i + 1;
+                                final cols = line
+                                    .split(RegExp(r'[,，\t]'))
+                                    .map((e) => e.trim())
+                                    .toList();
+                                if (cols.length < 7) {
+                                  throw FormatException('第 $rowIdx 行列数不足 7 列');
+                                }
+                                final dVal = int.tryParse(cols[2]) ?? -1;
+                                final stVal = _parseClockOrMinutes(cols[3]);
+                                final enVal = _parseClockOrMinutes(cols[4]);
+                                final swVal = cols.length > 7 && cols[7].isNotEmpty
+                                    ? (int.tryParse(cols[7]) ?? -1)
+                                    : 1;
+                                final ewVal = cols.length > 8 && cols[8].isNotEmpty
+                                    ? (int.tryParse(cols[8]) ?? -1)
+                                    : totalSemesterWeeks;
+                                parsedCourses.add({
+                                  'row': rowIdx,
+                                  'id': '',
+                                  'name': cols[0],
+                                  'room': cols[1],
+                                  'day': dVal,
+                                  'start': stVal,
+                                  'end': enVal,
+                                  'classId': cols[5],
+                                  'teacher': cols[6],
+                                  'startWeek': swVal,
+                                  'endWeek': ewVal,
+                                  'weekParity': cols.length > 9 ? cols[9] : '每周',
+                                });
+                              }
+                              payload = {'courses': parsedCourses};
+                            }
+                            payload['previewOnly'] = true;
+                            payload['fullSyncCourses'] = fullSyncCourses;
+                          } catch (e) {
+                            setModalState(() => summary = '格式解析错误：$e');
+                            return;
+                          }
+                          setModalState(() => busy = true);
+                          try {
+                            final res = await api.send(ApiPaths.adminImport, payload);
+                            final rowsList = _mapRows(res['results']);
+                            final ghosts = _mapRows(res['ghostCoursesToDelete']);
+                            if (!c.mounted) return;
+                            setModalState(() {
+                              busy = false;
+                              summary =
+                                  '【差异预览 · 未写库】预计变更 ${res['actualMutations'] ?? 0} 条 · 跳过 ${res['skippedDuplicate'] ?? 0} 条 · 失败 ${res['failed'] ?? 0} 条${ghosts.isNotEmpty ? ' · 预计清理幽灵课 ${ghosts.length} 门' : ''}';
+                              reportRows = [
+                                ...rowsList,
+                                for (final g in ghosts)
+                                  {
+                                    'row': 0,
+                                    'key': safeStr(g['id']),
+                                    'ok': true,
+                                    'message':
+                                        '全表同步将删除幽灵课《${safeStr(g['name'])}》（${safeStr(g['className'])} · ${safeStr(g['room'])}）',
+                                  },
+                              ];
+                            });
+                          } catch (e) {
+                            if (c.mounted) {
+                              setModalState(() {
+                                busy = false;
+                                summary = e.toString().replaceFirst('Exception: ', '');
+                              });
+                            }
+                          }
+                        },
+                ),
                 GlassButton(
                   primary: true,
                   icon: Icons.send_rounded,
@@ -3470,6 +3648,8 @@ extension WorkbenchAndTimetable on _Campus {
                             return;
                           }
 
+                          payload['fullSyncCourses'] = fullSyncCourses;
+                          payload['atomic'] = atomicImport;
                           setModalState(() => busy = true);
                           final epoch = _authEpoch;
                           try {
@@ -3480,8 +3660,9 @@ extension WorkbenchAndTimetable on _Campus {
                             }
                             final rowsList = _mapRows(res['results']);
                             final synced = await refresh();
+                            final ghostDel = safeInt(res['deletedGhostCourses']);
                             final sumText =
-                                '导入完成：成功 ${res['succeeded'] ?? 0} 条（其中幂等跳过 ${res['skippedDuplicate'] ?? 0} 条），失败 ${res['failed'] ?? 0} 条；已自动向 ${res['distributedClasses'] ?? 0} 个班级（${res['distributedStudents'] ?? 0} 名学生）与 ${res['distributedTeachers'] ?? 0} 名教师分发课表！${synced ? '' : '（提示：刷新界面失败，请手动刷新）'}';
+                                '导入完成：成功 ${res['succeeded'] ?? 0} 条（幂等跳过 ${res['skippedDuplicate'] ?? 0} 条${ghostDel > 0 ? '，清理幽灵课 $ghostDel 门' : ''}），失败 ${res['failed'] ?? 0} 条；已向 ${res['distributedClasses'] ?? 0} 个班级（${res['distributedStudents'] ?? 0} 名学生）与 ${res['distributedTeachers'] ?? 0} 名教师发送站内通知${synced ? '' : '（提示：刷新界面失败，请手动刷新）'}';
                             updateView(() {
                               lastCourseImportSummary = sumText;
                               lastCourseImportRows = rowsList;
@@ -3961,11 +4142,56 @@ extension WorkbenchAndTimetable on _Campus {
                             weight: FontWeight.w700,
                           ),
                           const SizedBox(height: 4),
-                          label(
-                            '涉及教室 ${bRooms.length} 间 · 今日活跃课程 ${affectedCourses.length} 门 · 估算需疏散约 $estStudents 人 · 已生成 ${routes.length} 条避险通道${primaryDist > 0 ? '（主通道约 $primaryDist 米）' : ''}',
-                            size: 13,
-                            color: pal.muted,
-                            tabularFigures: true,
+                          Builder(
+                            builder: (_) {
+                              final bRoomIds = {
+                                for (final r in bRooms) safeStr(r['id']),
+                              };
+                              final todayStr = day(campusToday);
+                              int bookedAttendees = 0;
+                              for (final bk in rows('bookings')) {
+                                if (safeStr(bk['status']) == '已通过' &&
+                                    safeStr(bk['date']) == todayStr &&
+                                    bRoomIds.contains(safeStr(bk['room']))) {
+                                  bookedAttendees += safeInt(
+                                    bk['attendeeCount'],
+                                    1,
+                                  );
+                                }
+                              }
+                              final totalEst = estStudents + bookedAttendees;
+                              // C24: 集结点额定容量与负载评估（如实说明为非传感器理论估算）
+                              final asmCap = pickedAssembly
+                                      .toLowerCase()
+                                      .contains('track')
+                                  ? 1500
+                                  : 800;
+                              final loadPct = asmCap > 0
+                                  ? (totalEst * 100 / asmCap).round()
+                                  : 0;
+                              final crowdWarn = loadPct >= 85;
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  label(
+                                    '涉及教室 ${bRooms.length} 间 · 今日活跃课程 ${affectedCourses.length} 门 · 理论估算需疏散约 $totalEst 人（排课 $estStudents + 预约 $bookedAttendees，非实时传感器）',
+                                    size: 13,
+                                    color: pal.muted,
+                                    tabularFigures: true,
+                                  ),
+                                  const SizedBox(height: 3),
+                                  label(
+                                    '已生成 ${routes.length} 条避险通道${primaryDist > 0 ? '（主通道约 $primaryDist 米）' : ''} · 集结点额定容量约 $asmCap 人（预计负载 $loadPct%${crowdWarn ? '，建议启用备用分流集结点！' : ''}）',
+                                    size: HigTokens.footnote,
+                                    color: crowdWarn ? pal.busyColor : pal.ink,
+                                    weight: crowdWarn
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    tabularFigures: true,
+                                  ),
+                                ],
+                              );
+                            },
                           ),
                           if (affectedCourses.isNotEmpty) ...[
                             const SizedBox(height: 6),
@@ -4172,8 +4398,15 @@ extension WorkbenchAndTimetable on _Campus {
     final minSeatsCtrl = TextEditingController(text: '30');
     String tab = 'qa';
     bool qaBusy = false, recBusy = false;
+    bool localOnly = false;
     String qaError = '';
     RowData? qaResult;
+    final opsCfg = data?['opsConfig'];
+    final llmOutboundEnabled =
+        opsCfg is Map && opsCfg['llmOutboundEnabled'] == true;
+    final llmOutboundHost = opsCfg is Map
+        ? safeStr(opsCfg['llmOutboundHost'])
+        : '';
 
     String recFromBld = '';
     bool recProj = true;
@@ -4200,7 +4433,10 @@ extension WorkbenchAndTimetable on _Campus {
         qaError = '';
       });
       try {
-        final res = await api.send(ApiPaths.aiQuery, {'question': q});
+        final res = await api.send(ApiPaths.aiQuery, {
+          'question': q,
+          'localOnly': localOnly,
+        });
         if (closed || mySeq != qaSeq) return;
         setM(() {
           qaResult = res;
@@ -4440,6 +4676,39 @@ extension WorkbenchAndTimetable on _Campus {
                       ],
                     ),
                     const SizedBox(height: 8),
+                    if (llmOutboundEnabled)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: pal.cardFill,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: pal.glassBorder),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: label(
+                                localOnly
+                                    ? '已切换为仅本地只读规则引擎（不向外部大模型外发任何数据）'
+                                    : '外部大模型已启用（${llmOutboundHost.isNotEmpty ? llmOutboundHost : '已配置端点'}）：提问与脱敏只读摘要将外发润色',
+                                size: HigTokens.footnote,
+                                color: localOnly ? pal.freeColor : pal.muted,
+                              ),
+                            ),
+                            Checkbox(
+                              value: localOnly,
+                              onChanged: (v) => setModalState(
+                                () => localOnly = v ?? false,
+                              ),
+                            ),
+                            label('仅本地', size: HigTokens.footnote),
+                          ],
+                        ),
+                      ),
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
@@ -4478,6 +4747,46 @@ extension WorkbenchAndTimetable on _Campus {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: pal.accentSoft,
+                                    borderRadius: BorderRadius.circular(7),
+                                  ),
+                                  child: Text(
+                                    switch (safeStr(
+                                      qaResult!['answerSource'],
+                                      safeStr(qaResult!['mode']),
+                                    )) {
+                                      'llm-cli' => '来源：外部大模型经只读命令查库（已核验）',
+                                      'llm-polished' || 'llm' => '来源：本地规则事实 + 外部大模型润色',
+                                      _ => '来源：本地只读规则引擎',
+                                    },
+                                    style: TextStyle(
+                                      fontSize: HigTokens.footnote,
+                                      fontWeight: FontWeight.w600,
+                                      color: pal.ink,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            if (safeStr(qaResult!['outboundDisclosure']).isNotEmpty) ...[
+                              label(
+                                safeStr(qaResult!['outboundDisclosure']),
+                                size: HigTokens.footnote,
+                                color: pal.muted,
+                              ),
+                              const SizedBox(height: 6),
+                            ],
                             if (qaResult!['degraded'] == true &&
                                 safeStr(qaResult!['degradeReason']).isNotEmpty) ...[
                               label(
@@ -4544,6 +4853,39 @@ extension WorkbenchAndTimetable on _Campus {
                       ],
                     ),
                     const SizedBox(height: 8),
+                    if (llmOutboundEnabled)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: pal.cardFill,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: pal.glassBorder),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: label(
+                                localOnly
+                                    ? '已切换为仅本地只读规则引擎（不向外部大模型外发任何数据）'
+                                    : '外部大模型已启用（${llmOutboundHost.isNotEmpty ? llmOutboundHost : '已配置端点'}）：提问与脱敏只读摘要将外发润色',
+                                size: HigTokens.footnote,
+                                color: localOnly ? pal.freeColor : pal.muted,
+                              ),
+                            ),
+                            Checkbox(
+                              value: localOnly,
+                              onChanged: (v) => setModalState(
+                                () => localOnly = v ?? false,
+                              ),
+                            ),
+                            label('仅本地', size: HigTokens.footnote),
+                          ],
+                        ),
+                      ),
                     Wrap(
                       spacing: 8,
                       runSpacing: 6,
@@ -5264,11 +5606,15 @@ extension WorkbenchAndTimetable on _Campus {
     String actionFilter = '';
     List<RowData> items = const [];
     bool loading = true;
+    bool hasMore = false;
+    int pageNum = 1;
+    int totalCount = 0;
     String err = '';
     int fetchSeq = 0;
 
-    Future<void> fetch(void Function(VoidCallback) setM) async {
+    Future<void> fetch(void Function(VoidCallback) setM, {bool reset = true}) async {
       final seq = ++fetchSeq;
+      final targetPage = reset ? 1 : pageNum + 1;
       setM(() {
         loading = true;
         err = '';
@@ -5277,13 +5623,18 @@ extension WorkbenchAndTimetable on _Campus {
         final res = await api.getJson(ApiPaths.adminAudit, {
           if (qCtrl.text.trim().isNotEmpty) 'q': qCtrl.text.trim(),
           if (actionFilter.isNotEmpty) 'action': actionFilter,
-          'limit': '120',
+          'page': '$targetPage',
+          'pageSize': '50',
         });
         if (seq != fetchSeq) return;
+        final batch = (res['items'] as List? ?? const [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
         setM(() {
-          items = (res['items'] as List? ?? const [])
-              .map((e) => Map<String, dynamic>.from(e as Map))
-              .toList();
+          pageNum = targetPage;
+          totalCount = safeInt(res['total'], batch.length);
+          hasMore = res['hasMore'] == true;
+          items = reset ? batch : [...items, ...batch];
           loading = false;
         });
       } catch (e) {
@@ -5359,7 +5710,7 @@ extension WorkbenchAndTimetable on _Campus {
                     ],
                   ),
                   const SizedBox(height: 10),
-                  if (loading)
+                  if (loading && items.isEmpty)
                     const Padding(
                       padding: EdgeInsets.all(20),
                       child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
@@ -5368,8 +5719,17 @@ extension WorkbenchAndTimetable on _Campus {
                     label(err, color: pal.busyColor)
                   else if (items.isEmpty)
                     label('暂无日志', size: HigTokens.subhead, color: pal.muted)
-                  else
-                    for (final row in items.take(60))
+                  else ...[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: label(
+                        '共 $totalCount 条日志 · 当前已加载 ${items.length} 条（高危安全与管理审计独立长保留）',
+                        size: HigTokens.footnote,
+                        color: pal.muted,
+                        tabularFigures: true,
+                      ),
+                    ),
+                    for (final row in items)
                       Container(
                         margin: const EdgeInsets.only(bottom: 6),
                         padding: const EdgeInsets.all(9),
@@ -5402,6 +5762,23 @@ extension WorkbenchAndTimetable on _Campus {
                           ],
                         ),
                       ),
+                    if (hasMore)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Center(
+                          child: GlassButton(
+                            compact: true,
+                            text: loading ? '加载中…' : '加载更多日志',
+                            onPressed: loading
+                                ? null
+                                : () => fetch(
+                                    guardSetter(c, setModalState),
+                                    reset: false,
+                                  ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ],
               ),
               actions: [
@@ -5643,6 +6020,7 @@ extension WorkbenchAndTimetable on _Campus {
     final nextNameCtrl = TextEditingController(text: _nextSemesterName());
     final nextDateCtrl = TextEditingController(text: day(nextStart));
     final nextWeeksCtrl = TextEditingController(text: '$totalSemesterWeeks');
+    final nextExamCtrl = TextEditingController(text: '$examStartWeek');
     bool clearData = false;
     bool loading = true;
     bool busy = false;
@@ -5718,6 +6096,14 @@ extension WorkbenchAndTimetable on _Campus {
                           decoration: const InputDecoration(labelText: '总周数'),
                         ),
                       ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: nextExamCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: '考试周起始周'),
+                        ),
+                      ),
                     ],
                   ),
                   CheckboxListTile(
@@ -5778,6 +6164,7 @@ extension WorkbenchAndTimetable on _Campus {
                           final name = nextNameCtrl.text.trim();
                           final dateText = nextDateCtrl.text.trim();
                           final weeks = int.tryParse(nextWeeksCtrl.text.trim());
+                          final examW = int.tryParse(nextExamCtrl.text.trim());
                           final problem = name.isEmpty
                               ? '请填写新学期名称'
                               : name.length > 100
@@ -5787,6 +6174,8 @@ extension WorkbenchAndTimetable on _Campus {
                               ? '开学日期请按 YYYY-MM-DD 填写'
                               : weeks == null || weeks < 4 || weeks > 30
                               ? '总周数需在 4 至 30 之间'
+                              : examW == null || examW < 1 || examW > weeks + 1
+                              ? '考试周起始周需在 1 至 ${weeks + 1} 之间'
                               : '';
                           setModalState(() => err = problem);
                           if (problem.isNotEmpty) return;
@@ -5802,6 +6191,7 @@ extension WorkbenchAndTimetable on _Campus {
                               'nextSemesterName': name,
                               'nextStartDate': dateText,
                               'nextTotalWeeks': weeks,
+                              'nextExamStartWeek': examW,
                               'clearCurrentSemesterData': clearData,
                               'confirm': true,
                             });
@@ -5826,13 +6216,16 @@ extension WorkbenchAndTimetable on _Campus {
       nextNameCtrl.dispose();
       nextDateCtrl.dispose();
       nextWeeksCtrl.dispose();
+      nextExamCtrl.dispose();
     }
   }
 
-  // E6: Open Sync API Keys & SSO Integration Status
+  // E6 + C26: Open Sync API Keys (scoped least-privilege, expiry, IP allowlist & usage audit) & SSO Status
   Future<void> openOpenSyncSsoModal() async {
     final keyNameCtrl = TextEditingController();
-    String scope = 'read:all';
+    final expiresDaysCtrl = TextEditingController(text: '90');
+    final allowedIpsCtrl = TextEditingController();
+    String scope = 'read:facilities';
     List<RowData> keys = const [];
     RowData? ssoInfo;
     String freshPlainKey = '';
@@ -5954,9 +6347,13 @@ extension WorkbenchAndTimetable on _Campus {
                                 }
                                 setModalState(() => busy = true);
                                 try {
+                                  final expDays = int.tryParse(expiresDaysCtrl.text.trim()) ?? 90;
                                   final res = await submitForResult(ApiPaths.adminApiKey, {
                                     'name': keyNameCtrl.text.trim(),
                                     'scope': scope,
+                                    'expiresDays': expDays,
+                                    if (allowedIpsCtrl.text.trim().isNotEmpty)
+                                      'allowedIps': allowedIpsCtrl.text.trim(),
                                   });
                                   if (res == null || !c.mounted) return;
                                   keyNameCtrl.clear();
@@ -5973,6 +6370,31 @@ extension WorkbenchAndTimetable on _Campus {
                                   if (c.mounted) setModalState(() => busy = false);
                                 }
                               },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: expiresDaysCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: '有效期天数（1–365）',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: TextField(
+                          controller: allowedIpsCtrl,
+                          decoration: const InputDecoration(
+                            labelText: '允许 IP 白名单（可选，逗号分隔）',
+                            hintText: '留空不限来源 IP',
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -6046,9 +6468,13 @@ extension WorkbenchAndTimetable on _Campus {
                                 children: [
                                   label('${safeStr(k['name'])} (${safeStr(k['keyPrefix'])})', size: 13, weight: FontWeight.w700),
                                   label(
-                                    '范围 ${safeStr(k['scope'])} · 创建 ${formatTimestamp(k['created'])}${safeStr(k['lastUsed']).isNotEmpty ? ' · 最近使用 ${formatTimestamp(k['lastUsed'])}' : ''}',
+                                    '范围 ${safeStr(k['scope'])} · 次数 ${safeInt(k['useCount'])}'
+                                    '${safeStr(k['expiresAt']).isNotEmpty ? ' · 到期 ${formatTimestamp(k['expiresAt'])}' : ''}'
+                                    '${k['expired'] == true ? '（已过期）' : ''}'
+                                    '${safeStr(k['allowedIps']).isNotEmpty ? ' · IP白名单 ${safeStr(k['allowedIps'])}' : ''}'
+                                    '${safeStr(k['lastUsed']).isNotEmpty ? ' · 最近使用 ${formatTimestamp(k['lastUsed'])}' : ''}',
                                     size: HigTokens.footnote,
-                                    color: pal.muted,
+                                    color: k['expired'] == true ? pal.busyColor : pal.muted,
                                   ),
                                 ],
                               ),
@@ -6098,7 +6524,7 @@ extension WorkbenchAndTimetable on _Campus {
         ),
       );
     } finally {
-      disposeAfterModal([keyNameCtrl]);
+      disposeAfterModal([keyNameCtrl, expiresDaysCtrl, allowedIpsCtrl]);
     }
   }
 
@@ -6127,6 +6553,7 @@ extension WorkbenchAndTimetable on _Campus {
     final noShowThresholdCtrl = TextEditingController();
     final noShowCooldownCtrl = TextEditingController();
     bool seatAutoApproveFlag = true;
+    int loadedConfigVersion = 1;
     String effectiveLatestVer = '';
     bool llmEnabled = false;
     String keySource = '';
@@ -6174,6 +6601,7 @@ extension WorkbenchAndTimetable on _Campus {
                 latestVerCtrl.text = safeStr(res['configuredLatestAppVersion']);
                 setModalState(() {
                   seatAutoApproveFlag = res['seatAutoApprove'] != false;
+                  loadedConfigVersion = safeInt(res['configVersion'], 1);
                   effectiveLatestVer = safeStr(res['latestAppVersion']);
                   llmEnabled = res['llmEnabled'] == true;
                   keySource = safeStr(res['llmKeySource']);
@@ -6544,6 +6972,7 @@ extension WorkbenchAndTimetable on _Campus {
                             'llmEndpoint': llmEpCtrl.text.trim(),
                             'llmModel': llmModelCtrl.text.trim(),
                             'latestAppVersion': rawLatestVer,
+                            'expectedConfigVersion': loadedConfigVersion,
                             if (llmKeyCtrl.text.trim().isNotEmpty)
                               'llmApiKey': llmKeyCtrl.text.trim(),
                           });

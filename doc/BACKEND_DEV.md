@@ -77,9 +77,9 @@ tests/Campus.Tests/           # xUnit 测试（预约审核、问答与只读命
 | `CalendarEvents` | `Id` | 校历节假日与考试周（`kind='holiday'` 自动触发当日停课；考试日 = `kind='exam'` ∪ 学期 `examStartWeek` 至末周） |
 | `Notifications` | `Id` | 持久化统一通知中心（含 `RefType/RefId/DedupKey/IsTodo/ResolvedAt/ReadAt/ExpiresAt/Priority`，取消 100 条截断上限，仅清已读且已解决超 90 天历史） |
 | `NotificationPreferences` | `Id` | 个人 5 类别通知渠道偏好与免打扰时段（`critical` 不可屏蔽） |
-| `AuditLogs` | `Id` | 关键写操作与智能问答审计日志（记录操作人、角色、动作、目标、摘要、变更前后 JSON 快照与 NTP 时间，保留最近 2000 条） |
-| `SemesterArchives` | `Id` | 学期只读归档记录（归档学期名、开学日、总周数、课表/预约/报修计数、JSON 汇总与前序保护快照名） |
-| `ApiKeys` | `Id` | 开放数据同步 API 密钥（仅保存前缀与 SHA-256 哈希、权限范围、启用状态与最近使用时间） |
+| `AuditLogs` | `Id` | 关键写操作与智能问答审计日志（记录操作人、角色、动作、目标、摘要、变更前后 JSON 快照与 NTP 时间，分层保留：高危安全/管理 5000 条、业务 3000 条、AI 问答 1500 条） |
+| `SemesterArchives` | `Id` | 学期只读归档记录（封存学期名、开学日、总周数、考试周起始周、课表与校历 JSON 快照及前序保护快照/逻辑备份名） |
+| `ApiKeys` | `Id` | 开放数据同步 API 密钥（前缀与 SHA-256 哈希、默认最小范围 `read:facilities`、`ExpiresAt` 有效期、`AllowedIps` IP 白名单、`UseCount` 计数与 `LastUsed`） |
 | `Meta` | `Key` | 系统元数据（`Value` 均为 `TEXT`）：`version`、`updatedAt`、学期参数、动态运营配置（`ops.*`）、各阶段迁移标记与摘要及 `IDataProtector` 加密后的 LLM 密钥 |
 
 > **一次性迁移键（`Meta`）**：`migration.teachingRoomsV2`、`migration.notebookLabsAsClassroom`、`migration.announcementAuthorIdBackfilled`、`migration.stage1OrgStatusApplied`（院系归一化与账号状态独立）、`migration.stage2GrantsApplied`（PermissionGrant 物化）、`migration.stage3BookingModelApplied`（按座/独占模型与爽约豁免）、`migration.stage4RepairWorkflowApplied`（报修 9 态与影响粒度）、`migration.stage5AnnouncementApplied`（存量 `all` 迁为 `allLoggedIn`、受众快照与通知终态回填）。每次阶段迁移前均自动执行 SQLite 快照 + JSON 逻辑备份。
@@ -143,7 +143,7 @@ tests/Campus.Tests/           # xUnit 测试（预约审核、问答与只读命
 ### 智能问答与纯只读教务分析接口（`ReadOnlyKnowledgeService`）
 | 方法 | 路径 | 权限 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/ai/query` | 公开（按动态配置限流 + 审计） | 自然语言只读检索（空教室、教师授课、建筑设施、公告统计），配置外部 LLM 时由模型经只读白名单命令（`CampusCli.cs`）自行查询快照后作答（`mode = llm-cli`，执行的命令写入 `citations` 与审计），失败依次降级为润色、规则引擎 |
+| `POST` | `/api/ai/query` | 公开（按动态配置限流 + 审计） | 自然语言只读检索（支持 `localOnly` 强制仅本地规则引擎；外部 LLM 输出经事实一致性与安全校验后返回 `answerSource / outboundDisclosure`，异常自动回退） |
 | `POST` | `/api/ai/recommend-rooms` | 公开 | 可解释多因子空教室智能推荐（容量匹配、设备齐全、连续空闲时长与楼层打分依据） |
 | `POST` | `/api/ai/course-conflicts` | `admin` / `teacher` / `dept_admin` / `course:write` | 排课四类冲突（教室/教师/班级/设备）检测，自动生成最多 3 套零冲突调课方案 |
 | `GET` | `/api/ai/insights` | `admin` / `teacher` / `dept_admin` / `maintainer` / `observer` / `analytics:read` | 异常预警（连续零使用教室、高峰告急、超期工单）与学期利用率优化建议（含非传感器估算声明） |
@@ -176,8 +176,8 @@ tests/Campus.Tests/           # xUnit 测试（预约审核、问答与只读命
 | `POST` | `/api/admin/course` / `/course/delete` / `/import` | `admin` / 范围 `course:write` | 排课增改删与批量导入分发（批量导入前自动生成快照） |
 | `POST` | `/api/admin/booking` / `/api/admin/booking/batch` / `/api/admin/repair` | `admin` / 范围 `booking:approve` 或 `repair:manage` | 预约范围审批/撤销/批量审核、报修原子接单/开工/延期/挂起/恢复/完工/驳回/派单/转派/退回工单池 |
 | `GET` | `/api/admin/analytics` / `/analytics/export` | `admin` / 范围 `analytics:read` | E1 多维统计报表 JSON 与 UTF-8 CSV 导出（按权限范围脱敏） |
-| `GET` | `/api/admin/audit` | `admin` / 范围 `audit:read` | E2 全链路操作与智能问答审计日志检索 |
-| `GET` / `POST` | `/api/admin/backups` / `/backup` / `/backup/download/{name}` / `/backup/restore` | `admin`（回滚需双人确认） | E4 SQLite 在线 WAL 安全热快照与 C15 安全域隔离回滚（不回滚密码/状态/授权/审计/密钥） |
-| `GET` / `POST` | `/api/admin/archives` / `/semester/archive` | `admin` | E5 历史学期归档列表与一键封存/新学期初始化 |
-| `GET` / `POST` | `/api/admin/api-keys` / `/api-key` / `/api-key/delete` | `admin` | E6 开放同步只读 API 密钥管理（明文仅签发时返回一次） |
-| `GET` / `POST` | `/api/admin/config` | `admin` | E7 动态运营规则与只读 LLM 加密配置中心 |
+| `GET` | `/api/admin/audit` | `admin` / 范围 `audit:read` | E2 全链路操作与智能问答审计日志分页检索（`page / pageSize`） |
+| `GET` / `POST` | `/api/admin/backups` / `/backup` / `/backup/download/{name}` / `/backup/restore` | `admin`（回滚需双人确认） | E4 SQLite 在线 WAL 安全热快照（带 `snapshot-meta.json` 元数据分类保留）、MySQL 逻辑备份保护与 C15 安全域隔离回滚 |
+| `GET` / `POST` | `/api/admin/archives` / `/semester/archive` | `admin` | E5 历史学期真归档（含课表/校历快照与考试周配置）与一键换期 |
+| `GET` / `POST` | `/api/admin/api-keys` / `/api-key` / `/api-key/delete` | `admin` | E6 开放同步只读 API 密钥管理（默认 `read:facilities`、有效期、IP 白名单与访问审计） |
+| `GET` / `POST` | `/api/admin/config` | `admin` | E7 动态运营规则（含 `expectedConfigVersion` 乐观锁防并发覆盖）与只读 LLM 加密配置中心 |

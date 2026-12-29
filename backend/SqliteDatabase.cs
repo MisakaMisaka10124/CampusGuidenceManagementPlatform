@@ -644,13 +644,19 @@ sealed class SqliteDatabase : ICampusDatabase {
                     Name TEXT NOT NULL,
                     KeyPrefix TEXT NOT NULL,
                     KeyHash TEXT NOT NULL,
-                    Scope TEXT NOT NULL DEFAULT 'read:sync',
+                    Scope TEXT NOT NULL DEFAULT 'read:facilities',
                     Enabled INTEGER NOT NULL DEFAULT 1,
                     CreatedBy TEXT NOT NULL,
                     Created TEXT NOT NULL,
-                    LastUsed TEXT NOT NULL DEFAULT ''
+                    LastUsed TEXT NOT NULL DEFAULT '',
+                    ExpiresAt TEXT NOT NULL DEFAULT '',
+                    AllowedIps TEXT NOT NULL DEFAULT '',
+                    UseCount INTEGER NOT NULL DEFAULT 0
                 )
                 """);
+            if (!HasColumn("ApiKeys", "ExpiresAt")) Execute("ALTER TABLE ApiKeys ADD COLUMN ExpiresAt TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("ApiKeys", "AllowedIps")) Execute("ALTER TABLE ApiKeys ADD COLUMN AllowedIps TEXT NOT NULL DEFAULT ''");
+            if (!HasColumn("ApiKeys", "UseCount")) Execute("ALTER TABLE ApiKeys ADD COLUMN UseCount INTEGER NOT NULL DEFAULT 0");
             Execute("CREATE TABLE IF NOT EXISTS Meta (Key TEXT PRIMARY KEY, Value TEXT NOT NULL)");
             Execute("CREATE INDEX IF NOT EXISTS BookingSlots ON Bookings(Room, Date, Start, End)");
             Execute("CREATE INDEX IF NOT EXISTS CourseSlots ON Courses(Room, Day, Start, End)");

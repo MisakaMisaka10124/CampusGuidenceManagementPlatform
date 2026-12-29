@@ -72,7 +72,11 @@ sealed record AiQueryResult(
     bool Blocked,
     AiStructuredItem[] Items,
     string[] Citations,
-    long ElapsedMs
+    long ElapsedMs,
+    string AnswerSource = "rule-engine",
+    bool OutboundLlmUsed = false,
+    string OutboundDisclosure = "",
+    bool Validated = true
 );
 
 sealed record RoomRecommendRequest(
@@ -320,12 +324,33 @@ static partial class ReadOnlyKnowledgeService {
         return endMin <= nowMin;
     }
 
+    /// C20: 校验外部大模型生成文本是否明显与本地规则事实冲突或泄漏危险指令；不通过时安全回退规则引擎结论。
+    public static bool ValidateLlmAnswerAgainstFacts(string llmAnswer, string ruleAnswer, AiStructuredItem[] items, out string failReason) {
+        failReason = "";
+        var text = (llmAnswer ?? "").Trim();
+        if (text.Length < 4 || text.Length > 4000) {
+            failReason = "大模型输出长度异常，已回退本地规则引擎结果";
+            return false;
+        }
+        if (DangerousInputRx.IsMatch(text)) {
+            failReason = "大模型输出触发安全关键词拦截，已回退本地规则引擎结果";
+            return false;
+        }
+        // 当本地规则引擎已给出具体推荐教室/条目但模型却声称“没有任何/找不到/0间”时视为事实冲突
+        if (items.Length > 0 && Regex.IsMatch(text, @"(没有找到任何|暂无任何|0\s*间空闲|无空闲教室)")) {
+            failReason = "大模型输出与本地规则查得条目数矛盾，已回退本地规则引擎结果";
+            return false;
+        }
+        return true;
+    }
+
     // --- T-AI1 & D5: Natural Language Read-Only Query ---
     public static async Task<AiQueryResult> QueryAsync(
         CampusReadOnlySnapshot snap,
         string rawQuestion,
         LlmRuntimeConfig llm,
-        CancellationToken ct) {
+        CancellationToken ct,
+        bool localOnly = false) {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var q = (rawQuestion ?? "").Trim();
         if (q.Length == 0 || q.Length > 300) {
@@ -352,29 +377,47 @@ static partial class ReadOnlyKnowledgeService {
         bool degraded = false;
         string degradeReason = "";
         string mode = "rule-engine";
+        string answerSource = "rule-engine";
+        bool outboundUsed = false;
+        string outboundDisclosure = "";
+        bool validated = true;
         string finalAnswer = ruleAnswer;
 
-        if (llm.Enabled && !string.IsNullOrWhiteSpace(llm.Endpoint) && !string.IsNullOrWhiteSpace(llm.ApiKey)) {
-            // 先让模型用只读命令自己查；失败（超时/轮次超限/格式不对）再退回「规则结论 + 润色」
+        bool canUseExternalLlm = !localOnly && llm.Enabled && !string.IsNullOrWhiteSpace(llm.Endpoint) && !string.IsNullOrWhiteSpace(llm.ApiKey);
+        if (canUseExternalLlm) {
+            string llmHost = Uri.TryCreate(llm.Endpoint, UriKind.Absolute, out var epUri) ? epUri.Host : "外部大模型";
+            // 先让模型用只读命令自己查；失败（超时/轮次超限/格式不对/校验未通过）再退回「规则结论 + 润色」
             var agent = await TryAnswerWithCampusCliAsync(snap, q, ruleAnswer, llm, ct);
-            if (agent.Ok) {
+            if (agent.Ok && ValidateLlmAnswerAgainstFacts(agent.Answer, ruleAnswer, items, out _)) {
                 finalAnswer = agent.Answer;
                 mode = "llm-cli";
+                answerSource = "llm-cli";
+                outboundUsed = true;
+                outboundDisclosure = $"本次回答经外部大模型（{llmHost} / {llm.Model}）基于只读脱敏命令结果生成，已通过安全与事实核验。";
                 citations = [.. citations, .. agent.Commands.Select(c => $"$ {c}")];
             } else {
                 var (ok, llmText, err) = await TryPolishWithExternalLlmAsync(q, ruleAnswer, items, llm, ct);
-                if (ok && !string.IsNullOrWhiteSpace(llmText)) {
+                if (ok && !string.IsNullOrWhiteSpace(llmText) && ValidateLlmAnswerAgainstFacts(llmText, ruleAnswer, items, out var valErr)) {
                     finalAnswer = llmText.Trim();
                     mode = "llm";
+                    answerSource = "llm-polished";
+                    outboundUsed = true;
+                    outboundDisclosure = $"本次回答基于本地规则事实并经外部大模型（{llmHost} / {llm.Model}）润色，仅外发问题与脱敏后的只读摘要。";
                 } else {
                     degraded = true;
-                    degradeReason = string.IsNullOrWhiteSpace(err) ? "外部大模型超时或不可用，已自动降级为本地规则引擎" : err;
-                    mode = "rule-engine";
+                    if (ok && !string.IsNullOrWhiteSpace(llmText)) {
+                        validated = false;
+                        degradeReason = "大模型输出未通过事实一致性校验，已自动回退本地规则引擎结果";
+                    } else {
+                        degradeReason = string.IsNullOrEmpty(err) ? agent.Error : err;
+                    }
                 }
             }
+        } else if (localOnly) {
+            outboundDisclosure = "本次已按您的选择仅使用本地只读规则引擎，未向任何外部大模型发送数据。";
         }
 
-        return new(finalAnswer, mode, degraded, degradeReason, intent, false, items, citations, sw.ElapsedMilliseconds);
+        return new(finalAnswer, mode, degraded, degradeReason, intent, false, items, citations, sw.ElapsedMilliseconds, answerSource, outboundUsed, outboundDisclosure, validated);
     }
 
     static (string Intent, string Answer, AiStructuredItem[] Items, string[] Citations) ExecuteRuleQuery(

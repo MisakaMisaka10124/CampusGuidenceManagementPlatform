@@ -649,13 +649,19 @@ sealed class MySqlDatabase : ICampusDatabase {
                     Name VARCHAR(128) NOT NULL,
                     KeyPrefix VARCHAR(32) NOT NULL,
                     KeyHash VARCHAR(128) NOT NULL,
-                    Scope VARCHAR(64) NOT NULL DEFAULT 'read:sync',
+                    Scope VARCHAR(64) NOT NULL DEFAULT 'read:facilities',
                     Enabled INT NOT NULL DEFAULT 1,
                     CreatedBy VARCHAR(64) NOT NULL,
                     Created VARCHAR(64) NOT NULL,
-                    LastUsed VARCHAR(64) NOT NULL DEFAULT ''
+                    LastUsed VARCHAR(64) NOT NULL DEFAULT '',
+                    ExpiresAt VARCHAR(64) NOT NULL DEFAULT '',
+                    AllowedIps VARCHAR(500) NOT NULL DEFAULT '',
+                    UseCount INT NOT NULL DEFAULT 0
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """);
+            if (!HasColumn("ApiKeys", "ExpiresAt")) Execute("ALTER TABLE ApiKeys ADD COLUMN ExpiresAt VARCHAR(64) NOT NULL DEFAULT ''");
+            if (!HasColumn("ApiKeys", "AllowedIps")) Execute("ALTER TABLE ApiKeys ADD COLUMN AllowedIps VARCHAR(500) NOT NULL DEFAULT ''");
+            if (!HasColumn("ApiKeys", "UseCount")) Execute("ALTER TABLE ApiKeys ADD COLUMN UseCount INT NOT NULL DEFAULT 0");
             Execute("""
                 CREATE TABLE IF NOT EXISTS Meta (
                     `Key` VARCHAR(64) PRIMARY KEY,
