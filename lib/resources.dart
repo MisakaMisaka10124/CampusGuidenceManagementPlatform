@@ -5805,7 +5805,13 @@ extension Resources on _Campus {
                 ? remainingSeatsForSlot(liveR, date, start, end)
                 : 0;
             final modeLabel = mode == 'seat'
-                ? (curSt == '空闲' ? '按座预约（当前时段剩 $remSeats/$cap 座）' : '按座预约（已满）')
+                ? (curSt == '空闲'
+                      ? '按座预约（当前时段剩 $remSeats/$cap 座）'
+                      : curSt == '维护中'
+                      ? '按座预约（维护暂停）'
+                      : curSt == '上课'
+                      ? '按座预约（课程占用）'
+                      : '按座预约（已满）')
                 : (mode == 'exclusive' ? '包场独占' : safeStr(liveR['kind']));
             return GlassDialog(
               maxWidth: 530,
